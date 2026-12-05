@@ -168,6 +168,17 @@ close button - hid the window without telling it. The next press then hides
 an already hidden window. Call `Toggle()`, which follows the window's own
 state, or update the flag from `VisibilityChanged`.
 
+**A click into an interactive HUD stops the player from moving.** Before
+1.12.1 it did: the click took the keyboard from the game, which then saw no
+key until the player clicked back into it. In the game a HUD is owned by the
+game window, and Windows gives the two windows one shared keyboard focus;
+from 1.12.1 the library refuses the HUD that focus, and the page still gets
+its clicks. **Diagnostics / Log cursor state** logs the refusals. A mod that
+relies on this gates on 1.12.1 (see `SOFT-DEPENDENCY.md`). For the same
+reason a text field in a HUD cannot be typed into - put it in a panel. Code
+that brings a HUD to the front on purpose, with `SetForegroundWindow` from
+the game's thread, still can; the library never does.
+
 **A hotkey the player can rebind, or a close the page animates first.**
 `CloseKeys` is read once, at creation. Leave such a key out of it and handle
 it in `KeyPressed`, which reports every non-closing key of the same classes,

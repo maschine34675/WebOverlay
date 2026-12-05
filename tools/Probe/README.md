@@ -84,9 +84,52 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `failed-nav`, `generation`, `ready-load`, `click-through`, `vhost-cors`,
 `ordering`, `page-diag`, `bounds-locked`, `nav-race`, `channels-dead`,
 `downloads`, `flood`, `trypost`, `share`, `visibility-result`, `drag`,
-`bounds-early`, `keys`.
+`bounds-early`, `keys`, `hud-focus`.
 Running the program with no mode takes the normal path: create, load, render,
 message back.
+
+`hud-focus` is the only mode that sets a game window. It runs a stand-in game
+window on a thread of its own and an interactive HUD owned by it, because
+that is how a HUD sits in a raid, and the keyboard contract of an interactive
+HUD only means something there: Windows shares focus and activation between
+the threads of an owner and an owned window. It runs a matrix of variants
+(rows 116-127), each with a role the header of `Round7.cs` explains: the
+library as it ships, with and without the probe's own hooks, and with a panel
+beside the HUD; baselines that were right before; the workaround a consumer
+ships, applied from outside, whose hook then shadows the library's guard; two
+counterproofs that each take one half of the fix away again, whose row passes
+when the HUD then holds the front or the key; and measurements that judge
+nothing - on 1.12.1 they run on top of the library's own answer and guard, so
+only a build before it shows what one answer does alone. Name variants after
+the mode to run only those, e.g. `hud-focus library`; `--repeat N` runs the
+matrix N times, every second pass in reverse order, and `--frame-pump` makes
+the stand-in game answer once per 16 ms frame, as Unity does.
+
+A row that cannot show what it claims is reported `INCONCLUSIVE` rather than
+passed: a variant whose threads turn out not to share their input state, a
+stimulus that never happened - a `focus()` the page did not confirm, work the
+overlay thread did not run - or a counterproof that left the keyboard with
+neither the HUD nor the game. With nothing failed, the mode then exits `4`.
+Input Windows does not take - the lock screen or a secure screen has it -
+counts as a busy desktop, and a release that did not go out stops the run
+where it happened, before the step is judged. A desktop that gets busy after
+a row has already failed still exits `1` rather than `3`, after the table of
+what was measured.
+
+What the measurements found on 1.12.0, before the fix, so nobody has to find
+it again:
+
+- Refusing a HUD the activation its own click causes makes Windows drop the
+  click - the page sees no `mousedown`. That is why the guard lets a click's
+  activation through and the HUD's `WM_MOUSEACTIVATE` answer declines it.
+- Together with that answer, refusing either request is enough on its own:
+  `activation-veto` kept the game in front with no focus veto, and in `both`
+  the focus veto came first every time, so the activation veto never fired.
+  The library does both.
+- The browser asks for focus only for a press forwarded to it: with the left
+  button swallowed before it reached the library, no request came.
+- `AttachThreadInput(..., FALSE)` separates the two threads only until the
+  next window with the game as owner is created - not a fix.
 
 Two things to know before reading a failure:
 
@@ -105,15 +148,16 @@ Two things to know before reading a failure:
   Both were measured; restoring the window turns all five modes green again
   with no change to the library. Even with the desktop drawing, the compositor
   occasionally drops a frame during a capture, so re-run before believing a
-  single pixel failure.
+  single pixel failure. `hud-focus` samples no pixels, but its clicks and key
+  presses need that desktop too.
 - **Do not use the machine while `glass`, `glass-click`, `cube`, `shape`,
-  `shape-guards` or `click-through` are running.** They sample real screen
-  pixels and send real mouse input at real desktop coordinates. A window of
-  yours over the test area takes those clicks - which happened: a batch run
-  clicked inside a running application and hit a button in it, then the
-  application came to the front and the six modes failed together while each
-  passed on its own afterwards. The failures were the interference, not a
-  regression.
+  `shape-guards`, `click-through` or `hud-focus` are running.** They sample
+  real screen pixels or send real mouse input at real desktop coordinates;
+  `hud-focus` samples none and presses a real key as well. A window of yours
+  over the test area takes those clicks - which happened: a batch run clicked
+  inside a running application and hit a button in it, then the application
+  came to the front and the six modes failed together while each passed on
+  its own afterwards. The failures were the interference, not a regression.
 
   Since then a click is refused outright unless that point belongs to a
   window the probe owns; the mode then prints `SKIP` and exits `3`, so "come

@@ -152,6 +152,7 @@ internal static class Program
             case "drag": NewApi.Drag(); return;
             case "bounds-early": NewApi.BoundsEarly(); return;
             case "keys": NewApi.Keys(); return;
+            case "hud-focus": NewApi.HudFocus(args); return;
 
             // Not a fault-matrix row: the mode for looking at your own page.
             case "preview":

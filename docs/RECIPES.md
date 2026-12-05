@@ -19,12 +19,16 @@ Two options in `OverlayOptions` control how much of the game shows through:
   HUD sits at the picture's top-left corner).
 - **`Interactive`** (on a `Transparent` overlay) forwards mouse input to the
   page: HTML buttons, hover states and wheel scrolling work while the game
-  keeps the keyboard. The window swallows mouse input over its whole
-  rectangle, so either size an interactive overlay to its content or cut it
-  down with `SetShape` (see the next section). `CloseKeys` do
-  not apply (no keyboard); hide it from the mod's own hotkey. Wheel scrolling
-  over the unfocused overlay relies on Windows' "scroll inactive windows"
-  setting (default on in Windows 10/11).
+  keeps the keyboard - a click into the HUD never takes the keyboard or the
+  foreground from the game (from 1.12.1; before it, a click in a raid did).
+  The page still gets its clicks, `focus` events and `document.hasFocus()`,
+  but every key goes to the game, so a text field in a HUD shows focus and
+  cannot be typed into: typing belongs in a panel. The window swallows mouse
+  input over its whole rectangle, so either size an interactive overlay to
+  its content or cut it down with `SetShape` (see the next section).
+  `CloseKeys` do not apply (no keyboard); hide it from the mod's own hotkey.
+  Wheel scrolling over the unfocused overlay relies on Windows' "scroll
+  inactive windows" setting (default on in Windows 10/11).
 
 On Windows 8+ with a 2021+ WebView2 runtime, HUDs are **composition hosted**:
 transparency is true per-pixel alpha, so `rgba()` glass, soft shadows and

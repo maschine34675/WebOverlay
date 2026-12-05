@@ -77,7 +77,7 @@ stops hearing.
 | `DevTools` | false | Allow F12 developer tools and browser accelerator keys. |
 | `Opacity` | 1.0 | Whole-window fade, 0.15-1.0. |
 | `Transparent` | false | HUD: unpainted pixels show the game (see [RECIPES.md](RECIPES.md#translucency-and-huds)). |
-| `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). |
+| `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). The keyboard and the foreground stay with the game; before 1.12.1 a click took them. |
 | `AllowedOrigins` | null | Extra origins allowed for navigation and messages. |
 | `RememberBounds` | true | Reopen at the position and size the player left the window at, across sessions. |
 | `PersistenceKey` | assembly/title | Storage key for the remembered bounds. |

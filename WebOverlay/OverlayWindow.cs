@@ -301,6 +301,21 @@ namespace WebOverlay
                     allowOrigin(origin);
         }
 
+        /// <summary>
+        /// Whether a window is a HUD of this library or inside one, the
+        /// browser's own child windows included. Overlay thread only, like
+        /// <see cref="byHandle"/>: the keyboard guard asks from a hook that
+        /// runs on no other thread.
+        /// </summary>
+        internal static bool IsHudWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+                return false;
+            IntPtr root = GetAncestor(hwnd, GA_ROOT);
+            return byHandle.TryGetValue(root != IntPtr.Zero ? root : hwnd, out OverlayWindow owner)
+                && owner.options.Transparent;
+        }
+
         private static IntPtr staticWndProc(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam)
         {
             if (byHandle.TryGetValue(hwnd, out OverlayWindow target))
@@ -3120,7 +3135,10 @@ namespace WebOverlay
                 // click-through - and WS_EX_TRANSPARENT only makes hit-testing
                 // skip a window when WS_EX_LAYERED is set too (measured: the
                 // composed HUD swallowed every click without it). Neither
-                // variant takes focus.
+                // variant may take focus. WS_EX_NOACTIVATE is enough for that
+                // only while the window has an input state of its own; an
+                // owned HUD shares the game's, and there the WM_MOUSEACTIVATE
+                // answer and OverlayHost's keyboard guard are what hold.
                 exStyle |= WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE;
                 if (!options.Interactive)
                     exStyle |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
@@ -3490,6 +3508,18 @@ namespace WebOverlay
                             return IntPtr.Zero;
                         }
                         break;
+                    case WM_MOUSEACTIVATE:
+                        // A click into a HUD reaches the page, but it never
+                        // activates the HUD. WS_EX_NOACTIVATE alone does not
+                        // hold for a window the game owns: the two threads
+                        // then share one input state, and the default answer
+                        // let the click take the foreground and the keyboard
+                        // from the game (measured, probe mode hud-focus). The
+                        // other half is OverlayHost's keyboard guard, which
+                        // refuses the focus the browser asks for on a press.
+                        if (options.Transparent)
+                            return (IntPtr)MA_NOACTIVATE;
+                        break;
                     case WM_MOUSEMOVE:
                     case WM_LBUTTONDOWN:
                     case WM_LBUTTONUP:
@@ -3583,7 +3613,7 @@ namespace WebOverlay
             getBounds(out int x, out int y, out int width, out int height);
             // NOACTIVATE matters for HUDs: SetWindowPos would otherwise
             // activate the window and undo everything WS_EX_NOACTIVATE built.
-            // The interactive path activates explicitly in Show().
+            // A panel is activated on purpose, in applyShow().
             SetWindowPos(window, IntPtr.Zero, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
         }
 
@@ -3725,6 +3755,9 @@ namespace WebOverlay
         private const uint WM_CAPTURECHANGED = 0x0215;
         private const uint WM_MOUSELEAVE = 0x02A3;
         private const uint WM_SETCURSOR = 0x0020;
+        private const uint WM_MOUSEACTIVATE = 0x0021;
+        private const int MA_NOACTIVATE = 3;
+        private const uint GA_ROOT = 2;
         private const uint WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
         private const uint TME_LEAVE = 0x00000002;
         private const int IDC_ARROW = 32512;
@@ -3763,6 +3796,9 @@ namespace WebOverlay
 
         [DllImport("user32.dll")]
         private static extern bool IsWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
 
         [DllImport("user32.dll")]
         private static extern bool GetClientRect(IntPtr hwnd, out WebView2Api.RECT rect);

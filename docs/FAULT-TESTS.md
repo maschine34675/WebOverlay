@@ -6,8 +6,9 @@ verifies outcomes through the public API and the library's log lines.
 
 Rows 1-9 were run on 2026-08-01 for v1.0.0 (WebView2 runtime 151.0.4129.59)
 and re-run unchanged for v1.4.0; rows 10-115 were added for v1.3.0 to v1.12.0
-(runtime 151.0.4129.93). Row 21 grew two assertions in v1.11.0 (Q3, Q4) and
-row 78 was re-proven there against a changed mechanism.
+(runtime 151.0.4129.93), rows 116-127 for v1.12.1 (runtime 158.0.4370.61).
+Row 21 grew two assertions in v1.11.0 (Q3, Q4) and row 78 was re-proven there
+against a changed mechanism.
 
 The Result column says how the row is evidenced. `PASS` means the probe
 asserts it automatically; anything else names what was actually done, because a
@@ -130,6 +131,18 @@ row that claims more than the automation delivers is worse than no row.
 | 113 | `SetBounds` to a spot on no screen before the window exists | the window opens at the default instead, the rule a remembered spot follows - a frameless window opened off every screen could not even be dragged back. Counterproof: without the fallback it opens at -9000,-9000 | PASS |
 | 114 | The letter close key from row 103 with Alt held | the overlay closes - the Alt half of WebView2's rule, measured | PASS |
 | 115 | An arrow key in a focused overlay | arrives in `KeyPressed`, overlay still open | PASS |
+| 116 | An interactive HUD owned by a stand-in game window on a thread of its own - how every HUD sits in a raid, which no earlier row built - clicked on a plain element with real mouse input, twice | the page gets `mousedown` and `click`; the game keeps the front and the keyboard, and a key pressed afterwards reaches the game, after the second click too. On 1.12.0 the click made the HUD the active window and the key went to the page - the reported fault. Counterproofs, one per half of the fix: with `WM_MOUSEACTIVATE` answered `MA_ACTIVATE` again over the library's answer, and with the keyboard guard unhooked, the HUD takes the front or the key again - each counted only when the click reached the page and the HUD then held one of them, not merely because the game lost them. Which part of the HUD gets the key is reported, not asserted: its frame in the first, the page in the second | PASS |
+| 117 | A click into a text field of that HUD | the page gets `mousedown`, `click` and `focusin`, with `document.hasFocus()` true; a key pressed afterwards still reaches the game, not the field | PASS |
+| 118 | Right, middle and X1 clicks, hovering, a wheel turn, and a press dragged out of the HUD and released over the game | the page gets each button, the hover's `mouseenter`, and the drag's press and release; the wheel turn reaches it by Windows' wheel routing, which is reported rather than asserted. The drag ends at the page with no capture left behind, and the game keeps the front and the keyboard every time | PASS |
+| 119 | The page calls `focus()` on a field, and `window.focus()`, with no input at all, and confirms each call | the game keeps the front and the keyboard. True on 1.12.0 as well: a page cannot take the system focus by itself. Measured on 1.12.0, not judged: with the left button swallowed before it reached the library, the browser asked for no focus at all - it asks for a press forwarded to it | PASS |
+| 120 | `SetActiveWindow` on the HUD from code on the overlay thread | refused by the guard, whose count of refused activations goes up - it turns down every activation of a HUD that is not a click's; on 1.12.0, measured there rather than judged, the HUD became active. `SetForegroundWindow` on the HUD from the game's thread is measured, not judged: that activation happens on the game's thread, where the guard does not run, and the HUD does come to the front | PASS |
+| 121 | `Hide` and `Show` three times, then a click and `Hide` | after each `Show` and after the final `Hide` the game has the front and the keyboard | PASS |
+| 122 | The first click of row 116, row 117, and the closing click and `Hide` of row 121, without a single hook or subclass of the probe's on the overlay thread | the same results, so the probe's observers are not what passes - nor, on 1.12.0, what failed | PASS |
+| 123 | A panel of the same game window beside the HUD | the panel still answers `WM_MOUSEACTIVATE` as a window a click activates, takes the front and the keyboard on `Show`, keeps both while the HUD is clicked - on 1.12.0 the HUD took them - and hands both to the game on `Hide` | PASS |
+| 124 | An unowned HUD, as every earlier row ran, and a display-only HUD | unchanged: the unowned HUD's page gets its clicks while the game keeps the keyboard, and a click on the display-only HUD goes through to the game | PASS |
+| 125 | The workaround a third-party mod ships for 1.12.0 - its own `MA_NOACTIVATE` subclass and a CBT hook refusing focus and non-click activation, set after the library's - applied on top of the fix | the first click of row 116, row 117, and the closing click and `Hide` of row 121 still pass, and the consumer's hook refuses first: the library's guard counts nothing of what it already turned down. On 1.12.0 it kept the game in front where the library alone did not | PASS |
+| 126 | The guard's life cycle | set on the overlay thread once it runs, set again after a counterproof removed it, and removed when the overlay thread shuts down - its handle cleared, and no warning from the library's own unhook, which reports a failure | PASS |
+| 127 | Every input of rows 116-121 with `Diagnose` off | nothing in the log: no info line, no warning | PASS |
 | 36 | A second browser whose data folder cannot be created | the library refuses the folder itself and logs it, so the browser never shows the player its own modal error box; the overlay fails cleanly, nothing is remembered, and the next one succeeds | PASS |
 
 Not automated (manually covered in game during development, or accepted):
@@ -192,14 +205,15 @@ Modes, in the order `tools/Probe/Program.cs` lists them: `fault-loader`,
 `mixed`, `mixed-reverse`, `dcomp-first`, `footprint`, `spare-browser`,
 `spare-folder`, `retained`, `latest-only`, `manual-pump`, `failed-nav`,
 `generation`, `ready-load`, `click-through`, `trypost`, `share`,
-`visibility-result`, `drag`, `bounds-early`, `keys`; no mode at all is the
-normal path, and `preview` is not
+`visibility-result`, `drag`, `bounds-early`, `keys`, `hud-focus`; no mode at
+all is the normal path, and `preview` is not
 a row but the mode for looking at your own page.
 
 `glass`, `glass-click`, `cube`, `shape`, `shape-guards`, `click-through`,
 `drag` and `keys` sample real screen pixels or send real mouse and keyboard
 input, so they need a desktop that is actually being
-composited. Over
+composited; `hud-focus` samples no pixels, but its real input needs that
+desktop too. Over
 RDP both a disconnected session *and* an `Active` session whose window is
 merely minimised return `rgb(0,0,0)` for every sample and swallow every click.
 See [`tools/Probe/README.md`](../tools/Probe/README.md) for that and for

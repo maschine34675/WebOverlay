@@ -502,11 +502,11 @@ internal static partial class NewApi
 
     // ---- raw input ---------------------------------------------------------
 
-    private static void mouseTo(int x, int y)
+    private static bool mouseTo(int x, int y)
     {
         int nx = x * 65535 / (GetSystemMetricsR(0) - 1);
         int ny = y * 65535 / (GetSystemMetricsR(1) - 1);
-        sendInput(new INPUTR { type = 0, mi = new MOUSEINPUTR { dx = nx, dy = ny, dwFlags = 0x8000 | 0x0001 } });
+        return sendInput(new INPUTR { type = 0, mi = new MOUSEINPUTR { dx = nx, dy = ny, dwFlags = 0x8000 | 0x0001 } });
     }
 
     private static void mouseButton(bool down)
@@ -514,13 +514,26 @@ internal static partial class NewApi
         sendInput(new INPUTR { type = 0, mi = new MOUSEINPUTR { dwFlags = down ? 0x0002u : 0x0004u } });
     }
 
-    private static void keyEvent(ushort key, bool up)
+    private static bool keyEvent(ushort key, bool up)
     {
-        sendInput(new INPUTR { type = 1, ki = new KEYBDINPUTR { wVk = key, dwFlags = up ? 0x0002u : 0u } });
+        return sendInput(new INPUTR { type = 1, ki = new KEYBDINPUTR { wVk = key, dwFlags = up ? 0x0002u : 0u } });
     }
 
-    private static void sendInput(INPUTR input) =>
-        SendInputR(1, new[] { input }, Marshal.SizeOf<INPUTR>());
+    /// <summary>
+    /// True when Windows took the event. SendInput injects nothing while the
+    /// input is blocked - by UIPI or another program - or another desktop
+    /// has it, a secure screen or the lock screen, and says so only through
+    /// the count it returns; the error code is kept for the message.
+    /// </summary>
+    private static bool sendInput(INPUTR input)
+    {
+        if (SendInputR(1, new[] { input }, Marshal.SizeOf<INPUTR>()) == 1)
+            return true;
+        sendInputError = Marshal.GetLastWin32Error();
+        return false;
+    }
+
+    private static int sendInputError;
 
     [StructLayout(LayoutKind.Explicit)]
     private struct INPUTR
@@ -551,7 +564,7 @@ internal static partial class NewApi
         public IntPtr dwExtraInfo;
     }
 
-    [DllImport("user32.dll", EntryPoint = "SendInput")]
+    [DllImport("user32.dll", EntryPoint = "SendInput", SetLastError = true)]
     private static extern uint SendInputR(uint count, INPUTR[] inputs, int size);
 
     [DllImport("user32.dll", EntryPoint = "GetSystemMetrics")]

@@ -536,8 +536,11 @@ namespace WebOverlay
         /// otherwise, reported through <see cref="IWebOverlay.Failed"/>.
         /// The window then swallows mouse input over its WHOLE rectangle, so
         /// size such an overlay to its content instead of the full screen.
-        /// Keyboard input is not forwarded (yet); <see cref="CloseKeys"/> do
-        /// not apply. Ignored without <see cref="Transparent"/>.
+        /// A click never takes the keyboard or the foreground from the game
+        /// (from 1.12.1; before it, a click did): the page gets the click and
+        /// its focus events, the game keeps every key, so a text field here
+        /// cannot be typed into. <see cref="CloseKeys"/> do not apply.
+        /// Ignored without <see cref="Transparent"/>.
         /// </summary>
         public bool Interactive { get; set; }
 

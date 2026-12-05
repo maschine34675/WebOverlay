@@ -62,6 +62,23 @@ namespace WebOverlay
         private static ComCallback environmentCallback;
         private static ComCallback spareEnvironmentCallback;
         private static WndProcDelegate dispatcherProc;
+
+        // The keyboard guard: a CBT hook on the overlay thread that refuses a
+        // HUD the keyboard focus, and any activation not made by a click. A
+        // HUD is owned by the game window, so the game's thread and this one
+        // share one input state, focus and activation included, and the
+        // browser focuses its own child window on every press. Unrefused,
+        // that request activated the HUD and took the keyboard from the game;
+        // WS_EX_NOACTIVATE did not stop it (measured, probe mode hud-focus).
+        // A click's own activation is declined by the HUD's WM_MOUSEACTIVATE
+        // answer instead, which keeps the click. The delegate lives as long
+        // as the process, like every native callback here.
+        private static readonly HookProcDelegate focusGuardProc = focusGuard;
+        private static IntPtr focusHook;
+        // Always counted, reported under Diagnose; the probe reads them.
+        private static int focusRefusals;
+        private static int activationRefusals;
+
         private static volatile bool running;
         private static volatile bool stopping;
         private static volatile bool startFailed;
@@ -783,6 +800,8 @@ namespace WebOverlay
                 return;
             try
             {
+                // Before the first window exists, so no HUD is ever without it.
+                installFocusGuard();
                 bool started = createDispatcherWindow() && loadRuntime() && createEnvironments();
                 if (!started)
                     startFailed = true;
@@ -1146,6 +1165,84 @@ namespace WebOverlay
             {
                 LogWarning("closing the dispatcher failed (" + ex.GetType().Name + ").");
             }
+
+            try
+            {
+                removeFocusGuard();
+            }
+            catch (Exception ex)
+            {
+                LogWarning("removing the keyboard guard failed (" + ex.GetType().Name + ").");
+            }
+        }
+
+        /// <summary>
+        /// Sets the keyboard guard for the calling thread, which must be the
+        /// overlay thread. A hook set for one thread runs for what that thread
+        /// itself does - the browser's focus request on a press, an
+        /// activation asked for here - and for nothing another thread does:
+        /// the game's own SetForegroundWindow on a HUD still brings it to the
+        /// front (measured, probe mode hud-focus). Nothing in the library
+        /// makes such a call.
+        /// </summary>
+        private static void installFocusGuard()
+        {
+            focusHook = SetWindowsHookEx(WH_CBT, focusGuardProc, IntPtr.Zero, GetCurrentThreadId());
+            if (focusHook == IntPtr.Zero)
+                LogWarning("the keyboard guard for HUDs could not be set (win32 error " + Marshal.GetLastWin32Error()
+                    + "); a click into an interactive HUD may take the keyboard from the game.");
+        }
+
+        private static void removeFocusGuard()
+        {
+            if (focusHook == IntPtr.Zero)
+                return;
+            // The handle goes either way: the hook dies with this thread,
+            // which is ending, and a second attempt cannot do better.
+            bool removed = UnhookWindowsHookEx(focusHook);
+            int error = Marshal.GetLastWin32Error();
+            focusHook = IntPtr.Zero;
+            if (!removed)
+                LogWarning("removing the keyboard guard failed (win32 error " + error + ").");
+        }
+
+        private static IntPtr focusGuard(int code, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                // Every CBT event of the thread passes here; two of them matter.
+                if ((code == HCBT_SETFOCUS || code == HCBT_ACTIVATE) && OverlayWindow.IsHudWindow(wParam))
+                {
+                    if (code == HCBT_SETFOCUS)
+                    {
+                        refused(ref focusRefusals, "the keyboard focus");
+                        return (IntPtr)1;
+                    }
+                    // CBTACTIVATESTRUCT begins with BOOL fMouse. A click's
+                    // activation passes: the HUD's WM_MOUSEACTIVATE answer
+                    // already declines it, and refused here Windows drops
+                    // the click itself (measured, probe mode hud-focus).
+                    if (lParam != IntPtr.Zero && Marshal.ReadInt32(lParam) == 0)
+                    {
+                        refused(ref activationRefusals, "activation");
+                        return (IntPtr)1;
+                    }
+                }
+            }
+            catch
+            {
+                // Nothing may unwind into the native caller.
+            }
+            return CallNextHookEx(focusHook, code, wParam, lParam);
+        }
+
+        private static void refused(ref int counter, string what)
+        {
+            int count = Interlocked.Increment(ref counter);
+            // A press asks once; a page that keeps asking must not flood the log.
+            if (Diagnose && (count <= 20 || count % 100 == 0))
+                LogDiagnostic("a HUD asked for " + what + " and was refused, so the game keeps the keyboard ("
+                    + count + " so far).");
         }
 
         internal const uint WM_APP_WORK = 0x8000 + 1;
@@ -1154,6 +1251,12 @@ namespace WebOverlay
         private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
 
         internal delegate IntPtr WndProcDelegate(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
+        private delegate IntPtr HookProcDelegate(int code, IntPtr wParam, IntPtr lParam);
+
+        private const int WH_CBT = 5;
+        private const int HCBT_ACTIVATE = 5;
+        private const int HCBT_SETFOCUS = 9;
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct WNDCLASSEX
@@ -1222,5 +1325,17 @@ namespace WebOverlay
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetWindowsHookEx(int hookType, HookProcDelegate proc, IntPtr module, uint threadId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UnhookWindowsHookEx(IntPtr hook);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
     }
 }

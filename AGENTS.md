@@ -26,6 +26,11 @@ Read it, copy a template, stop reading documentation.
 - For a HUD: `Transparent = true`, and decide yourself when it may show -
   the hideout looks exactly like a raid to every obvious test; see the
   comment in `examples/HudPlugin.cs`.
+- For a clickable HUD (`Interactive = true`), require 1.12.1: before it a
+  click into the HUD took the keyboard from the game, and the player stopped
+  moving. Do not patch around it with your own window subclass or hook.
+  Keys always go to the game, so anything the player types belongs in a
+  window, not a HUD.
 - Poll hotkeys with `Input.GetKeyDown` plus your own modifier check.
   BepInEx's `KeyboardShortcut.IsDown` blocks while any unrelated key is
   held - walking included.

@@ -14,6 +14,42 @@ every entry below names the version a member arrived in - see
 
 ## [Unreleased]
 
+## [1.12.1]
+
+### Forge version notes
+
+- A click into an interactive HUD no longer takes the keyboard from the game.
+  Until now a click on a HUD's button in a raid left the player unable to
+  move until they clicked back into the game. Nothing else changes: panels
+  take the keyboard as before, and a mod's own workaround keeps working.
+
+### Fixed
+
+- An interactive HUD took the keyboard and the foreground from the game on
+  every click, although its documentation promised the opposite. A HUD is
+  owned by the game window, which lives on another thread, and Windows gives
+  an owner and an owned window on different threads one shared input state -
+  where `WS_EX_NOACTIVATE` does not hold. Two things moved the keyboard, each
+  enough on its own: Windows' default answer to the click
+  (`WM_MOUSEACTIVATE`), and the browser focusing its own child window for
+  every press forwarded to it. A HUD now answers the click as not activating,
+  and a hook on the overlay thread - the keyboard guard - refuses a HUD the
+  keyboard focus and any activation that is not a click's. The page still
+  gets every mouse button, hover, `focusin` and `document.hasFocus()`, and
+  the wheel through Windows' "scroll inactive windows" setting; keys go to
+  the game, so a text field in a HUD shows focus but cannot be typed into, as
+  `Interactive` always said. A guard that cannot be set is reported once as a
+  warning. Measured on 1.12.0 and 1.12.1 with the same probe, each half taken
+  away again as a counterproof, and with the workaround a third-party mod
+  ships for it applied on top. Rows 116-127.
+- A mod that ships that workaround can keep its `MA_NOACTIVATE` answer and
+  its refusing hook - like the library's, they only refuse - or drop them
+  once it requires 1.12.1. While its hook is installed it is asked first, so
+  with **Diagnostics / Log cursor state** on the library logs no refusal for
+  what the mod's hook already turned down. The guard sees what the overlay
+  thread does; code that calls `SetForegroundWindow` on a HUD from the game's
+  thread still brings it to the front, and the library never does that.
+
 ## [1.12.0]
 
 ### Forge version notes
