@@ -934,8 +934,10 @@ namespace WebOverlay
 
         /// <summary>
         /// Run only in documents whose origin is one of these, each written as
-        /// `scheme://host[:port]` (http or https). Null or empty means any
-        /// origin. Compared against the document's own `window.origin`, so a
+        /// `scheme://host[:port]` (http or https). Null means any origin; an
+        /// empty array means no origin, so the script is not registered (a
+        /// list a mod builds from its configuration must not widen when it is
+        /// empty). Compared against the document's own `window.origin`, so a
         /// blank iframe is judged by the origin it inherits.
         /// </summary>
         /// <remarks>
@@ -945,11 +947,13 @@ namespace WebOverlay
         /// other entry can match such a page, which is the difference to a
         /// page served from <see cref="OverlayOptions.VirtualHosts"/>.
         /// Hosts are compared the way the browser spells them (an
-        /// internationalised name as punycode, no default port); an entry with
+        /// internationalised name as punycode, an IPv6 literal in brackets, no
+        /// default port); an entry with
         /// user info is not an origin.
         /// An entry that is not a valid origin is skipped with a warning, and a
-        /// script left with no valid entry is not registered at all rather than
-        /// running everywhere.
+        /// script left with no valid entry - or with an empty array - is not
+        /// registered at all, with one warning, rather than running
+        /// everywhere.
         /// </remarks>
         public string[] Origins { get; set; }
     }

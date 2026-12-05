@@ -2,7 +2,9 @@
 
 Everything a consuming mod calls, and the rules that make calling it safe.
 The task-oriented walkthroughs are in [RECIPES.md](RECIPES.md); this file is
-the contract. Minor releases are additive - the version each member arrived in
+the contract. Minor releases are additive, apart from deliberate exceptions that the
+CHANGELOG entry marks as Changed (1.13.0 has some, see
+[the CHANGELOG](../CHANGELOG.md)) - the version each member arrived in
 is in [SOFT-DEPENDENCY.md](SOFT-DEPENDENCY.md), together with the pattern for
 using the library as an optional dependency.
 
@@ -166,7 +168,7 @@ hold the shared thread while it runs.
 | `MessageReceived` | The page called `postMessage` with something that is not channel traffic. Overlay thread. |
 | `ChannelMessage` | The page called `overlay.send(channel, payload)`. Overlay thread. |
 | `KeyPressed` | A key pressed in the overlay that did not close it - the same key classes as `CloseKeys`. The place for a hotkey that can be rebound at runtime, or one whose close the page animates first. Overlay thread. |
-| `Closed` | Fires on every hide or close - not only on destruction. Overlay thread. |
+| `Closed` | Fires on every hide or close - not only on destruction - once the browser view exists; a `Hide()` before that raises nothing. Overlay thread. |
 | `VisibilityChanged` | The overlay became visible or invisible; only on real changes. Overlay thread. |
 | `PageLoaded` | Your page is live; fires again on every navigation. Overlay thread. |
 | `Ready`, `Failed` | Latched creation outcome - see above for threading. |
@@ -361,8 +363,10 @@ it, a new overlay shows itself as soon as its browser view exists, unless a
   comes with the first `Show`, as an ordinary transition; there is no
   `VisibilityChanged(false)` for a window that was never shown, and none when
   it is disposed that way. `Closed` is silent until then too, but it fires on
-  every `Hide()` once the page has loaded (see the `Closed` row), so a `Hide()`
-  on a never-shown overlay still raises it.
+  every `Hide()` once the browser view exists - `Ready` is about to be raised,
+  whether or not the page has loaded - so a `Hide()` on a never-shown overlay
+  still raises it. A `Hide()` before the view exists answers `AlreadyThere` and
+  raises nothing.
 - **Answers.** `Show(completed)` answers `Applied` the first time and
   `AlreadyThere` after; `Hide(completed)` before the first `Show` answers
   `AlreadyThere`. A `Show` made right after `Create`, before the view exists,
@@ -410,8 +414,9 @@ ready to be shown again by `SetShape(null)` without a `Show`, and the shape
 survives navigation, `Hide` and `Show`. Measured (row 245): a parked HUD is
 still a visible window, reports `visible`, and its page keeps drawing frames at
 the full rate (66 in 2 s) and running timers at full rate. So parking keeps
-a HUD instantly available at the price of a page that never stops rendering,
-and `Hide` is the one that stops it. What either costs in processor or
+a HUD instantly available at the price of a page that never stops drawing,
+and `Hide` is the one that stops the drawing (the page's scripts keep running,
+throttled to about one timer tick a second - row 243). What either costs in processor or
 graphics time, or what a parked window means for driver-level frame generation
 (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-game-stutters-while-a-window-is-up-at-unchanged-frame-rate)),
 is not measured here.
@@ -419,9 +424,10 @@ is not measured here.
 What `Show` and `Hide` cost the game's frame is not measured either. What is
 known is what they move: a panel's `Show` takes the foreground and the keyboard
 from the game and its `Hide` gives them back; a HUD's neither (see
-[RECIPES.md](RECIPES.md#translucency-and-huds)). A mod that cannot afford that
-for a panel creates it once, `StartHidden`, and shows it on demand, or uses a
-HUD.
+[RECIPES.md](RECIPES.md#translucency-and-huds)). `StartHidden` only moves the
+cost of building the window and loading the page out of the first `Show`; a
+panel shown later still takes the foreground and the keyboard. A mod that
+cannot accept that focus change for a panel uses an interactive HUD.
 
 **What a browser costs.** All overlays share one browser, with one exception:
 a browser that is hosting a transparent overlay refuses to create a windowed
@@ -476,9 +482,12 @@ new OverlayOptions
   with it - also runs in third-party iframes the page embeds.
 - **Origins.** `Origins` lists `scheme://host[:port]` entries (http or https;
   case, a trailing path and a default port are ignored, an internationalised
-  host is compared as punycode, user info makes an entry unusable); the script runs only
-  in a document whose `window.origin` is one of them. Null or empty means any
-  origin. `window.origin`, not `location.origin`, is what is compared: a blank
+  host is compared as punycode, an IPv6 literal in brackets as `http://[::1]:8080`,
+  user info makes an entry unusable); the script runs only
+  in a document whose `window.origin` is one of them. Null means any origin; an
+  empty array means no origin, so the script is not registered and one warning
+  names it, the same as an array of only invalid entries (a list a mod builds
+  from its configuration must not widen when it is empty). `window.origin`, not `location.origin`, is what is compared: a blank
   iframe has the origin of the page that made it, and that is the one that
   counts. A page loaded with `LoadHtml` has an opaque origin, which is the
   string `"null"`: no http(s) entry matches it, and the literal entry `"null"`
@@ -532,7 +541,8 @@ new OverlayOptions
   server presented has that fingerprint. The authority is compared as
   `host:port`: the host without case, an internationalised name as punycode,
   the port as a number - so `443` is written out and matches an address with
-  no port (`https://host/`). `http`, another port, another host and a
+  no port (`https://host/`). An IPv6 host is written in brackets (`[::1]:6969`)
+  and compared in its short lower-case form, without a zone id. `http`, another port, another host and a
   wildcard are all different servers. Nothing else changes: any other
   certificate error loads as it always did, which is not at all.
 - **Every request, not only the page.** The decision is made for each request
@@ -583,7 +593,9 @@ new OverlayOptions
 
 When the library answers "allow", the browser remembers that answer for the
 host and that certificate **for the rest of its session**, and does not ask
-again. It was measured, in one browser with several overlays, that this memory
+again. Whether the runtime also keeps the decision in the user data folder
+across a restart was not measured (every probe run uses a fresh certificate),
+and the profile does persist, so assume it may. It was measured, in one browser with several overlays, that this memory
 does not belong to the overlay that caused it:
 
 | Question | Measured |
@@ -623,7 +635,8 @@ What follows from it:
   unpinned entry trusts anyone on the network path, and the browser then
   remembers what it was shown for everyone.
 - An unpinned entry that accepted an impostor's certificate makes the browser
-  remember *that* one, for everyone, until the browser restarts.
+  remember *that* one, for everyone, for the rest of the session and possibly
+  longer (see above).
 - The second browser has its own memory, so which of the two an overlay lands
   in (windowed overlays go there while a transparent one is up) decides
   whether it needs the option itself.
@@ -696,20 +709,29 @@ Advice:
 
 - **Do not offer file inputs in a HUD page.** Pick files in a panel, or have
   the page ask the mod with a request and let the mod do it.
-- A page the mod does not control - one loaded from elsewhere - can be kept
-  from opening the dialog by catching the click before the browser does:
+- **The library cannot block the file dialog.** A page the mod does not
+  control - one loaded from elsewhere - can be made less likely to open it by
+  accident with a capture listener on `window`, put in through
+  [`UserScripts`](#user-scripts) as the first entry, with
+  `TopFrameOnly = false`, so it is in every frame before the page's scripts:
 
   ```js
-  document.addEventListener('click', e => {
-    const t = e.target.closest('input[type=file], a[download]');
+  window.addEventListener('click', e => {
+    const t = e.target.closest && e.target.closest('input[type=file], a[download]');
     if (t) e.preventDefault();
-  }, true);   // capture phase, so the page's own handlers cannot get in first
+  }, true);
   ```
 
   (`a[download]` is the same for links; downloads are off unless
-  `AllowDownloads` is set, but the click is worth stopping anyway.) A file
-  input that the page clicks from script with `input.click()` needs the same
-  guard at its call.
+  `AllowDownloads` is set, but the click is worth stopping anyway.) This only
+  stops a cooperative page. A page that wants the dialog gets around it:
+  `input.click()` from script, `showOpenFilePicker()`, or a frame the user
+  script does not reach (it is skipped there if `TopFrameOnly` is left on or
+  `Origins` excludes it). A file input inside a shadow root is not found
+  either, because the click is retargeted to the shadow host, and a click on a
+  `<label for=...>` is not stopped because the target is the label. Treat it as
+  protection against a page that opens the dialog by mistake, never against
+  one that means to.
 
 **When a HUD is hidden or disposed while it holds the front** - possible only
 through a path the keyboard guard cannot see, such as the game's own thread
@@ -719,7 +741,9 @@ or a window inside it, and never takes it from another application. A window
 the HUD owns - an open file dialog, DevTools - does not count: the library does
 not take the front from it. Hiding the HUD hides what it owns, and which window
 Windows then activates is not measured. A panel counts a window it owns as
-holding the front, because hiding the panel takes that window away and the game
+holding the front (the library walks the owner chain from the front window up
+to the panel, so DevTools or a dialog of a panel that is itself owned by the game
+window counts), because hiding the panel takes that window away and the game
 is who the player returns to. A panel hands it back on the same condition from 1.13.0; before it,
 `Hide` on a panel that was not in front - never shown, hidden twice, or left
 for another application - brought the game to the front.
@@ -843,8 +867,10 @@ Before 1.13.0 every payload went through `String(v)`: an object arrived as
 that sends objects or arrays and expects JSON therefore needs 1.13.0 - check
 the version, or `JSON.stringify` on the page side, which every version
 passes through as the string it is. A page that relied on the comma-joined
-array has to change; it is the one behaviour of this entry that is not
-purely a fix.
+array has to change, and so does one that relied on a plain object's own
+`toString` or `toJSON` (an object `{ toString() { return 'abc'; } }` arrived as
+`abc` and now arrives as `{}`). Both, and the handler errors below, are
+deliberate behaviour changes and are listed as Changed in the CHANGELOG.
 
 **Errors in handlers.** A handler registered with `overlay.on` (the
 `{ latest: true }` kind included) or `overlay.onRequest` that throws, or a

@@ -88,10 +88,13 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
 `channels-shim`, `user-scripts`, `cert-accept`, `hud-handback`,
 `script-dialogs`, `page-facts`.
-Running the program with no mode takes the normal path: create, load, render,
-message back.
+Running the program with no mode, or with `normal`, takes the normal path:
+create, load, render, message back. A name that is not a mode prints `FAIL
+unknown mode` and exits 2, so a typo cannot end green. `cube` finds the
+repository by walking up from the executable; a path as second argument
+overrides it.
 
-`hud-focus` is the only mode that sets a game window. It runs a stand-in game
+`hud-focus` sets a game window and `hud-handback` reuses its stand-in. It runs a stand-in game
 window on a thread of its own and an interactive HUD owned by it, because
 that is how a HUD sits in a raid, and the keyboard contract of an interactive
 HUD only means something there: Windows shares focus and activation between
@@ -118,7 +121,7 @@ for a person at a desktop like the rest of the mode; `hud-handback` does the
 same without input.
 
 `hud-handback` is the foreground a window gives back when it is hidden or
-closed (rows 227-236 and 238): a HUD or a panel holds the front, is hidden or disposed,
+closed (rows 227-236, 238, 263 and 264; the last two ask the library's own decision, by reflection, for a window the panel owns and a window the game owns): a HUD or a panel holds the front, is hidden or disposed,
 and the game has to have it afterwards; and when another application's window
 (a second stand-in) has the front, nothing may pull the game over it - not a
 second `Hide` on a panel, not a panel that was never shown. The stand-in game
@@ -149,13 +152,20 @@ before the page's own, in order, top-only against all frames, origin
 restrictions, a `LoadHtml` page's opaque origin, the copy at `Create`, a
 refused registration (the answer is faked through a seam; the browser cannot be
 told to refuse) and the limits. Every page reports what the scripts left in
-`window.__us` over the message bridge; no input of any kind.
+`window.__us` over the message bridge; no input of any kind. Rows 265 and 266
+add an IPv6 origin, compared with the `window.origin` of a page served from
+`[::1]` by a socket of the probe's own (loopback only), and the empty `Origins`
+array (no origin, not any).
 
-`cert-accept` is `OverlayOptions.AcceptCertificates` (rows 204-226) against a
+`cert-accept` is `OverlayOptions.AcceptCertificates` (rows 204-226 and 267, the
+last being the bounded log of errors for authorities the option does not cover) against a
 TLS server the probe runs itself: a `TcpListener` on `127.0.0.1` (ephemeral
 port) with an `SslStream` and a self-signed certificate made with
 `CertificateRequest`, one certificate per scenario, kept in memory (exported to
-PFX bytes and loaded again for SChannel - no store, no trust change, no file).
+PFX bytes and loaded again for SChannel - no store, no trust change; SChannel
+needs a key it can open, so the key sits in a temporary key container file of
+the user's profile until the certificate object is disposed, which the end of
+the mode and a process-exit hook do).
 It serves a page, a script, an image, a `fetch` resource and an `EventSource`
 stream, and counts requests and handshakes, so "refused" means that nothing
 reached the server. The memory rows (220-226) are order-dependent on purpose:
@@ -250,7 +260,10 @@ Two things to know before reading a failure:
   single pixel failure. `hud-focus` samples no pixels, but its clicks and key
   presses need that desktop too.
 - **Do not use the machine while `glass`, `glass-click`, `cube`, `shape`,
-  `shape-guards`, `click-through` or `hud-focus` are running.** They sample
+  `shape-guards`, `click-through`, `hud-focus`, `drag`, `keys`,
+  `cursor-image-real` or `hud-clickthrough-real` are running.** (`hud-handback`
+  sends no input but takes the foreground away from whatever you are working
+  in again and again with `SetForegroundWindow`, so leave it alone too.) They sample
   real screen pixels or send real mouse input at real desktop coordinates;
   `hud-focus` samples none and presses a real key as well. A window of yours
   over the test area takes those clicks - which happened: a batch run clicked

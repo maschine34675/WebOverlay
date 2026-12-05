@@ -367,6 +367,76 @@ window.__atParse = (window.__us || []).join(',') + '/' + window.__early;
         norm.Dispose();
         Thread.Sleep(300);
 
+        // ---- an IPv6 literal, and an empty list ----------------------------------
+        // A page served from [::1] (a socket of the probe's own, loopback only)
+        // reports window.origin with brackets; the entry has to be spelled the
+        // same way after the library parsed it, whatever form the mod used.
+        Program.ClearLog();
+        var v6Listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.IPv6Loopback, 0);
+        v6Listener.Start();
+        int v6Port = ((System.Net.IPEndPoint)v6Listener.LocalEndpoint).Port;
+        var v6Thread = new System.Threading.Thread(() =>
+        {
+            const string body = "<!doctype html><html><body><script>window.chrome.webview.postMessage('doc:origin=' + window.origin"
+                + " + '|top=' + (window.__us || []).join(','));</script></body></html>";
+            byte[] payload = System.Text.Encoding.UTF8.GetBytes(body);
+            byte[] head = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + payload.Length + "\r\nConnection: close\r\n\r\n");
+            try
+            {
+                while (true)
+                {
+                    using (var client = v6Listener.AcceptTcpClient())
+                    {
+                        var stream = client.GetStream();
+                        // A preconnect socket that sends nothing must not hold up the real request.
+                        stream.ReadTimeout = 1000;
+                        var buffer = new byte[4096];
+                        try { int read = stream.Read(buffer, 0, buffer.Length); if (read < 0) return; } catch { }
+                        stream.Write(head, 0, head.Length);
+                        stream.Write(payload, 0, payload.Length);
+                    }
+                }
+            }
+            catch { }
+        }) { IsBackground = true };
+        v6Thread.Start();
+        string v6Origin = "http://[::1]:" + v6Port;
+        var v6Docs = new ConcurrentQueue<string>();
+        var v6 = WebOverlays.Create("UserScriptsIPv6Probe", new OverlayOptions
+        {
+            Width = 400, Height = 300,
+            AllowedOrigins = new[] { v6Origin },
+            UserScripts = new[]
+            {
+                new UserScript("(window.__us = window.__us || []).push('six');") { Origins = new[] { v6Origin } },
+                new UserScript("(window.__us = window.__us || []).push('long');") { Origins = new[] { "HTTP://[0:0:0:0:0:0:0:1]:" + v6Port + "/ignored" } },
+                new UserScript("(window.__us = window.__us || []).push('other');") { Origins = new[] { "http://[::2]:" + v6Port } },
+                new UserScript("(window.__us = window.__us || []).push('empty');") { Origins = new string[0] },
+                new UserScript("(window.__us = window.__us || []).push('any');"),
+            },
+        });
+        if (v6 == null) { Console.WriteLine("FAIL create returned null"); Environment.Exit(1); }
+        v6.MessageReceived += m => { if (m.StartsWith("doc:")) v6Docs.Enqueue(m.Substring(4)); };
+        v6.Navigate(v6Origin + "/index.html");
+        wait(() => v6Docs.Count >= 1, 25000);
+        var v1 = latest(v6Docs, 1);
+        MethodInfo originOf = typeof(WebOverlays).Assembly.GetType("WebOverlay.OverlayWindow")
+            .GetMethod("userScriptOrigin", BindingFlags.NonPublic | BindingFlags.Static);
+        string computed = (string)originOf.Invoke(null, new object[] { v6Origin });
+        string computedZone = (string)originOf.Invoke(null, new object[] { "http://[FE80::1%25eth0]:" + v6Port });
+        string computedLong = (string)originOf.Invoke(null, new object[] { "HTTP://[0:0:0:0:0:0:0:1]:" + v6Port + "/ignored" });
+        check("U25 an IPv6 entry is compared as the page reports it: the library's own spelling equals the window.origin of a page served from [::1] (bracketed, lower case), the long spelling of the same address too, a zone id is cut, [::2] does not match",
+            computed == get(v1, "origin") && computedLong == get(v1, "origin") && get(v1, "origin") == v6Origin
+            && computedZone == "http://[fe80::1]:" + v6Port && get(v1, "top") == "six,long,any",
+            "page " + get(v1, "origin") + ", library " + computed + " / " + computedLong + ", ran " + get(v1, "top"));
+        int skippedLines = Program.AllWarnings().Count(l => l.Contains("user script 4 is skipped"));
+        check("U26 an explicit empty Origins array means no origin: the script is not registered, one warning names it (fail closed); null means any origin (any ran)",
+            !get(v1, "top").Contains("empty") && get(v1, "top").Contains("any") && skippedLines == 1,
+            "warnings naming entry 4: " + skippedLines + ", ran " + get(v1, "top"));
+        v6.Dispose();
+        v6Listener.Stop();
+        Thread.Sleep(300);
+
         // ---- nothing asked, nothing changes -------------------------------------
         var plainDocs = new ConcurrentQueue<string>();
         var plain = WebOverlays.Create("UserScriptsNoneProbe", new OverlayOptions { Width = 400, Height = 300, UserScripts = new UserScript[0] });
@@ -379,6 +449,7 @@ window.__atParse = (window.__us || []).join(',') + '/' + window.__early;
             get(p1, "us") == "undefined" && get(p1, "overlay") == "object", get(p1, "us") + " / " + get(p1, "overlay"));
         plain.Dispose();
         Thread.Sleep(300);
+        try { Directory.Delete(folder, true); } catch { }
         finish();
     }
 }

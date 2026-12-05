@@ -188,6 +188,16 @@ internal static class Program
             case "preview":
                 Preview.Run(args.Length > 1 ? args[1..] : new string[0]);
                 return;
+
+            case "normal":
+                break;
+
+            default:
+                // A mistyped mode must not fall through into the normal path
+                // and end green: nothing of what was meant would have run.
+                Console.WriteLine("FAIL unknown mode '" + mode + "'. Modes are listed in tools/Probe/README.md; 'normal' (or no argument) runs the basic rows.");
+                Environment.Exit(2);
+                return;
         }
 
         bool ready = false, failed = false, gotMessage = false;
@@ -486,13 +496,29 @@ internal static class Program
     }
 
     /// <summary>
+    /// The checkout this probe was built from: the first folder above the
+    /// executable that holds the demo's web folder. An argument still wins.
+    /// </summary>
+    private static string findRepoRoot()
+    {
+        for (string dir = AppContext.BaseDirectory; !string.IsNullOrEmpty(dir); dir = System.IO.Path.GetDirectoryName(dir))
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(dir, "WebOverlay.Demo", "web", "cube.html")))
+                return dir;
+        }
+        Console.WriteLine("FAIL cube: the repository root was not found above " + AppContext.BaseDirectory + "; pass it as the second argument.");
+        Environment.Exit(2);
+        return null;
+    }
+
+    /// <summary>
     /// The real Three.js demo page in a display HUD: WebGL context creation,
     /// an advancing render loop, cube pixels on screen, intact transparency,
     /// the camera-coupling orientation mapping, and click-through.
     /// </summary>
     private static void cubeProbe(string repoRoot)
     {
-        string root = repoRoot ?? @"D:\SPT41\Development\WebOverlay";
+        string root = repoRoot ?? findRepoRoot();
         string html = System.IO.File.ReadAllText(System.IO.Path.Combine(root, @"WebOverlay.Demo\web\cube.html"));
         string three = System.IO.File.ReadAllText(System.IO.Path.Combine(root, @"WebOverlay.Demo\web\three.min.js"));
         string page = html.Replace("/*!THREE_MIN_JS!*/", three);
@@ -921,6 +947,8 @@ internal static class Program
         inputs[2] = mouseInput(nx, ny, 0x8000 | 0x0004);            // ABSOLUTE | LEFTUP
         SendInput(1, new[] { inputs[0] }, Marshal.SizeOf<INPUT>());
         Thread.Sleep(150);
+        // Something may have appeared over the point while the cursor moved.
+        refuseForeignTarget(screenX, screenY);
         SendInput(1, new[] { inputs[1] }, Marshal.SizeOf<INPUT>());
         Thread.Sleep(80);
         SendInput(1, new[] { inputs[2] }, Marshal.SizeOf<INPUT>());

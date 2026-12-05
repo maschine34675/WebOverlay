@@ -126,6 +126,7 @@ Read it, copy a template, stop reading documentation.
 ## If you are working on THIS repository
 
 Different rules apply: every hand-bound vtable slot needs a probe row before
-it is trusted, minors are additive, and `docs/FAULT-TESTS.md` is the ledger.
+it is trusted, minors are additive (apart from deliberate exceptions that the
+CHANGELOG entry marks as Changed), and `docs/FAULT-TESTS.md` is the ledger.
 Start with `docs/INTERNALS.md` and the probe's README - and nothing in the
 consumer contract above overrides them.

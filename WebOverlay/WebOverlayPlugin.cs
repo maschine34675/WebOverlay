@@ -38,8 +38,9 @@ namespace WebOverlay
             // nothing from it, which is the correct amount for a library.
             DiagnoseCursor = Config.Bind("Diagnostics", "Log cursor state", false,
                 new ConfigDescription(
-                    "Writes one line whenever the foreground window or the cursor state changes."
-                    + " Only useful when reporting a problem with the mouse.",
+                    "Writes one line whenever the foreground window or the cursor state changes,"
+                    + " and when an interactive HUD asks for the keyboard focus or an activation and is refused."
+                    + " Only useful when reporting a problem with the mouse or the keyboard.",
                     null,
                     new ConfigurationManagerAttributes
                     {

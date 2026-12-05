@@ -288,9 +288,13 @@ void Release()
 - `Failed`: the overlay is dead; log `Failure` and `FailureMessage`, `Dispose()`,
   and release - a dialog that never shows must not leave the cursor asked for.
 - `Closed` (or `VisibilityChanged(false)`): for a HUD it comes from the mod's own
-  `Hide()` or `Dispose()`, or from whatever close the mod built into the page;
-  Escape and `CloseKeys` do not apply to an interactive HUD (the keys go to the
-  game), so the mod's own key handler calls `Hide()`.
+  `Hide()`, or from whatever close the mod built into the page; Escape and
+  `CloseKeys` do not apply to an interactive HUD (the keys go to the game), so
+  the mod's own key handler calls `Hide()`. `Dispose()` raises them only with
+  the default `OverlayThread` dispatch: `Dispose` marks the handle disposed
+  at once, and with `MainThread` or `Manual` dispatch an event raised after
+  that is dropped (row 15), so the mod calls `Release()` itself next to every
+  `Dispose()`, as the `OnDestroy` bullet does.
 - **The end of the raid.** The library knows nothing of raids or levels. The
   mod's own signal for leaving - the game world going away, the player
   dying - calls `Hide()`, and `Closed` releases. Without it the cursor request

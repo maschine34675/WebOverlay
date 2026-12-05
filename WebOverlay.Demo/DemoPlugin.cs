@@ -21,8 +21,9 @@ namespace WebOverlay.Demo
     /// that), and F7 a Three.js WebGL cube that follows the player camera.
     /// </summary>
     [BepInPlugin("com.anvil.weboverlay.demo", "Anvil-WebOverlayDemo", Branding.PluginVersion)]
-    // With the version, not just the GUID: this demo uses API that arrived in
-    // 1.7.0, and a body touching a member an older library does not have fails
+    // With the version, not just the GUID: this demo uses members up to 1.13.0
+    // (SetClickThrough, ClickThroughWhileGameHoldsMouse), and a body touching a
+    // member an older library does not have fails
     // at JIT time - long after BepInEx would have called the dependency
     // satisfied. The constant is the library's own, so the two cannot drift.
     [BepInDependency(Branding.PluginGuid, Branding.PluginVersion)]
@@ -549,8 +550,8 @@ namespace WebOverlay.Demo
   (cursor locked) the mouse goes through this panel to the game; with the cursor
   free it clicks. The hotkey ""Force glass click-through"" (F6 by default) forces
   click-through whatever the cursor does - then the buttons cannot be clicked;
-  press it again to release. Both need the composition view; on the windowed
-  fallback the panel always takes clicks.</p>
+  press it again to release. Both need the composition view; without it this
+  panel is not created.</p>
 </div>
 <script>
   // window.overlay is provided by the library, before this script runs.

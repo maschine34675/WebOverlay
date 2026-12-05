@@ -139,8 +139,18 @@ namespace WebOverlay
             return true;
         }
 
-        private static string KeyOf(Uri uri) =>
-            uri.IdnHost.ToLowerInvariant() + ":" + uri.Port.ToString(CultureInfo.InvariantCulture);
+        // An IPv6 literal keeps its brackets: IdnHost drops them, and
+        // "::1" + ":6969" would read as a longer address. Both sides of the
+        // comparison come through here, so this is about being unambiguous.
+        private static string KeyOf(Uri uri)
+        {
+            string host = uri.HostNameType == UriHostNameType.IPv6
+                ? uri.Host.ToLowerInvariant() : uri.IdnHost.ToLowerInvariant();
+            int zone = host.IndexOf('%');
+            if (zone >= 0)
+                host = host.Substring(0, zone) + "]";
+            return host + ":" + uri.Port.ToString(CultureInfo.InvariantCulture);
+        }
 
         /// <summary>
         /// The authority key of a request URI, or null for anything that is

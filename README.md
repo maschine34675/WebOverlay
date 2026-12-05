@@ -181,13 +181,13 @@ Four things to know before going further:
   folder - with storage, fonts and no size limit; see
   [`docs/RECIPES.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/RECIPES.md).
 - A transparent HUD can be clickable glass, cut down to its content with
-  `SetShape`. New in 1.13.0: it can be built hidden (`StartHidden`), let the
-  mouse through while the player looks around (`SetClickThrough`,
+  `SetShape`. It can be built hidden (`StartHidden`), let the mouse through
+  while the player looks around (`SetClickThrough`,
   `ClickThroughWhileGameHoldsMouse`), show the page's own mouse cursors, image
-  cursors included, and a click into it leaves the keyboard with the game. Also
-  new in 1.13.0: a page served over HTTPS by a server with a self-signed
-  certificate - the SPT server's - loads through `AcceptCertificates` without a
-  proxy, and `UserScripts` run before the page's own. The recipes include a modal interactive HUD, and the API
+  cursors included, and a click into it leaves the keyboard with the game. A
+  page served over HTTPS by a server with a self-signed certificate - the SPT
+  server's - loads through `AcceptCertificates` without a proxy, and
+  `UserScripts` run before the page's own. The recipes include a modal interactive HUD, and the API
   reference says what a hidden or parked page does, what pages share and what
   the shared overlay thread allows a handler to cost.
 
@@ -196,7 +196,7 @@ Four things to know before going further:
 Install the demo zip to see all of it working: **F10** toggles the HTML panel
 above, **F11** a click-through transparent HUD, **F8** an interactive glass
 panel, and **F7** a Three.js WebGL cube that follows the player camera. The
-glass panel also shows what an interactive HUD can do since 1.13.0: an image
+glass panel also shows what an interactive HUD can do: an image
 cursor on its buttons, the mouse passing through it while the game holds the
 mouse (`ClickThroughWhileGameHoldsMouse`), and **F6**, which forces that
 click-through with `SetClickThrough` and releases it again. Its

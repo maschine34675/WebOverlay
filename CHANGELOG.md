@@ -7,10 +7,13 @@ describes the library as it is now rather than how it got there.
 Each version starts with the short player-facing copy for the Forge version
 field, followed by the detailed record for anyone reading the source later.
 
-Minor releases are additive: they add members and change nothing a consumer
+Minor releases are additive, apart from deliberate exceptions that the entry
+marks under "Changed": they add members and otherwise change nothing a consumer
 depended on. So a mod gates on "at least X.Y" rather than on presence, and
 every entry below names the version a member arrived in - see
-[`docs/SOFT-DEPENDENCY.md`](docs/SOFT-DEPENDENCY.md).
+[`docs/SOFT-DEPENDENCY.md`](docs/SOFT-DEPENDENCY.md). One thing is not
+covered by "additive": a class that implements `IWebOverlay` itself (a test
+double) stops compiling on every minor that adds a member to the interface.
 
 ## [Unreleased]
 
@@ -18,67 +21,51 @@ every entry below names the version a member arrived in - see
 
 ### Forge version notes
 
-- A click into an interactive HUD no longer takes the keyboard from the game.
-  Until now a click on a HUD's button in a raid left the player unable to
-  move until they clicked back into the game. Nothing else about the keyboard
-  changes: panels take it as before, and a mod's own workaround keeps working;
-  a mod that shipped one can drop it once it requires 1.13.0.
-- An interactive HUD now shows the mouse cursor its page asks for. A page
-  with `cursor: url(...)` used to show the Windows arrow over a HUD, and
-  `cursor: none` did not hide the cursor; both now work, with the system
-  cursors as before. Limits, measured with posted mouse moves only: under
-  fast movement the browser can name an image cursor it has already freed,
-  which then shows as the arrow, and a `none` that is not followed by an
-  announced change could keep the cursor hidden over the page until another
-  cursor region is entered. A real-mouse run (`cursor-image-real`) is still
-  open.
-- A mod can start an overlay hidden: `OverlayOptions.StartHidden` builds the
-  window and loads the page but shows nothing until `Show`, so a `Create`
-  followed by `Hide` is no longer needed. And a `SetShape` right after
-  `Create` - the way to keep a window from covering the picture until its page
-  is ready - now takes effect instead of being lost.
-- An interactive HUD can now let the mouse through to the game while the
-  player looks around, and take clicks while the cursor is free. A mod sets
-  `OverlayOptions.ClickThroughWhileGameHoldsMouse` for exactly that, or calls
-  `SetClickThrough(true)` and `(false)` itself. A mod that used to find the
-  window and switch it on its own can drop that and require 1.13.0.
-- A page that sends an object through `overlay.send` now gets JSON on the mod
-  side instead of `[object Object]`, an array arrives as JSON rather than
-  comma-joined (a page that split it on commas has to change), and an error a
-  handler throws now shows in DevTools and the page diagnostics instead of
-  vanishing. A handler that removed itself while a message was delivered no
-  longer makes the next handler miss it. A page that sends JSON needs 1.13.0.
-- A mod can now run its own scripts before the page's: `OverlayOptions.UserScripts`
-  puts them into every document ahead of the page's scripts, in order, in the
-  top document only or in frames too, optionally only for chosen origins. A mod
-  that rewrote the page's HTML through a local proxy for this can drop that and
-  require 1.13.0.
-- A mod whose page is served over HTTPS by a server with a self-signed
-  certificate - the SPT server above all - can now load it without a proxy:
-  `OverlayOptions.AcceptCertificates` names the `host:port` and, which it
-  should, the SHA-256 fingerprint of the certificate, and the page, its
-  scripts and images, `fetch` and `EventSource` then work. Anything else
-  still fails to load. Know before using it: the browser remembers an
-  accepted certificate for the whole session, for every overlay and mod that
-  shares the browser, and then no longer asks, so another overlay can load
-  the same server without the option and without checking a pin (see
-  `docs/API.md`). A mod that proxied for this can drop the proxy and require
-  1.13.0.
-- Closing or hiding a window no longer pulls the game to the front when the
-  window was not in front itself. Hiding a panel that was already hidden, never
-  shown or left behind by a player who had switched to another application
-  brought the game over that application; a window now hands the front to the
-  game only if it holds it. An interactive HUD that something brought to the
-  front on its own does the same when it is hidden or closed.
-- Written down, measured: a list, a colour or date picker, a tooltip and the
-  context menu out of an interactive HUD leave the game the front and the
-  keyboard; a click on a file input does not - the system file dialog takes both
-  until it is closed. Keep file inputs out of HUD pages (`docs/API.md`).
-- For mod authors, written down and measured: what `alert`, `confirm`, `prompt`
-  and `beforeunload` do in an overlay, that one thread serves every overlay of
-  every mod (and what a slow handler costs the others), what `Hide` and parking
-  do to a page, what a page's frames, storage and cache share, and a recipe for a
-  modal interactive HUD. No behaviour changed; the details are under Notes.
+- Clicking a button on an interactive overlay in a raid no longer leaves you
+  unable to move until you click back into the game.
+- Overlays show the mouse cursor their page asks for, including custom image
+  cursors and a hidden cursor.
+- Overlays that mods leave floating over the game can now let the mouse
+  through while you look around and take clicks while the cursor is free.
+- Closing or hiding an overlay no longer pulls the game to the front when the
+  overlay was not in front itself, for example over another application.
+- Mods can start an overlay hidden, load a server with a self-signed
+  certificate without a proxy, and run their own scripts in a page. Mods that
+  worked around these can drop the workaround and require this version.
+- Errors in a mod's page scripts now show up in the page's error output
+  instead of vanishing. Behaviour change: a list sent from a page now reaches
+  its mod as JSON text instead of comma-separated text, so a mod that parsed
+  the old form has to be updated.
+- Known limit: a click on a file input in an overlay opens the system file
+  dialog, which takes the keyboard from the game until it is closed.
+
+### Changed
+
+Deliberate behaviour changes, not pure fixes. A mod built against 1.12.0 that
+depends on the old behaviour needs a change, and cannot gate on the new
+behaviour from 1.12.0 code: it should require 1.13.0.
+
+- An array sent from a page (`overlay.send`, the payload of `overlay.request`,
+  the answer of an `overlay.onRequest` responder) used to arrive as
+  `String(v)`, comma-joined (`[1,2]` as `1,2`). It now arrives as JSON
+  (`[1,2]`). A mod that split the text on commas has to parse JSON instead.
+  Nothing changes on the C# side: the mod still receives a string.
+- A plain object (one whose prototype is `Object.prototype` or `null`, of this
+  frame or another) is sent
+  as JSON, which was `[object Object]` before. This also holds for a plain
+  object that has its own `toString` or `toJSON`: it used to arrive as the
+  result of that `toString`, it now arrives as `JSON.stringify` makes it
+  (`toJSON` honoured, a method dropped, so `{ toString() { return 'abc'; } }`
+  is `{}` and no longer `abc`). A `Date`, a `Map` or a class instance keeps
+  `String(v)`.
+- An error thrown by a handler of `overlay.on` or a rejection of an
+  `overlay.onRequest` responder used to be swallowed. It is now thrown again
+  from a timer and reaches `window.onerror` and the page's diagnostics. A page
+  whose `window.onerror` reacts to every error (reloads, shows a banner) now
+  sees the errors its handlers always threw.
+- `cursor: none` and image cursors now take effect over an interactive HUD
+  (see Fixed). A HUD page that set `cursor: none` and relied on the arrow
+  staying visible anyway now has no cursor over it.
 
 ### Added
 
@@ -91,7 +78,9 @@ every entry below names the version a member arrived in - see
   and runs no animation frames until shown. Nothing is reported for the hidden
   time: `VisibilityChanged(true)` comes with the first `Show` as an ordinary
   transition, there is no `VisibilityChanged(false)` for a
-  window that was never shown (`Closed` follows every `Hide()` as always), `Show(completed)` answers `Applied` and then
+  window that was never shown (`Closed` follows every `Hide()` once the
+  browser view exists, as always; a `Hide()` before that raises nothing),
+  `Show(completed)` answers `Applied` and then
   `AlreadyThere`, a `Hide(completed)` before it `AlreadyThere`, and `Toggle()`
   as the first call shows. A `Show` right after `Create` still wins. Panels,
   interactive HUDs and windows in the second browser start hidden alike;
@@ -131,7 +120,10 @@ every entry below names the version a member arrived in - see
   registration, which is all of them, and run in child frames and in
   `about:blank` frames unless `TopFrameOnly` or `Origins` says otherwise.
   Origins are compared with `window.origin`; a `LoadHtml` page has the opaque
-  origin `"null"`, which only the literal entry `"null"` matches. A
+  origin `"null"`, which only the literal entry `"null"` matches; an
+  IPv6 literal is compared in brackets as the page reports it, and an
+  empty `Origins` array means no origin (the script is not registered, with
+  one warning), `null` any origin. A
   restriction wraps the source in a guarded block (an unrestricted script is
   passed through untouched, strict mode and global `let` included). A refused
   registration is a warning and the rest carry on, as with the page shim; at
@@ -270,11 +262,7 @@ between and never published; its two entries are the first two here.)
     `Map` or a class instance keeps `String(v)`. `JSON.stringify` throwing (a
     cycle, a BigInt) falls back to `String(v)` and reports the error as above
     instead of breaking the send.
-  - **Changed:** an array used to arrive comma-joined (`[1,2]` as `1,2`) and
-    now arrives as JSON (`[1,2]`). A page that sent arrays and split on commas
-    has to change; a page that sends objects or arrays and expects JSON needs
-    1.13.0. Nothing changes on the C# side: the mod still receives a string and
-    parses it itself.
+  - The array case and the other observable changes are listed under Changed.
 
 - `Hide` on a panel called `SetForegroundWindow` on the game whenever the
   panel's view existed, whether or not the panel held the front. A panel that
@@ -290,16 +278,34 @@ between and never published; its two entries are the first two here.)
   keyboard. A window the HUD owns, such as an open file dialog, is not "inside"
   it and the library does not take the front from it (hiding the HUD hides it
   too; what Windows activates then is not measured). For a panel an owned
-  window - DevTools, a file dialog - does count, so a panel hidden with its own
-  DevTools in front still gives the game the front, as before (row 238);
+  window - DevTools, a file dialog - does count (the owner chain is walked up
+  to the panel; the panel is itself owned by the game, so the root owner would
+  never be the panel), so a panel hidden with its own
+  DevTools in front still gives the game the front, as before (rows 238, 263);
   another application's window and the game's own are never taken from. Disposing a window follows the same rule. Measured on the
   unchanged build, Windows' own rule hands an owned window's front to its owner
   when it goes, so the HUD rows (227, 230) pass there too: the explicit call
   makes that independent of what else is in the z-order, it is not what fixes a
-  failure that was seen. Rows 227-238 (237 needs real input and is written,
-  not run). The HUD half is a defensive change: no failing baseline exists for
+  failure that was seen. Rows 227-238 and 263-264 (237 needs real input and is
+  written, not run). The HUD half is a defensive change: no failing baseline exists for
   it on this machine. A mod that guarded its own `Hide` against pulling the game
   to the front can drop that once it requires 1.13.0.
+
+- **Bounded log lines for what a page can trigger.** A certificate error of
+  an authority `AcceptCertificates` does not cover is logged once per
+  authority, at most 16 times; for an https authority the page's path is not
+  written, any other URI is shortened to 200 characters. The budget is shared
+  and first come, so a page can use it up and hide a real misconfiguration
+  from the log: the line is a diagnostic hint, nothing depends on it. The
+  existing warnings for a blocked download and a blocked navigation shorten the
+  URL to 200 characters. A page decides how many requests it makes and how
+  long their URLs are, so what reaches the log is bounded here (row 267).
+
+- **An IPv6 `AcceptCertificates` authority matches.** The authority key keeps
+  the brackets of an IPv6 host, writes it in its short lower-case form and cuts
+  a zone id, on both sides of the comparison, so `[::1]:6969` equals what the
+  request URI gives. Checked in row 218 (the rules themselves, no browser); no
+  row serves a real https page from an IPv6 address.
 
 ### Notes
 
@@ -324,7 +330,10 @@ between and never published; its two entries are the first two here.)
   the overlay's. A second overlay of the same browser loads the same server
   without the option, a wrong pin in it is never consulted because the browser
   does not ask again, the memory outlives the overlay that caused it, and it
-  is per host and certificate, not per port. The second browser the library
+  is per host and certificate, not per port. That is measured within one
+  browser session; whether the runtime keeps the decision in the profile across
+  a restart with the same user data folder was not measured (every probe run
+  uses a fresh certificate), so treat "for the session" as the least it does. The second browser the library
   starts beside a transparent overlay has its own session and refuses the
   server. A different certificate on the same host is still checked, so a
   stand-in server needs the real certificate's private key to profit. The
@@ -343,14 +352,19 @@ between and never published; its two entries are the first two here.)
   the keyboard from the game; a real click on `<input type="file">` opens the
   system file dialog on the overlay thread, modal to the HUD, which takes both
   until it is closed and then hands them back; `OpenDevTools` opens a window of
-  the browser without taking the front. A page that is not under the mod's
-  control can be kept from the dialog by a capture listener on clicks on
-  `input[type=file]` and `a[download]`. No behaviour changed.
+  the browser without taking the front. The library cannot block that
+  dialog. `docs/API.md` gives a capture listener, installed through
+  `UserScripts` (`TopFrameOnly = false`), that stops a cooperative page from
+  opening it by accident; a page that wants to can get around it, and it
+  covers neither shadow DOM, label clicks nor `showOpenFilePicker`. No behaviour changed.
 
 - Version note: 1.12.1 - the keyboard guard for interactive HUDs - was committed
   and never published on its own. Its two entries are the first two under Fixed
-  and its Forge note the first of the Forge notes; no build named 1.12.1 exists
-  for a player, so a mod that needs the guard requires 1.13.0.
+  and its Forge note the first of the Forge notes. The library was built
+  with that version number (`PluginVersion`), and a copy may have been handed
+  out privately: it has the keyboard guard and none of the other 1.13.0
+  members, nothing should depend on it, and a mod that needs the guard
+  requires 1.13.0.
 - Written down from measurements, no behaviour changed (rows 239-262, modes
   `script-dialogs` and `page-facts`; details in `docs/API.md`,
   `docs/RECIPES.md`, `docs/INTERNALS.md` and `docs/TROUBLESHOOTING.md`):

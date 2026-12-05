@@ -21,12 +21,16 @@ using WebOverlay;
 // SslStream; each one has a certificate of its own made with
 // CertificateRequest and kept in memory (exported to PFX bytes and loaded
 // again, because SChannel wants a key it can use). No certificate is added to
-// any store, nothing is trusted, and no file is written. The servers are
+// any store and nothing is trusted. SChannel needs a key it can open, so the
+// private key lives in a key container file of the user's profile for as long
+// as its certificate object does; disposing the object (at the end, or by the
+// process-exit hook when the mode ends early) removes it. The servers are
 // stopped at the end.
 //
 // Ledger rows (docs/FAULT-TESTS.md): C0 204, C1 205, C2 206, C2b 207, C2c 208,
 // C2d 209, C2e 210, C3 211, C3b 212, C4 213, C4b 214, C5 215, C6 216, C6c 217,
-// C7 218, C8 219, M0 220, M1 221, M2 222, M3 223, M4 224, M5 225, M6 226.
+// C7 218, C8 219, M0 220, M1 221, M2 222, M3 223, M4 224, M5 225, M6 226,
+// C9 267.
 //
 // The rows that matter for the browser's memory of an accepted certificate
 // (M rows) are order-dependent on purpose: each earlier scenario uses a
@@ -86,7 +90,8 @@ internal sealed class CertServer : IDisposable
             {
                 // Export and load again: SslStream on Windows needs a key
                 // SChannel can open, which the in-memory one is not. The key
-                // is not persisted (no PersistKeySet) and no store is touched.
+                // is a temporary container (no PersistKeySet) that goes when the
+                // certificate is disposed, and no store is touched.
                 byte[] pfx = selfSigned.Export(X509ContentType.Pfx, "probe");
                 return X509CertificateLoader.LoadPkcs12(pfx, "probe", X509KeyStorageFlags.Exportable);
             }
@@ -323,6 +328,12 @@ internal static partial class NewApi
     internal static void CertAccept()
     {
         var servers = new List<CertServer>();
+        // An early Environment.Exit must not leave key container files behind.
+        AppDomain.CurrentDomain.ProcessExit += (sender, e) =>
+        {
+            foreach (CertServer s in servers.ToArray())
+                try { s.Dispose(); } catch { }
+        };
         Func<string, CertServer> server = name =>
         {
             var s = new CertServer(CertServer.MakeCertificate(name));
@@ -376,10 +387,10 @@ internal static partial class NewApi
             sA.Saw("/") && sA.Saw("/app.js") && sA.Saw("/px.png") && sA.Saw("/data.json") && sA.Saw("/events") && sA.Handshakes > 0,
             "requests=" + sA.RequestCount + " handshakes=" + sA.Handshakes);
         int status = statusOf(acceptedLine);
-        check("C2c the library read the error status from the event (slot 3): the diagnostic line names a certificate status, 1-5",
-            status >= 1 && status <= 5, acceptedLine ?? "<no line>");
+        check("C2c the library read the error status from the event (slot 3): the diagnostic line names status 5 (an untrusted self-signed certificate; the probe's server always produces it, so a wrong slot would show)",
+            status == 5, acceptedLine ?? "<no line>");
         check("C2d the accepted line says the entry was pinned, and no warning about a missing pin was written",
-            acceptedLine != null && acceptedLine.EndsWith("pinned.") && !Program.WarningContains("without a pin"), acceptedLine ?? "<no line>");
+            acceptedLine != null && acceptedLine.EndsWith(", pinned.") && !acceptedLine.Contains("unpinned") && !Program.WarningContains("without a pin"), acceptedLine ?? "<no line>");
         Console.WriteLine("(info) the first load of an accepted page logged: failed-navigation warning present = "
             + Program.WarningContains("the page did not load") + "; refusal warning present = " + Program.WarningContains("refused the certificate"));
         check("C2e the page that came up is the mod's target: IsPageLoaded is true and nothing was refused",
@@ -499,11 +510,12 @@ internal static partial class NewApi
         object[] pV6 = pa("[::1]:6969");
         object[] pBad = pa("127.0.0.1:0");
         bool parsed443 = (bool)parseAuthority.Invoke(null, new object[] { "LocalHost:443", null, null, null });
-        check("C7 authority matching: host case-insensitive, 443 equals an address without a port, a different port, an http scheme or another host are different, an IPv6 literal works",
+        check("C7 authority matching: host case-insensitive, 443 equals an address without a port, a different port, an http scheme or another host are different, an IPv6 literal works (brackets kept, long spelling and zone id normalised)",
             parsed443 && (string)p443[1] == "localhost:443" && (string)p443[2] == "https://localhost"
             && K("https://LOCALHOST/x") == "localhost:443" && K("https://localhost:443/y") == "localhost:443"
             && K("https://localhost:444/") == "localhost:444" && K("http://localhost/") == null && K("wss://localhost/") == null
-            && K("https://[::1]:6969/a") == (string)pV6[1] && (string)pV6[2] == "https://[::1]:6969",
+            && K("https://[FE80::1%25eth0]:6969/a") == "[fe80::1]:6969" && K("https://[0:0:0:0:0:0:0:1]/") == "[::1]:443"
+            && K("https://[::1]:6969/a") == (string)pV6[1] && (string)pV6[2] == "https://[::1]:6969" && (string)pV6[1] == "[::1]:6969",
             "443 key=" + p443[1] + " origin=" + p443[2] + " v6 key=" + pV6[1] + " port0 key=" + pBad[1]);
 
         // ---- C8: a runtime that cannot report certificate errors ----
@@ -520,6 +532,30 @@ internal static partial class NewApi
         check("C8 where the interface is missing the overlay works as it does without the option: no failure, the page simply does not load, nothing reaches the server, and one warning says why",
             !old.Failed && !old.Loaded && s8.RequestCount == 0 && noInterface == 1,
             "failed=" + old.Failed + " loaded=" + old.Loaded + " warnings=" + noInterface);
+
+        // ---- C9: errors of authorities the option does not cover are logged boundedly ----
+        // The page decides how many requests it makes and how long their URLs are;
+        // the log line is one per authority, short, and at most 16 of them.
+        CertServer s9 = server("probe-c9");
+        var extra = new List<CertServer>();
+        for (int i = 0; i < 20; i++)
+            extra.Add(server("probe-c9-" + i));
+        Program.ClearLog();
+        CertRun c9 = keep(startCertOverlay("CertUncoveredLog", pinned(s9, CertServer.Fingerprint(s9.Certificate)), s9.Url));
+        waitReport(c9, 20000);
+        string longPath = new string('a', 3000);
+        var urls = new StringBuilder("[");
+        foreach (CertServer e in extra)
+            urls.Append("'" + e.Url + longPath + "?1','" + e.Url + longPath + "?2',");
+        urls.Append("]");
+        c9.Overlay.ExecuteScript(urls + ".forEach(function (u) { fetch(u, { mode: 'no-cors' }).catch(function () {}); });");
+        Thread.Sleep(8000);
+        List<string> uncovered = CollectedLog().Where(l => l.Contains("not covered by AcceptCertificates")).ToList();
+        check("C9 certificate errors of authorities the option does not cover (20 servers, two requests each, 3000-character URLs): one short line per authority, 16 lines at most with a last line saying the rest is not logged, no page-supplied URL text in the log",
+            c9.Loaded && uncovered.Count == 16 && uncovered.All(l => l.Length < 300)
+            && uncovered.Select(l => l).Distinct().Count() == uncovered.Count
+            && uncovered[uncovered.Count - 1].Contains("Further ones are not logged"),
+            "lines=" + uncovered.Count + " longest=" + (uncovered.Count == 0 ? 0 : uncovered.Max(l => l.Length)));
 
         // ---- M: what the browser remembers ----
         // M1/M5: a certificate accepted once is cached by the browser for the host. Server sM

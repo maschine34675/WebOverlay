@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -114,8 +115,18 @@ internal static partial class NewApi
     {
         string folder = Path.Combine(Path.GetTempPath(), name + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
         Directory.CreateDirectory(folder);
+        lock (pfFolders)
+        {
+            if (pfFolders.Count == 0)
+                AppDomain.CurrentDomain.ProcessExit += (sender, e) => { foreach (string f in pfFolders.ToArray()) pfRemove(f); };
+            pfFolders.Add(folder);
+        }
         return folder;
     }
+
+    // Removed again at process exit, so an Environment.Exit in the middle of a
+    // run leaves no folder behind.
+    private static readonly List<string> pfFolders = new List<string>();
 
     private static void pfRemove(string folder)
     {
@@ -510,7 +521,7 @@ internal static partial class NewApi
         pfSummary("frame, as it reported itself to its parent", frameSaid ?? "(nothing)");
         pfSummary("frame, over its own overlay.send", frameInfo ?? "(nothing reached the mod)");
         check("F1 a Retain value is replayed when the top document loads, to a handler registered while it parsed - not to one registered 1.5 s later",
-            topFirst.Contains("replay-ch:R1") && !topFirst.Exists(x => x.StartsWith("late-replay")) , string.Join(",", topFirst));
+            topFirst.Count(x => x == "replay-ch:R1") == 1 && !topFirst.Exists(x => x.StartsWith("late-replay")) , string.Join(",", topFirst));
 
         rig.Overlay.Post("ping", "P1");
         var afterPing = rig.Drain("top-got", 800);
@@ -543,7 +554,7 @@ internal static partial class NewApi
         Thread.Sleep(4000);
         var afterReload = rig.Drain("top-got", 500);
         check("F5 the page reloading itself gets the Retain value again - the replay is on every load of the top document - and still not the late handler's",
-            afterReload.Contains("replay-ch:R1") && !afterReload.Exists(x => x.StartsWith("late-replay")), string.Join(",", afterReload));
+            afterReload.Count(x => x == "replay-ch:R1") == 1 && !afterReload.Exists(x => x.StartsWith("late-replay")), string.Join(",", afterReload));
         rig.Overlay.Dispose();
         Thread.Sleep(500);
     }
@@ -627,7 +638,9 @@ internal static partial class NewApi
         pfSummary("same overlay reloaded after the file changed", asset2 + " / fetch " + fetched2);
         pfSummary("a new overlay, same browser, same origin", asset3 + " / fetch " + fetched3);
         check("C1 a script under a virtual host that changed on disk is read again on a reload and by a new overlay of the same browser (no stale copy within the session)",
-            asset1 == "v1" && asset2 == "v2" && asset3 == "v2", asset1 + " -> " + asset2 + " -> " + asset3);
+            asset1 == "v1" && asset2 == "v2" && asset3 == "v2"
+            && fetched2 == "window.ASSET = 'v2';" && fetched3 == "window.ASSET = 'v2';",
+            asset1 + " -> " + asset2 + " -> " + asset3 + "; fetch " + fetched1 + " -> " + fetched2 + " -> " + fetched3);
         Thread.Sleep(400);
     }
 
@@ -781,7 +794,7 @@ internal static partial class NewApi
         string shortLine = a.Next("short", 5000);
         var extra = a.Drain("short", 1500);
         check("T4 a page request with a 400 ms deadline whose reply comes after 1000 ms resolves null at about 400 ms, once; the late reply is dropped",
-            shortLine != null && shortLine.StartsWith("null in ") && pfUnder(shortLine, 800) && extra.Count == 0,
+            shortLine != null && shortLine.StartsWith("null in ") && pfUnder(shortLine, 800) && !pfUnder(shortLine, 350) && extra.Count == 0,
             shortLine + "; later " + string.Join(",", extra));
 
         // T5: a request of the mod's to a page that answers after 1500 ms, deadline 500 ms.

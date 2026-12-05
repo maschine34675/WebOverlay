@@ -255,6 +255,52 @@ internal static partial class NewApi
                 runOnOverlayThread(() => SetForegroundWindow(owned));
             Thread.Sleep(500);
             bool inFront = ownedOk && GetForegroundWindow() == owned;
+
+            // HB12 / HB13: the library's own decision, asked while the owned
+            // window is in front. The end state of HB11 alone proves little:
+            // Windows hands the front back along the owner chain by itself.
+            // The panel is owned by the game, so GA_ROOTOWNER of its dialog is
+            // the game, never the panel - the decision has to walk the chain.
+            MethodInfo exit = typeof(WebOverlays).Assembly.GetType("WebOverlay.OverlayWindow")
+                .GetMethod("holdsForegroundOnExit", BindingFlags.NonPublic | BindingFlags.Instance);
+            FieldInfo windowField = panel.GetType().GetField("window", BindingFlags.NonPublic | BindingFlags.Instance);
+            object instance = windowField?.GetValue(panel);
+            if (exit != null && instance != null)
+            {
+                bool Decides(IntPtr foreground) => (bool)exit.Invoke(instance, new object[] { foreground, window });
+                IntPtr deeper = IntPtr.Zero, gameOwned = IntPtr.Zero;
+                bool madeMore = runOnOverlayThread(() =>
+                {
+                    deeper = CreateWindowEx(0, "STATIC", "HandBack owned twice", WS_POPUP | WS_VISIBLE,
+                        gameX + 20, gameY + 20, 100, 50, owned, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                    gameOwned = CreateWindowEx(0, "STATIC", "HandBack game owned", WS_POPUP | WS_VISIBLE,
+                        gameX + 30, gameY + 30, 100, 50, game.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                });
+                IntPtr gameRoot = GetAncestor(owned, 3 /* GA_ROOTOWNER */);
+                bool chainOk = ownedOk && GetWindow(window, GW_OWNER) == game.Handle;
+                string detail = "owned " + Decides(owned) + ", owned by that " + (deeper == IntPtr.Zero ? "(none)" : Decides(deeper).ToString())
+                    + "; GA_ROOTOWNER of the owned window is " + Describe(gameRoot) + " (the game is " + Describe(game.Handle) + ")";
+                handBackRow("HB12", "a panel owned by the game counts a window it owns - and one owned by that - as holding the front (the library's decision, not the end state)",
+                    chainOk && made, "the panel is not owned by the stand-in game or the owned window could not be made",
+                    Decides(owned) && (deeper == IntPtr.Zero || Decides(deeper)), detail);
+                handBackRow("HB13", "counterproof: a window owned by the game, the game itself and nothing do not count",
+                    madeMore && gameOwned != IntPtr.Zero, "the game-owned window could not be made",
+                    !Decides(gameOwned) && !Decides(game.Handle) && !Decides(IntPtr.Zero),
+                    "game-owned " + Decides(gameOwned) + ", game " + Decides(game.Handle) + ", nothing " + Decides(IntPtr.Zero));
+                runOnOverlayThread(() =>
+                {
+                    if (deeper != IntPtr.Zero) DestroyWindow(deeper);
+                    if (gameOwned != IntPtr.Zero) DestroyWindow(gameOwned);
+                });
+                if (ownedOk)
+                    runOnOverlayThread(() => SetForegroundWindow(owned));
+                Thread.Sleep(300);
+            }
+            else
+            {
+                Console.WriteLine("(this build has no OverlayWindow.holdsForegroundOnExit: HB12 and HB13 are skipped)");
+            }
+
             panel.Hide();
             Thread.Sleep(900);
             describeFront("after Hide on a panel with a window it owns in front");

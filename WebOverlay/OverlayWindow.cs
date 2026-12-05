@@ -226,6 +226,16 @@ namespace WebOverlay
         // for a refused server would otherwise write a line per request.
         private const int MaxCertificateWarnings = 16;
         private readonly HashSet<string> warnedCertificates = new HashSet<string>(StringComparer.Ordinal);
+        // The same for certificate errors of authorities the option does not
+        // cover: the page decides how many requests it makes and how long
+        // their URLs are, so what is written is bounded here, not by the page.
+        private const int MaxUncoveredCertificateLines = 16;
+        private const int LongestLoggedUrl = 200;
+        private readonly HashSet<string> loggedUncoveredCertificates = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>A page-supplied URL as a log line may carry it.</summary>
+        private static string briefUrl(string url) =>
+            url != null && url.Length > LongestLoggedUrl ? url.Substring(0, LongestLoggedUrl) + "..." : url;
 
         /// <summary>
         /// One script in flight. The consumer callback lives here rather than
@@ -385,8 +395,23 @@ namespace WebOverlay
         {
             if (HoldsForeground(foreground, target))
                 return true;
-            return !options.Transparent && foreground != IntPtr.Zero && target != IntPtr.Zero
-                && GetAncestor(foreground, GA_ROOTOWNER) == target;
+            if (options.Transparent || foreground == IntPtr.Zero || target == IntPtr.Zero)
+                return false;
+            // Walk the owner chain up to the target. GA_ROOTOWNER would return
+            // the top of the chain, and a panel is itself owned by the game
+            // window, so the root owner of its DevTools is never the panel.
+            // The bound only guards against a cycle, which Windows does not
+            // allow.
+            IntPtr owner = foreground;
+            for (int depth = 0; depth < 32; depth++)
+            {
+                owner = GetWindow(owner, GW_OWNER);
+                if (owner == IntPtr.Zero)
+                    return false;
+                if (owner == target)
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -1257,7 +1282,22 @@ namespace WebOverlay
                 if ((parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)
                     || string.IsNullOrEmpty(parsed.Host) || !string.IsNullOrEmpty(parsed.UserInfo))
                     return null;
-                return parsed.Scheme + "://" + parsed.IdnHost.ToLowerInvariant()
+                // IdnHost drops the brackets of an IPv6 literal, window.origin
+                // keeps them; Host is the bracketed form. A zone id is not part
+                // of an origin.
+                string host;
+                if (parsed.HostNameType == UriHostNameType.IPv6)
+                {
+                    host = parsed.Host.ToLowerInvariant();
+                    int zone = host.IndexOf('%');
+                    if (zone >= 0)
+                        host = host.Substring(0, zone) + "]";
+                }
+                else
+                {
+                    host = parsed.IdnHost.ToLowerInvariant();
+                }
+                return parsed.Scheme + "://" + host
                     + (parsed.IsDefaultPort ? "" : ":" + parsed.Port);
             }
             catch
@@ -1283,7 +1323,10 @@ namespace WebOverlay
             var conditions = new List<string>();
             if (script.TopFrameOnly)
                 conditions.Add("window === window.top");
-            if (script.Origins != null && script.Origins.Length > 0)
+            // An empty array is "no origin", not "any": a restriction a mod
+            // builds from a list must not widen when the list is empty. Null
+            // is what means any origin.
+            if (script.Origins != null)
             {
                 var accepted = new List<string>();
                 foreach (string entry in script.Origins)
@@ -1878,7 +1921,7 @@ namespace WebOverlay
                             Marshal.Release(operation);
                         }
                     }
-                    OverlayHost.LogWarning("blocked a download" + (url == null ? "" : " from " + url)
+                    OverlayHost.LogWarning("blocked a download" + (url == null ? "" : " from " + briefUrl(url))
                         + "; set AllowDownloads if the mod really wants files.");
                     return WebView2Api.S_OK;
                 });
@@ -1996,8 +2039,17 @@ namespace WebOverlay
             string key = CertificateRules.KeyOfRequest(uri);
             if (key == null || !certificateRules.Covers(key))
             {
-                OverlayHost.LogDiagnostic("overlay '" + title + "': certificate error for "
-                    + (uri ?? "<unknown>") + " is not covered by AcceptCertificates; left to the browser.");
+                // One line per authority (or per shortened URI when there is
+                // none), and a last line when the budget is used up.
+                string seen = key ?? briefUrl(uri) ?? "<unknown>";
+                if (loggedUncoveredCertificates.Count < MaxUncoveredCertificateLines
+                    && loggedUncoveredCertificates.Add(seen))
+                {
+                    OverlayHost.LogDiagnostic("overlay '" + title + "': certificate error for "
+                        + seen + " is not covered by AcceptCertificates; left to the browser."
+                        + (loggedUncoveredCertificates.Count == MaxUncoveredCertificateLines
+                            ? " Further ones are not logged." : ""));
+                }
                 return WebView2Api.S_OK;
             }
             int status = -1;
@@ -2058,7 +2110,7 @@ namespace WebOverlay
             string uri = readString(args, WebView2Api.NavArgs_GetUri);
             if (!isNavigationAllowed(uri, topLevel))
             {
-                OverlayHost.LogWarning("blocked navigation to " + (uri ?? "<unknown>") + ".");
+                OverlayHost.LogWarning("blocked navigation to " + (briefUrl(uri) ?? "<unknown>") + ".");
                 WebView2Api.Method<WebView2Api.PutBoolDelegate>(args, WebView2Api.NavArgs_PutCancel)(args, 1);
                 if (topLevel)
                 {
@@ -4449,7 +4501,7 @@ namespace WebOverlay
         private const uint WM_MOUSEACTIVATE = 0x0021;
         private const int MA_NOACTIVATE = 3;
         private const uint GA_ROOT = 2;
-        private const uint GA_ROOTOWNER = 3;
+        private const uint GW_OWNER = 4;
         private const uint WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
         private const uint TME_LEAVE = 0x00000002;
         private const int IDC_ARROW = 32512;
@@ -4495,6 +4547,9 @@ namespace WebOverlay
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
 
         [DllImport("user32.dll")]
         private static extern bool GetClientRect(IntPtr hwnd, out WebView2Api.RECT rect);
