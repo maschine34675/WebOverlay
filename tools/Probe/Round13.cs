@@ -433,6 +433,63 @@ window.__atParse = (window.__us || []).join(',') + '/' + window.__early;
         check("U26 an explicit empty Origins array means no origin: the script is not registered, one warning names it (fail closed); null means any origin (any ran)",
             !get(v1, "top").Contains("empty") && get(v1, "top").Contains("any") && skippedLines == 1,
             "warnings naming entry 4: " + skippedLines + ", ran " + get(v1, "top"));
+        // ---- the spelling does not depend on the runtime ---------------------
+        // Uri.Host spells an IPv6 literal differently per runtime (expanded on
+        // .NET Framework 4.8, short on .NET 9). The library parses the address
+        // itself; the strings below are the URL Standard's serialisation, the
+        // one window.origin uses.
+        Type spelling = typeof(WebOverlays).Assembly.GetType("WebOverlay.HostSpelling");
+        MethodInfo ipv6 = spelling.GetMethod("Ipv6", BindingFlags.Public | BindingFlags.Static);
+        string S(string text) => (string)ipv6.Invoke(null, new object[] { text });
+        var spellings = new (string In, string Want)[]
+        {
+            ("[0000:0000:0000:0000:0000:0000:0000:0001]", "[::1]"),
+            ("[FE80:0000:0000:0000:0000:0000:0000:0001]", "[fe80::1]"),
+            ("[FE80::1%eth0]", "[fe80::1]"),
+            ("FE80::1%25eth0", "[fe80::1]"),
+            ("::ffff:1.2.3.4", "[::ffff:102:304]"),
+            ("[::1.2.3.4]", "[::102:304]"),
+            ("1::", "[1::]"),
+            ("::", "[::]"),
+            ("[::1]", "[::1]"),
+            ("1:0:0:2:0:0:0:3", "[1:0:0:2::3]"),
+            ("2001:DB8:0:0:1:0:0:1", "[2001:db8::1:0:0:1]"),
+            ("1:0:2:3:4:5:6:7", "[1:0:2:3:4:5:6:7]"),
+            ("0:0:2:0:0:0:0:3", "[0:0:2::3]"),
+            ("1.2.3.4", null),
+            ("example", null),
+            ("", null),
+        };
+        var wrong = new List<string>();
+        foreach (var pair in spellings)
+        {
+            string got = S(pair.In);
+            if (got != pair.Want)
+                wrong.Add("'" + pair.In + "' -> " + (got ?? "null") + " (want " + (pair.Want ?? "null") + ")");
+        }
+        string pageHost = get(v1, "origin") != null && get(v1, "origin").StartsWith("http://") ? get(v1, "origin").Substring(7) : "";
+        pageHost = pageHost.Substring(0, pageHost.LastIndexOf(':') < 0 ? 0 : pageHost.LastIndexOf(':'));
+        check("U27 the IPv6 spelling is the URL Standard's on every runtime: expanded, upper case, zone id, embedded IPv4, '1::', '::', runs of zeros (first longest, never a single zero) all come out as the strings a browser reports; what is no IPv6 address gives null; for [::1] it equals the page's own window.origin host",
+            wrong.Count == 0 && S("0:0:0:0:0:0:0:1") == pageHost,
+            wrong.Count == 0 ? "all " + spellings.Length + " as expected; page host " + pageHost + "; this runtime's Uri.Host for [::1]: " + new Uri("http://[::1]:80").Host
+                : string.Join("; ", wrong));
+        MethodInfo keyOfRequest = typeof(WebOverlays).Assembly.GetType("WebOverlay.CertificateRules")
+            .GetMethod("KeyOfRequest", BindingFlags.Public | BindingFlags.Static);
+        MethodInfo originOfUri = spelling.GetMethod("Origin", BindingFlags.Public | BindingFlags.Static);
+        string key(string uri) => (string)keyOfRequest.Invoke(null, new object[] { uri });
+        string origin(string uri) => (string)originOfUri.Invoke(null, new object[] { new Uri(uri) });
+        string script(string uri) => (string)originOf.Invoke(null, new object[] { uri });
+        check("U28 the three places that spell an origin agree on one string for every way of writing an address: the certificate key and its log text, the navigation filter's origin and the user-script origin",
+            key("https://[FE80:0000:0000:0000:0000:0000:0000:0001]:6969/x") == "[fe80::1]:6969"
+            && key("https://[::FFFF:1.2.3.4]/") == "[::ffff:102:304]:443"
+            && origin("http://[0:0:0:0:0:0:0:1]:8080/p") == "http://[::1]:8080"
+            && origin("https://[1:0:0:2:0:0:0:3]/") == "https://[1:0:0:2::3]"
+            && origin("http://example.com:81/p") == "http://example.com:81"
+            && script("http://[0000:0000:0000:0000:0000:0000:0000:0001]:8080") == "http://[::1]:8080"
+            && script("https://[::ffff:1.2.3.4]:443") == "https://[::ffff:102:304]"
+            && script("http://[1::]:81") == "http://[1::]:81",
+            key("https://[FE80:0000:0000:0000:0000:0000:0000:0001]:6969/x") + " | " + key("https://[::FFFF:1.2.3.4]/") + " | "
+            + origin("http://[0:0:0:0:0:0:0:1]:8080/p") + " | " + script("https://[::ffff:1.2.3.4]:443"));
         v6.Dispose();
         v6Listener.Stop();
         Thread.Sleep(300);

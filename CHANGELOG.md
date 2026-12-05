@@ -24,7 +24,7 @@ double) stops compiling on every minor that adds a member to the interface.
 - Clicking a button on an interactive overlay in a raid no longer leaves you
   unable to move until you click back into the game.
 - Overlays show the mouse cursor their page asks for, including custom image
-  cursors and a hidden cursor.
+  cursors.
 - Overlays that mods leave floating over the game can now let the mouse
   through while you look around and take clicks while the cursor is free.
 - Closing or hiding an overlay no longer pulls the game to the front when the
@@ -63,9 +63,9 @@ behaviour from 1.12.0 code: it should require 1.13.0.
   from a timer and reaches `window.onerror` and the page's diagnostics. A page
   whose `window.onerror` reacts to every error (reloads, shows a banner) now
   sees the errors its handlers always threw.
-- `cursor: none` and image cursors now take effect over an interactive HUD
-  (see Fixed). A HUD page that set `cursor: none` and relied on the arrow
-  staying visible anyway now has no cursor over it.
+- Image cursors now take effect over an interactive HUD (see Fixed): a page
+  that set one and relied on the arrow showing anyway now shows the image.
+  `cursor: none` does not: it still shows the arrow, as before 1.13.0.
 
 ### Added
 
@@ -220,8 +220,15 @@ between and never published; its two entries are the first two here.)
   it is set at once, never kept and never destroyed - nothing leaks, measured
   over 160 changes and 480 answers. A handle the browser names but has
   already freed is detected after it is set and falls back to the system
-  cursor, then the arrow - never to a hidden cursor, which only `cursor:
-  none` (no handle, system id 0) gives. A call that fails keeps the old path.
+  cursor, then the arrow - never to a hidden cursor. `cursor: none` (no
+  handle, system id 0) is not honoured and gets the arrow: a first version
+  hid the cursor for it, and measured with a real mouse (row 140, `CIR4`,
+  runtime 158.0.4370.61) the browser went on giving that answer after the
+  pointer was back on the plain page, which left the player with no cursor
+  over the HUD. Whether a fully transparent image
+  cursor can hide it is not proven (rows 269-274, not yet judged; see
+  `docs/API.md`). A call that fails keeps
+  the old path.
   The window answers only over its client area now; elsewhere the system
   does. Only interactive HUDs are affected: a display-only HUD is
   click-through and never asked for a cursor, and a window with a frame
@@ -306,6 +313,18 @@ between and never published; its two entries are the first two here.)
   a zone id, on both sides of the comparison, so `[::1]:6969` equals what the
   request URI gives. Checked in row 218 (the rules themselves, no browser); no
   row serves a real https page from an IPv6 address.
+- **IPv6 origins no longer depend on the runtime.** `Uri.Host` spells an IPv6
+  literal differently per runtime - .NET Framework 4.8 gives the expanded
+  form (`[0000:0000:0000:0000:0000:0000:0000:0001]` for `[::1]`) where .NET 9
+  gives `[::1]` - and the browser's `window.origin` follows the URL Standard
+  (`[::1]`, lower case, the first longest run of two or more zero pieces
+  written as `::`, no embedded IPv4 notation, no zone). The library now parses
+  the address itself and writes it that way, in the `UserScript.Origins`
+  comparison, in the `AcceptCertificates` key and its log text and in the
+  navigation filter's origin, so the comparison is the same on every runtime
+  the library runs on, the game's Mono included. Rows 275-276 (the spellings
+  that differ between runtimes, through reflection, against the URL Standard's
+  strings and the page's own `window.origin` for `[::1]`).
 
 ### Notes
 

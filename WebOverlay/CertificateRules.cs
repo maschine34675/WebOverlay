@@ -135,7 +135,7 @@ namespace WebOverlay
                 return false;
             }
             key = KeyOf(parsed);
-            origin = parsed.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+            origin = HostSpelling.Origin(parsed);
             return true;
         }
 
@@ -144,12 +144,7 @@ namespace WebOverlay
         // comparison come through here, so this is about being unambiguous.
         private static string KeyOf(Uri uri)
         {
-            string host = uri.HostNameType == UriHostNameType.IPv6
-                ? uri.Host.ToLowerInvariant() : uri.IdnHost.ToLowerInvariant();
-            int zone = host.IndexOf('%');
-            if (zone >= 0)
-                host = host.Substring(0, zone) + "]";
-            return host + ":" + uri.Port.ToString(CultureInfo.InvariantCulture);
+            return HostSpelling.Of(uri) + ":" + uri.Port.ToString(CultureInfo.InvariantCulture);
         }
 
         /// <summary>
@@ -271,6 +266,115 @@ namespace WebOverlay
             for (int i = 0; i < a.Length; i++)
                 difference |= a[i] ^ b[i];
             return difference == 0;
+        }
+    }
+
+    /// <summary>
+    /// How a host is written in `window.origin`, the same on every runtime.
+    /// Uri.Host is not: .NET Framework 4.8 gives the expanded form of an
+    /// IPv6 literal ("[0000:0000:0000:0000:0000:0000:0000:0001]" for [::1]),
+    /// .NET 9 the short one, and the game's Mono is unmeasured. The browser
+    /// serialises per the URL Standard, so the literal is parsed here and
+    /// written out the same way instead of trusting the runtime's spelling.
+    /// </summary>
+    internal static class HostSpelling
+    {
+        /// <summary>
+        /// The host of a parsed URI as `window.origin` shows it: lower case,
+        /// punycode for an internationalised name, an IPv6 literal in
+        /// brackets without zone id.
+        /// </summary>
+        public static string Of(Uri uri)
+        {
+            if (uri.HostNameType == UriHostNameType.IPv6)
+            {
+                string text = Ipv6(uri.Host);
+                if (text != null)
+                    return text;
+                // Not reachable for a literal the runtime accepted; kept
+                // unambiguous (brackets, no zone) rather than throwing.
+                string host = uri.Host.ToLowerInvariant();
+                int zone = host.IndexOf('%');
+                return zone >= 0 ? host.Substring(0, zone) + "]" : host;
+            }
+            return uri.IdnHost.ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// The origin of an http(s) URI, lower case, as the navigation filter
+        /// keys it. Only an IPv6 host is respelled; everything else stays as
+        /// the runtime's GetLeftPart gives it, so what was allowed before is
+        /// allowed now.
+        /// </summary>
+        public static string Origin(Uri uri)
+        {
+            string origin = uri.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+            if (uri.HostNameType != UriHostNameType.IPv6)
+                return origin;
+            int open = origin.IndexOf('[');
+            int close = origin.IndexOf(']');
+            string host = Of(uri);
+            return open < 0 || close < open || host == null ? origin
+                : origin.Substring(0, open) + host + origin.Substring(close + 1);
+        }
+
+        /// <summary>
+        /// An IPv6 address, with or without brackets and zone id, serialised
+        /// as the URL Standard does: eight 16-bit pieces in lower-case hex
+        /// without leading zeros, the first longest run of two or more zero
+        /// pieces written as "::", never with embedded IPv4 notation.
+        /// Null when the text is not an IPv6 address.
+        /// </summary>
+        public static string Ipv6(string text)
+        {
+            if (text == null)
+                return null;
+            text = text.Trim();
+            if (text.Length > 1 && text[0] == '[' && text[text.Length - 1] == ']')
+                text = text.Substring(1, text.Length - 2);
+            int zone = text.IndexOf('%');
+            if (zone >= 0)
+                text = text.Substring(0, zone);
+            if (text.IndexOf(':') < 0 || !System.Net.IPAddress.TryParse(text, out System.Net.IPAddress address)
+                || address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return null;
+            byte[] bytes = address.GetAddressBytes();
+            if (bytes.Length != 16)
+                return null;
+            var pieces = new int[8];
+            for (int i = 0; i < 8; i++)
+                pieces[i] = (bytes[2 * i] << 8) | bytes[2 * i + 1];
+
+            int bestStart = -1, bestLength = 0;
+            for (int i = 0; i < 8;)
+            {
+                if (pieces[i] != 0) { i++; continue; }
+                int start = i;
+                while (i < 8 && pieces[i] == 0)
+                    i++;
+                if (i - start > bestLength)
+                {
+                    bestStart = start;
+                    bestLength = i - start;
+                }
+            }
+            if (bestLength < 2)
+                bestStart = -1;
+
+            var sb = new StringBuilder("[");
+            for (int i = 0; i < 8; i++)
+            {
+                if (i == bestStart)
+                {
+                    sb.Append(i == 0 ? "::" : ":");
+                    i += bestLength - 1;
+                    continue;
+                }
+                sb.Append(pieces[i].ToString("x", CultureInfo.InvariantCulture));
+                if (i < 7)
+                    sb.Append(':');
+            }
+            return sb.Append(']').ToString();
         }
     }
 }

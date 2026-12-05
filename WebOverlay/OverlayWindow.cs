@@ -1282,21 +1282,9 @@ namespace WebOverlay
                 if ((parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)
                     || string.IsNullOrEmpty(parsed.Host) || !string.IsNullOrEmpty(parsed.UserInfo))
                     return null;
-                // IdnHost drops the brackets of an IPv6 literal, window.origin
-                // keeps them; Host is the bracketed form. A zone id is not part
-                // of an origin.
-                string host;
-                if (parsed.HostNameType == UriHostNameType.IPv6)
-                {
-                    host = parsed.Host.ToLowerInvariant();
-                    int zone = host.IndexOf('%');
-                    if (zone >= 0)
-                        host = host.Substring(0, zone) + "]";
-                }
-                else
-                {
-                    host = parsed.IdnHost.ToLowerInvariant();
-                }
+                // Not Uri.Host: its IPv6 spelling differs between runtimes
+                // (expanded on .NET Framework), window.origin's does not.
+                string host = HostSpelling.Of(parsed);
                 return parsed.Scheme + "://" + host
                     + (parsed.IsDefaultPort ? "" : ":" + parsed.Port);
             }
@@ -2287,7 +2275,7 @@ namespace WebOverlay
                     return null;
                 if (string.IsNullOrEmpty(parsed.Host))
                     return null;
-                return parsed.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+                return HostSpelling.Origin(parsed);
             }
             catch
             {
@@ -4094,13 +4082,18 @@ namespace WebOverlay
         ///
         /// The browser answers three ways: a handle (a system cursor and a
         /// CSS image cursor alike), no handle and system id 0 for
-        /// `cursor: none`, and a failed call. The handle it names is not
+        /// `cursor: none` (answered with the arrow, see below), and a failed
+        /// call. The handle it names is not
         /// always alive - measured, the getter went on returning one the
         /// browser had already freed (SetCursor fails with
         /// ERROR_INVALID_CURSOR_HANDLE) - so the cursor is checked after it is
         /// set, and a dead handle is told apart from `none`: it gets the
         /// system cursor the browser names, or failing that the arrow, never
-        /// a hidden cursor. A failed call falls back to the system cursor
+        /// a hidden cursor. `none` gets the arrow too: the browser's answer
+        /// for it does not change when the pointer returns to a plain page.
+        /// The one transient NULL is the clear below, set right before the
+        /// handle itself; if that fails the dead-handle path sets a cursor in
+        /// the same call. A failed call falls back to the system cursor
         /// CursorChanged last reported, the only path before get_Cursor was
         /// bound, and ends at the arrow.
         /// </summary>
@@ -4139,9 +4132,15 @@ namespace WebOverlay
                     }
                     if (hr == WebView2Api.S_OK && !deadHandle)
                     {
-                        // No handle and no system cursor, from two calls that
-                        // both worked: the page hid the cursor.
-                        SetCursor(IntPtr.Zero);
+                        // No handle and system id 0 from two calls that both
+                        // worked: `cursor: none`. Not honoured. Measured with
+                        // a real mouse (FAULT-TESTS row 140, CIR4, runtime
+                        // 158.0.4370.61), the browser goes on answering this
+                        // way after the pointer has left the element for the
+                        // plain page, so hiding the cursor left the player
+                        // without one over the whole page. The arrow is the
+                        // one answer that is right in both cases.
+                        SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
                         return;
                     }
                 }

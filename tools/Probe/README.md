@@ -134,12 +134,15 @@ on a desktop that does not let the process change the foreground. On a build
 from before the hand-back the rows about a panel hidden twice, hidden with the
 player elsewhere or never shown fail, which is the defect they were written for.
 
-`cursor-image` is the cursor of an interactive HUD (rows 130-139): a page
-with a CSS image cursor, a system cursor and `cursor: none`, driven by
+`cursor-image` is the cursor of an interactive HUD (rows 130-139, 268-272): a page
+with a CSS image cursor, a system cursor, `cursor: none` (answered with the
+arrow) and a fully transparent image cursor, driven by
 `WM_MOUSEMOVE` posted to the overlay window, and what `WM_SETCURSOR` then
 sets read on the overlay thread - no real input. `cursor-image-real` is the
-same page under the real mouse (`SetCursorPos`, row 140) and is for a person
-at a desktop; do not start it from a script.
+same page under the real mouse (`SetCursorPos`, rows 140 and 273-274) and is for a person
+at a desktop; do not start it from a script. On a VM whose desktop is not
+composited the image-cursor rows (`CI4`-`CI7`, `CI14`-`CI17`) can fail on the
+unchanged build too: no image cursor is announced there.
 
 `channels-shim` is the page shim, `window.overlay` (rows 169-179): delivery to
 handlers that remove themselves, errors thrown by handlers and responders
@@ -147,7 +150,7 @@ reaching `window.onerror` and the page diagnostics, and objects and arrays sent
 as JSON, with the cyclic and BigInt fallbacks. It switches page diagnostics on
 for its run and off again, and sends no input of any kind.
 
-`user-scripts` is `OverlayOptions.UserScripts` (rows 180-203): scripts that run
+`user-scripts` is `OverlayOptions.UserScripts` (rows 180-203, 265-266, 275-276; 275-276 are the runtime-independent IPv6 spelling): scripts that run
 before the page's own, in order, top-only against all frames, origin
 restrictions, a `LoadHtml` page's opaque origin, the copy at `Create`, a
 refused registration (the answer is faked through a seam; the browser cannot be
