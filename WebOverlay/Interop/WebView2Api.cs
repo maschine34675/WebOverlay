@@ -41,6 +41,8 @@ namespace WebOverlay.Interop
         public static readonly Guid IID_CompositionControllerCompleted = new Guid("02fab84b-1428-4fb7-ad45-1b2e64736184");
         public static readonly Guid IID_Controller = new Guid("4d00c0d1-9434-4eb6-8078-8697a560334f");
         public static readonly Guid IID_CursorChanged = new Guid("9da43ccc-26e1-4dad-b56c-d8961c94c571");
+        public static readonly Guid IID_WebView2_14 = new Guid("6daa4f10-4a90-4753-8898-77c5df534165");
+        public static readonly Guid IID_ServerCertificateErrorDetected = new Guid("969b3a26-d85e-4795-8199-fef57344da22");
 
         // ICoreWebView2Environment
         public const int Environment_CreateController = 3;
@@ -55,6 +57,13 @@ namespace WebOverlay.Interop
         // interface separately). Proven by the composition probe.
         public const int Composition_PutRootVisualTarget = 4;
         public const int Composition_SendMouseInput = 5;
+        // get_Cursor sits between the proven pair: the header lists
+        // SendPointerInput (6), get_Cursor (7), get_SystemCursorId (8), so
+        // 7 is counted, not guessed - and proven by the cursor-image rows,
+        // where it hands back the page's own image cursor, which no
+        // neighbouring slot could. The handle belongs to the browser and is
+        // only good for the moment it is read; see OverlayWindow.applyCursor.
+        public const int Composition_GetCursor = 7;
         public const int Composition_GetSystemCursorId = 8;
         public const int Composition_AddCursorChanged = 9;
 
@@ -186,6 +195,40 @@ namespace WebOverlay.Interop
         // ICoreWebView2DownloadOperation: six event add/removes fill 3-8,
         // then get_Uri at 9. Only read best-effort, for the warning's sake.
         public const int DownloadOp_GetUri = 9;
+
+        // ICoreWebView2_14 - only after QueryInterface(IID_WebView2_14). The
+        // absolute slot is the index in the C-style vtbl of WebView2.h
+        // (1.0.3485.44, ICoreWebView2_14Vtbl, 0-based, counted through every
+        // inherited member: the vtbl lists 106 entries before its own first,
+        // _4's add_DownloadStarting being 75 in the same listing), so
+        // add_ServerCertificateErrorDetected is 106 (remove 107,
+        // ClearServerCertificateErrorActions 108, which is not used). Proven
+        // by the cert-accept rows: a page on a server with a self-signed
+        // certificate loads only because a handler added here ran and
+        // answered, which no wrong slot could produce.
+        public const int WebView2_14_AddServerCertificateErrorDetected = 106;
+
+        // ICoreWebView2ServerCertificateErrorDetectedEventArgs: ErrorStatus,
+        // RequestUri, ServerCertificate, Action (get, put), GetDeferral ->
+        // 3..8. Used: 3, 4, 5 and 7; each is proven by what the handler then
+        // does (the status is logged and must be a certificate status, the
+        // URI picks the authority, the certificate's hash decides the pin,
+        // the action lets the page through).
+        public const int CertErrorArgs_GetErrorStatus = 3;
+        public const int CertErrorArgs_GetRequestUri = 4;
+        public const int CertErrorArgs_GetServerCertificate = 5;
+        public const int CertErrorArgs_PutAction = 7;
+
+        // COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION
+        public const int CertificateActionAlwaysAllow = 0;
+        public const int CertificateActionCancel = 1;
+
+        // ICoreWebView2Certificate: get_Subject, get_Issuer, get_ValidFrom,
+        // get_ValidTo, get_DerEncodedSerialNumber, get_DisplayName -> 3..8,
+        // then ToPemEncoding at 9. The pin is the hash of the DER bytes
+        // inside that PEM text; a pin the probe computed from the same
+        // certificate matches only if this slot returned the certificate.
+        public const int Certificate_ToPemEncoding = 9;
 
         // ICoreWebView2NewWindowRequestedEventArgs
         public const int NewWindowArgs_PutHandled = 6;

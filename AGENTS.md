@@ -26,11 +26,27 @@ Read it, copy a template, stop reading documentation.
 - For a HUD: `Transparent = true`, and decide yourself when it may show -
   the hideout looks exactly like a raid to every obvious test; see the
   comment in `examples/HudPlugin.cs`.
-- For a clickable HUD (`Interactive = true`), require 1.12.1: before it a
+- For a clickable HUD (`Interactive = true`), require 1.13.0: before it a
   click into the HUD took the keyboard from the game, and the player stopped
   moving. Do not patch around it with your own window subclass or hook.
   Keys always go to the game, so anything the player types belongs in a
-  window, not a HUD.
+  window, not a HUD. A HUD never holds the foreground, so `FreeCursorWhileShown`
+  does nothing for it and a modal HUD asks the game for the cursor itself and
+  blocks the game's input itself (the library has no game references) and
+  releases both on `Failed`, `Closed` and at raid end - see the recipe "A modal
+  interactive HUD" in `docs/RECIPES.md`.
+- Require 1.13.0 and use these instead of building them yourself: let the mouse
+  through a HUD while the player looks around with
+  `ClickThroughWhileGameHoldsMouse = true` or `SetClickThrough(bool)` (never
+  find the window and write its style); build hidden with `StartHidden = true`
+  instead of `Create` plus `Hide()`; park a window with `SetShape` right after
+  `Create` (kept since 1.13.0, dropped before); run your script before the
+  page's with `UserScripts` instead of rewriting its HTML in a proxy (it also runs in third-party frames unless `TopFrameOnly` or `Origins` narrow it, and the page can read it: no secrets); load a
+  self-signed HTTPS server (SPT's) with `AcceptCertificates` and a pin, its origin
+  also in `AllowedOrigins`, instead of a loopback proxy; send objects and arrays
+  over `overlay.send` as they are (they arrive as JSON text, before 1.13.0 as
+  `[object Object]`); `cursor: url(...)` and `cursor: none` work in an
+  interactive HUD.
 - Poll hotkeys with `Input.GetKeyDown` plus your own modifier check.
   BepInEx's `KeyboardShortcut.IsDown` blocks while any unrelated key is
   held - walking included.
@@ -62,6 +78,14 @@ Read it, copy a template, stop reading documentation.
   ask for; the two carry no order promise relative to each other.
 
 ## Never do this
+
+- Never do file I/O, wait on a lock or the network, or do any heavy work in a
+  `ChannelMessage`, `OnRequest` or `KeyPressed` handler on the default dispatch:
+  one thread serves every overlay of every mod, and a handler holds it for all of
+  them (800 ms in one handler made another overlay's round trip 660 ms instead of
+  50). Answer a slow question with the deferred `OnRequest(channel, (payload,
+  reply) => ...)` and `reply` from a worker; take `Dispatch = MainThread` for
+  events that touch Unity.
 
 - Never copy `Anvil-WebOverlay.dll` into your mod's release zip. It is a
   shared dependency the player installs once.

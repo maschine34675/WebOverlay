@@ -61,7 +61,7 @@ using WebOverlay;
 //     force-activate  WM_MOUSEACTIVATE answered MA_ACTIVATE over the library
 //     no-guard        the library's CBT hook removed for the variant
 //   measurement   no rows; what one answer alone changes on a build without
-//                 the keyboard guard, before 1.12.1: noactivate, focus-veto,
+//                 the keyboard guard, before 1.13.0: noactivate, focus-veto,
 //                 activation-veto, click-veto, swallow, and detach
 //                 (AttachThreadInput FALSE), which always runs last because
 //                 it changes the two threads for good. On a build with the
@@ -714,7 +714,28 @@ internal static partial class NewApi
             else
                 Console.WriteLine("   (no keyboard guard in this build, so SetActiveWindow from code is measured, not judged)");
             focusGame();
-            foregroundFromGameThread(window, overlayThread);
+            StepResult broughtUp = foregroundFromGameThread(window, overlayThread);
+
+            // The HUD now holds the front by a path the keyboard guard cannot
+            // see. Hidden, it hands the front and the keyboard to the game
+            // (1.13.0). Real input: the key at the end goes to wherever the
+            // keyboard is.
+            bool hudInFront = broughtUp.Front == "HUD";
+            if (hudInFront)
+            {
+                takeAll();
+                long hiddenAt = Clock.ElapsedMilliseconds;
+                overlay.Hide();
+                StepResult handedBack = observe("Hide while the HUD held the front @" + hiddenAt, overlayThread, typeAfter: true);
+                rowIfStimulus(r, "HF25", "a HUD that the game's thread brought to the front, when hidden, gives the game the front and the keyboard",
+                    true, "", !handedBack.GameKept || handedBack.KeyWentTo != "game",
+                    handedBack.GameKept && handedBack.KeyWentTo == "game", keptDetail(handedBack) + ", key to " + handedBack.KeyWentTo);
+                overlay.Show();
+                Thread.Sleep(500);
+            }
+            else
+                rowIfStimulus(r, "HF25", "a HUD that the game's thread brought to the front, when hidden, gives the game the front and the keyboard",
+                    false, "the game's thread did not bring the HUD to the front (front " + broughtUp.Front + ")", false, false, "");
 
             focusGame();
             for (int i = 1; i <= 3; i++)
@@ -1112,7 +1133,7 @@ internal static partial class NewApi
             FieldInfo hook = guardField();
             if (hook == null)
             {
-                Console.WriteLine("keyboard guard: none in this build (before 1.12.1), so the counterproofs are not judged");
+                Console.WriteLine("keyboard guard: none in this build (before 1.13.0), so the counterproofs are not judged");
                 return false;
             }
             IntPtr handle = (IntPtr)hook.GetValue(null);
@@ -1979,9 +2000,14 @@ internal static partial class NewApi
             private readonly Queue<Action> work = new Queue<Action>();
             private WndProc proc;
 
-            internal static StandInGame Start(int x, int y, int width, int height, bool framePump)
+            // A window class belongs to the window procedure that registered it,
+            // so a second stand-in (another application, Round15.cs) needs a
+            // class of its own to have its work run on its own thread.
+            private string className = GameClass;
+
+            internal static StandInGame Start(int x, int y, int width, int height, bool framePump, string className = GameClass)
             {
-                var game = new StandInGame();
+                var game = new StandInGame { className = className };
                 var ready = new ManualResetEventSlim(false);
                 var thread = new Thread(() => game.run(x, y, width, height, framePump, ready)) { IsBackground = true, Name = "StandInGame" };
                 thread.SetApartmentState(ApartmentState.STA);
@@ -2017,10 +2043,10 @@ internal static partial class NewApi
                         hInstance = GetModuleHandle(null),
                         hCursor = LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW),
                         hbrBackground = CreateSolidBrush(0x00284828),
-                        lpszClassName = GameClass,
+                        lpszClassName = className,
                     };
                     RegisterClassEx(ref windowClass);
-                    Handle = CreateWindowEx(0, GameClass, "HudFocusProbe game", WS_POPUP | WS_VISIBLE,
+                    Handle = CreateWindowEx(0, className, "HudFocusProbe game", WS_POPUP | WS_VISIBLE,
                         x, y, width, height, IntPtr.Zero, IntPtr.Zero, windowClass.hInstance, IntPtr.Zero);
                 }
                 finally

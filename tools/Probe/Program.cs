@@ -40,6 +40,24 @@ internal static class Program
         lock (infos) return infos.Exists(l => l.Contains(fragment));
     }
 
+    /// <summary>The same for what the library warned about.</summary>
+    internal static bool WarningContains(string fragment)
+    {
+        lock (warnings) return warnings.Exists(l => l.Contains(fragment));
+    }
+
+    /// <summary>Everything the library logged at info level since the last <see cref="ClearLog"/>.</summary>
+    internal static System.Collections.Generic.List<string> AllLog()
+    {
+        lock (infos) return new System.Collections.Generic.List<string>(infos);
+    }
+
+    /// <summary>The same for warnings.</summary>
+    internal static System.Collections.Generic.List<string> AllWarnings()
+    {
+        lock (warnings) return new System.Collections.Generic.List<string>(warnings);
+    }
+
     internal static System.Collections.Generic.List<string> LogMatching(string fragment)
     {
         lock (infos) return infos.FindAll(l => l.Contains(fragment));
@@ -129,6 +147,7 @@ internal static class Program
             case "close-race": NewApi.CloseRace(); return;
             case "shutdown-quiet": NewApi.ShutdownQuiet(); return;
             case "channels": NewApi.Channels(); return;
+            case "channels-shim": NewApi.ChannelsShim(); return;
             case "shape": NewApi.Shape(); return;
             case "bounds-api": NewApi.BoundsApi(); return;
             case "shape-guards": NewApi.ShapeGuards(); return;
@@ -153,6 +172,17 @@ internal static class Program
             case "bounds-early": NewApi.BoundsEarly(); return;
             case "keys": NewApi.Keys(); return;
             case "hud-focus": NewApi.HudFocus(args); return;
+            case "cursor-image": NewApi.CursorImage(); return;
+            case "cursor-image-real": NewApi.CursorImageReal(); return;
+            case "shape-early": NewApi.ShapeEarly(); return;
+            case "start-hidden": NewApi.StartHidden(); return;
+            case "hud-clickthrough": NewApi.HudClickThrough(); return;
+            case "hud-clickthrough-real": NewApi.HudClickThroughReal(); return;
+            case "user-scripts": NewApi.UserScriptsProbe(); return;
+            case "cert-accept": NewApi.CertAccept(); return;
+            case "hud-handback": NewApi.HudHandBack(); return;
+            case "script-dialogs": NewApi.ScriptDialogs(); return;
+            case "page-facts": NewApi.PageFacts(); return;
 
             // Not a fault-matrix row: the mode for looking at your own page.
             case "preview":

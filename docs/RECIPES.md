@@ -20,13 +20,21 @@ Two options in `OverlayOptions` control how much of the game shows through:
 - **`Interactive`** (on a `Transparent` overlay) forwards mouse input to the
   page: HTML buttons, hover states and wheel scrolling work while the game
   keeps the keyboard - a click into the HUD never takes the keyboard or the
-  foreground from the game (from 1.12.1; before it, a click in a raid did).
+  foreground from the game (from 1.13.0; before it, a click in a raid did).
   The page still gets its clicks, `focus` events and `document.hasFocus()`,
   but every key goes to the game, so a text field in a HUD shows focus and
   cannot be typed into: typing belongs in a panel. The window swallows mouse
   input over its whole rectangle, so either size an interactive overlay to
   its content or cut it down with `SetShape` (see the next section).
   `CloseKeys` do not apply (no keyboard); hide it from the mod's own hotkey.
+  The browser's own popups out of such a HUD - a `<select>` list, colour and
+  date pickers, tooltips, the context menu, DevTools - leave the game the
+  front and the keyboard too. One thing does not: a click on
+  `<input type="file">` opens the system file dialog, which takes both until
+  it is closed. A HUD page should not offer one (use a panel, or ask the mod
+  through a request); see
+  [Popups, file inputs and DevTools](API.md#popups-file-inputs-and-devtools-in-an-interactive-hud)
+  for what was measured and how to intercept the click.
   Wheel scrolling over the unfocused overlay relies on Windows' "scroll
   inactive windows" setting (default on in Windows 10/11).
 
@@ -188,6 +196,152 @@ picture, not the monitor, and wrong for a windowed game), is never remembered,
 and writes a config entry per mouse movement if the mod persists the spot
 itself.
 
+## A modal interactive HUD
+
+A dialog the player clicks - a loadout picker, a confirmation, a map - that
+sits over the raid and is not a window. It is a HUD with `Interactive = true`:
+a panel would take the foreground and the keyboard from the game, a HUD does
+neither. What the library does for it, and what stays the mod's job, written
+in the library's own terms:
+
+```csharp
+overlay = WebOverlays.Create("Picker", new OverlayOptions
+{
+    Transparent = true,
+    Interactive = true,          // clickable glass; the keyboard stays with the game
+    StartHidden = true,          // built and loaded at start-up, shown on demand
+    Dispatch = EventDispatch.MainThread,   // so Failed and Closed may touch Unity
+    Width = 640, Height = 420,   // or SetShape: the HUD takes the mouse over its whole rectangle
+});
+overlay.Failed += Release;
+overlay.Closed += Release;       // Hide() from anywhere: the cursor must not be left asked for
+```
+
+**Free the cursor.** `FreeCursorWhileShown` does nothing for a HUD: it hands the
+cursor back while the overlay is the window in front, and a HUD never is (the
+option's own documentation says "pointless for a HUD"). The library has no other
+member for it, by design: it carries no reference to the game, and the request
+is a game call. A mod that references the game makes it itself, the way the
+library does for a panel (`GameCursorBridge.cs` is the reference): raise the
+game's `ToggleShowInGameCursorEvent` with `true` through
+`GlobalEventsController.Instance.CreateCommonEvent<ToggleShowInGameCursorEvent>()`
+and the one-argument `Invoke(bool)` (the parameterless `Invoke` raises the event
+without setting the flag, and the cursor stays locked), and with `false` to give
+it back. The request is one shared flag, not a count: when the library frees the
+cursor for a `FreeCursorWhileShown` panel, and that panel goes away, it sends
+`false` and clears the mod's request too. Do not run such a panel next to the
+dialog, or raise the request again from `Closed` / `VisibilityChanged` of the
+other overlays. It is a state, not a nudge: call it when the answer changes, and
+never write `Cursor.visible` or `Cursor.lockState` for it - that is the
+flickering-cursor bug, because the game writes them back every frame.
+
+**Make the HUD take clicks while the cursor is free.** Either:
+
+- `ClickThroughWhileGameHoldsMouse = true` (1.13.0): click-through while the game
+  holds the mouse (cursor locked or hidden), clickable once the cursor is free.
+  The library reads that state each frame and settles over several frames, so the
+  HUD follows a few frames after the cursor does; or
+- `SetClickThrough(false)` when the mod opens it and `SetClickThrough(true)`
+  when it closes, if the mod wants to decide itself (`true` forces it through
+  whatever the cursor does; `false` only withdraws that force).
+
+Without either, an interactive HUD takes the mouse over its whole rectangle all
+the time, which is what stops the player turning if it covers the middle of the
+screen.
+
+**Blocking the game's input is the mod's job.** While the dialog is open the
+player's mouse and keys should not also drive the character. How the game is
+told to ignore them is a game call, and the library will not make it: it
+stays free of game references, so no member of it blocks input. The mod
+raises its block when it shows the HUD and drops it when the HUD goes.
+
+**Keys.** The HUD never has the keyboard: every key goes to the game, the page
+gets none, a text field in it shows focus and cannot be typed into. So the
+mod reads the keys for the dialog - Escape to cancel, Enter to confirm - with
+`Input.GetKeyDown`, and hides it; anything the player has to type belongs in a
+panel.
+
+**Open and release, symmetric.** Opening does the three calls and the show;
+releasing undoes them. Four ways out, one release function:
+
+```csharp
+void Open()
+{
+    if (held) return;
+    held = true;
+    SetGameCursor(true);         // the game's event, with true
+    SetGameInputBlock(true);     // the mod's own block
+    overlay.SetClickThrough(false);   // withdraw the force Release put on
+    overlay.Show();
+}
+
+void Release()
+{
+    if (!held) return;
+    held = false;
+    SetGameCursor(false);        // the game's event, with false
+    SetGameInputBlock(false);    // the mod's own block
+    overlay?.SetClickThrough(true);
+}
+```
+
+- `Failed`: the overlay is dead; log `Failure` and `FailureMessage`, `Dispose()`,
+  and release - a dialog that never shows must not leave the cursor asked for.
+- `Closed` (or `VisibilityChanged(false)`): for a HUD it comes from the mod's own
+  `Hide()` or `Dispose()`, or from whatever close the mod built into the page;
+  Escape and `CloseKeys` do not apply to an interactive HUD (the keys go to the
+  game), so the mod's own key handler calls `Hide()`.
+- **The end of the raid.** The library knows nothing of raids or levels. The
+  mod's own signal for leaving - the game world going away, the player
+  dying - calls `Hide()`, and `Closed` releases. Without it the cursor request
+  outlives the raid.
+- `OnDestroy`: `Dispose()` and release.
+
+Keep the dialog from showing over the hideout or the menus the same way as any
+HUD (see [What a HUD has to decide for itself](#what-a-hud-has-to-decide-for-itself)),
+and prefer parking to `Hide` only where the page must keep rendering - see
+[Hide, parking and cost](API.md#hide-parking-and-cost): `Hide` stops the page's
+drawing and throttles its timers, a parked HUD does neither.
+
+## What 1.13.0 gives a mod instead of a workaround
+
+Each of these used to need code of the mod's own - often a look inside the
+library's window, or a proxy. All of them require 1.13.0, and none changes
+anything for a mod that does not use it.
+
+- **Look around through an interactive HUD.** `ClickThroughWhileGameHoldsMouse =
+  true`, or `SetClickThrough(true)` while the player looks and `(false)` when the
+  cursor is free. Not the window style, not `EnumWindows`: the library writes the
+  style, on its own thread, and only the two bits it owns.
+- **An overlay that starts hidden.** `StartHidden = true` instead of `Create`
+  followed by `Hide()`: the window is never visible before the first `Show`, and
+  the page loads meanwhile.
+- **A shape from the first frame.** `SetShape(new[] { new OverlayRegion(0, 0, 0, 0) })`
+  right after `Create` keeps a window from covering the picture until its page is
+  ready; it used to be lost.
+- **Your script before the page's.** `UserScripts = new[] { new UserScript(source) }`
+  instead of rewriting the page's HTML in a proxy - `TopFrameOnly` and `Origins`
+  narrow it. The script sees `window.overlay`, runs in the first document too, and
+  in iframes unless `TopFrameOnly` says otherwise - without `Origins` that
+  includes third-party frames the page embeds, where `window.overlay` exists too,
+  and the source is readable by the page: never put a secret in it (see User
+  scripts in [API.md](API.md)).
+- **A server with a self-signed certificate.** `AcceptCertificates = new[] { new
+  AcceptedCertificate("127.0.0.1:6969", pin) }`, with the origin in
+  `AllowedOrigins`, instead of a loopback proxy. Read the memory caveat in
+  [API.md](API.md#what-the-browser-remembers---a-security-property) before
+  relying on the pin.
+- **Image cursors in an interactive HUD.** `cursor: url(...)` and `cursor: none`
+  work there now. Measured limits: the browser announces a change after about
+  350 ms with posted mouse moves, under fast movement it may name an image it has
+  already freed (the HUD then shows the arrow), and `none` followed by no
+  announced change can keep the cursor hidden until another cursor region is
+  entered; a real mouse is not measured (`cursor-image-real`).
+- **Objects over the bridge.** `overlay.send('state', { hp: 80 })` arrives at the
+  mod as `{"hp":80}`, and arrays as JSON; before, `[object Object]`, and
+  `1,2,3`. The mod parses it; the page's `overlay.request` payload and a
+  responder's answer follow the same rule.
+
 ## Pages with real files
 
 `LoadHtml` takes one self-contained string, which is enough for a panel but
@@ -295,6 +449,59 @@ with `VirtualHostFailed` instead of starting, and navigation to that host stays
 refused. Otherwise a host name that happens to resolve would quietly fetch a
 real site from the internet under an origin your page - and this library's
 message bridge - treat as your own folder.
+
+## Work for the page without stalling the shared thread
+
+One thread serves every overlay of every mod (see
+[API.md](API.md#one-thread-for-every-overlay)), and a handler on the default
+dispatch holds it: an `OnRequest` handler that blocked for 800 ms made another
+overlay's round trip take about 700 ms instead of 50. The pattern is events on the main
+thread, requests answered from a worker:
+
+```csharp
+overlay = WebOverlays.Create("Stash", new OverlayOptions
+{
+    // Events and OnRequest handlers run from the library's Update - short, and
+    // Unity-safe. The overlay thread is never the one that waits.
+    Dispatch = EventDispatch.MainThread,
+});
+
+overlay.ChannelMessage += (channel, payload) =>
+{
+    if (channel == "select")
+        Select(payload);                       // cheap, touches Unity
+};
+
+// Deferred form: the handler returns at once, reply comes from a worker.
+overlay.OnRequest("load-preset", (payload, reply) =>
+{
+    string path = PathFor(payload);            // main thread: resolve what needs Unity
+    Task.Run(() =>
+    {
+        string text = null;
+        try { text = File.ReadAllText(path); } catch { }
+        reply(text);                           // any thread; null if it failed
+    });
+});
+```
+
+```js
+// A deadline of its own, longer than the default five seconds, when the answer
+// can take a while:
+const preset = await overlay.request('load-preset', name, 15000);
+```
+
+Three details. Always call `reply`, also on failure - a handler that never
+answers leaves the page waiting for its deadline, 5000 ms unless it passed one.
+Call it once; a second call is ignored. And do not rely on a late reply: past the
+page's deadline it is dropped, so a slow answer needs a longer deadline in the
+page, not a patient handler. The time limits and what was measured are in
+[API.md](API.md#one-thread-for-every-overlay).
+
+If the work is the mod's and the page needs nothing back, the same applies
+to `ChannelMessage`: hand the work to a worker instead of doing it in the
+handler, because under the default dispatch that handler runs on the shared
+thread and under `MainThread` on the game's frame.
 
 ## Previewing a page without starting the game
 

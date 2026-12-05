@@ -68,9 +68,15 @@ while the game is in front, the mouse passes straight through the overlay to
 the game. The panel stays visible and keeps updating; what it loses is being
 clickable, so bring it back with its hotkey rather than by clicking it. Off
 by default, because a panel that does not cover the centre wants no such
-thing - and pointless for a HUD, which never holds the foreground anyway.
-It engages only while the game actually holds the mouse, so in menus the
+thing. It engages only while the game actually holds the mouse, so in menus the
 panel behaves like any other window.
+
+It is a rule about the foreground, so it does nothing for a HUD, which never
+holds it. An interactive HUD that covers the centre has two ways of its own
+since 1.13.0: `ClickThroughWhileGameHoldsMouse` lets the mouse through while
+the game holds it and takes clicks while the cursor is free, and
+`SetClickThrough(bool)` lets the mod decide (see
+[API.md](API.md#click-through-at-run-time)).
 
 ## The cursor flickers, or a framed window cannot be pointed at
 
@@ -169,15 +175,22 @@ an already hidden window. Call `Toggle()`, which follows the window's own
 state, or update the flag from `VisibilityChanged`.
 
 **A click into an interactive HUD stops the player from moving.** Before
-1.12.1 it did: the click took the keyboard from the game, which then saw no
+1.13.0 it did: the click took the keyboard from the game, which then saw no
 key until the player clicked back into it. In the game a HUD is owned by the
 game window, and Windows gives the two windows one shared keyboard focus;
-from 1.12.1 the library refuses the HUD that focus, and the page still gets
+from 1.13.0 the library refuses the HUD that focus, and the page still gets
 its clicks. **Diagnostics / Log cursor state** logs the refusals. A mod that
-relies on this gates on 1.12.1 (see `SOFT-DEPENDENCY.md`). For the same
+relies on this gates on 1.13.0 (see `SOFT-DEPENDENCY.md`). For the same
 reason a text field in a HUD cannot be typed into - put it in a panel. Code
 that brings a HUD to the front on purpose, with `SetForegroundWindow` from
 the game's thread, still can; the library never does.
+
+**The player cannot move while a file dialog from a HUD is open.** A click on
+`<input type="file">` in an interactive HUD opens the system file dialog, which
+is modal and takes the front and the keyboard until it is closed; then the
+game has them again. Nothing here is a fault of the guard. Keep file inputs
+out of HUD pages, or stop the click in a capture listener - see
+[Popups, file inputs and DevTools](API.md#popups-file-inputs-and-devtools-in-an-interactive-hud).
 
 **A hotkey the player can rebind, or a close the page animates first.**
 `CloseKeys` is read once, at creation. Leave such a key out of it and handle
@@ -192,6 +205,34 @@ touch; wrapped in a `try`/`catch` that is silent, and nothing is stored. Keep
 the setting in the mod's config and hand it to the page when it loads, or
 serve the page from a virtual host, where storage works - see
 [RECIPES.md](RECIPES.md#pages-with-real-files).
+
+## One mod's overlay stutters when another mod's works
+
+One thread serves every overlay of every mod, and a handler on the default
+dispatch holds it while it runs - a file read in an `OnRequest` or a
+`ChannelMessage` handler is felt by every other overlay in the game. The
+log shows nothing, because the library does not time handlers. Move the work to
+a worker with the deferred `OnRequest`, or take `Dispatch = MainThread` for the
+events: [API.md](API.md#one-thread-for-every-overlay) has the measurements and
+[RECIPES.md](RECIPES.md#work-for-the-page-without-stalling-the-shared-thread) the
+pattern.
+
+## `confirm`, `prompt` or a download does nothing
+
+By design. `alert` returns at once, `confirm` returns `false` and `prompt`
+returns `null`, in a panel and in a HUD, and nothing is logged; a
+`beforeunload` handler does not hold a navigation back. Downloads are refused
+unless `AllowDownloads` is set, one warning per blocked download naming the
+URL. A page needs to ask in its own markup: see
+[Script dialogs](API.md#script-dialogs) and [Downloads](API.md#downloads).
+
+## A page shows old files after the mod was updated
+
+Nothing in the library clears the browser's cache, and the profile lives on
+between sessions. Files under a `VirtualHost` were read again after a change
+within one session (measured), but a stale copy after a restart, or of a file
+from a real server, is not ruled out: put the version in the asset URL
+(`app.js?v=1.4.0`). See [API.md](API.md#what-pages-share).
 
 ## Reporting a problem
 

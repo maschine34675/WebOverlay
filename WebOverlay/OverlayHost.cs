@@ -115,6 +115,44 @@ namespace WebOverlay
         /// </summary>
         internal static volatile bool SimulateShimRejection;
 
+        /// <summary>
+        /// Test seam: makes the next user-script completion report failure, so
+        /// the probe can show that the overlay warns, drops that one script,
+        /// registers the rest and still releases its first navigation. Set
+        /// only by the probe, via reflection; nothing in production writes it.
+        /// </summary>
+        internal static volatile bool SimulateUserScriptRejection;
+
+        /// <summary>
+        /// Test seam: makes a SetShape that arrives before the window exists
+        /// be dropped, as it was before 1.13.0, so the probe can show its
+        /// check fails without the pending shape. Set only by the probe, via
+        /// reflection; nothing in production writes it.
+        /// </summary>
+#pragma warning disable 0649 // written by the probe, through reflection
+        internal static volatile bool SimulateLostEarlyShape;
+#pragma warning restore 0649
+
+        /// <summary>
+        /// Test seam: makes a SetClickThrough that arrives before the window
+        /// exists be forgotten, so the probe can show its check fails without
+        /// the remembered wish. Set only by the probe, via reflection; nothing
+        /// in production writes it.
+        /// </summary>
+#pragma warning disable 0649 // written by the probe, through reflection
+        internal static volatile bool SimulateLostEarlyClickThrough;
+#pragma warning restore 0649
+
+        /// <summary>
+        /// Test seam: makes the runtime answer "no such interface" for the one
+        /// that reports certificate errors, as one from before it does, so the
+        /// probe can show the option then changes nothing. Set only by the
+        /// probe, via reflection; nothing in production writes it.
+        /// </summary>
+#pragma warning disable 0649 // written by the probe, through reflection
+        internal static volatile bool SimulateNoCertificateEvents;
+#pragma warning restore 0649
+
         internal static void LogDiagnostic(string line)
         {
             if (Diagnose)
@@ -708,8 +746,12 @@ namespace WebOverlay
         }
 
         /// <summary>
-        /// Lets the mouse through overlays that asked for it while the game is
-        /// in front. Called once per frame; each window only acts on a change.
+        /// Lets the mouse through overlays that asked for it while the game
+        /// holds the mouse (panels also need something else in front). Called
+        /// once per frame; each window only acts on a change, and acts by
+        /// posting to the overlay thread - writing a window style from here
+        /// would make this thread wait for that one while holding the lock
+        /// below, which that thread takes to unregister a window.
         /// </summary>
         internal static void UpdateClickThrough()
         {

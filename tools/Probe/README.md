@@ -84,7 +84,10 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `failed-nav`, `generation`, `ready-load`, `click-through`, `vhost-cors`,
 `ordering`, `page-diag`, `bounds-locked`, `nav-race`, `channels-dead`,
 `downloads`, `flood`, `trypost`, `share`, `visibility-result`, `drag`,
-`bounds-early`, `keys`, `hud-focus`.
+`bounds-early`, `keys`, `hud-focus`, `cursor-image`, `cursor-image-real`,
+`shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
+`channels-shim`, `user-scripts`, `cert-accept`, `hud-handback`,
+`script-dialogs`, `page-facts`.
 Running the program with no mode takes the normal path: create, load, render,
 message back.
 
@@ -93,7 +96,7 @@ window on a thread of its own and an interactive HUD owned by it, because
 that is how a HUD sits in a raid, and the keyboard contract of an interactive
 HUD only means something there: Windows shares focus and activation between
 the threads of an owner and an owned window. It runs a matrix of variants
-(rows 116-129), each with a role the header of `Round7.cs` explains: the
+(rows 116-129 and 237), each with a role the header of `Round7.cs` explains: the
 library as it ships, with and without the probe's own hooks, with a panel
 beside the HUD, and with the browser's own popups - lists, pickers, a
 tooltip, the context menu, a file dialog, DevTools - opened out of the HUD
@@ -101,11 +104,105 @@ tooltip, the context menu, a file dialog, DevTools - opened out of the HUD
 ships, applied from outside, whose hook then shadows the library's guard; two
 counterproofs that each take one half of the fix away again, whose row passes
 when the HUD then holds the front or the key; and measurements that judge
-nothing - on 1.12.1 they run on top of the library's own answer and guard, so
+nothing - on 1.13.0 they run on top of the library's own answer and guard, so
 only a build before it shows what one answer does alone. Name variants after
 the mode to run only those, e.g. `hud-focus library`; `--repeat N` runs the
 matrix N times, every second pass in reverse order, and `--frame-pump` makes
 the stand-in game answer once per 16 ms frame, as Unity does.
+
+One variant row of `hud-focus` hands the front back: after the game's own thread
+brought the HUD to the front (`SetForegroundWindow` on it, the one thing the
+guard cannot see), `Hide` has to leave the game the front and the keyboard, and
+a key typed afterwards reaches it (`HF25`, row 237). It types a key, so it is
+for a person at a desktop like the rest of the mode; `hud-handback` does the
+same without input.
+
+`hud-handback` is the foreground a window gives back when it is hidden or
+closed (rows 227-236 and 238): a HUD or a panel holds the front, is hidden or disposed,
+and the game has to have it afterwards; and when another application's window
+(a second stand-in) has the front, nothing may pull the game over it - not a
+second `Hide` on a panel, not a panel that was never shown. The stand-in game
+is the one of `hud-focus`; the "other application" is a window of a second
+class on a thread of its own. Everything that moves the front is a
+`SetForegroundWindow` call of the probe's own, so no input of any kind is sent;
+the keyboard is read as the focus window of the game's thread. A row whose
+other window could not be brought to the front is `INCONCLUSIVE` (exit 4), as
+on a desktop that does not let the process change the foreground. On a build
+from before the hand-back the rows about a panel hidden twice, hidden with the
+player elsewhere or never shown fail, which is the defect they were written for.
+
+`cursor-image` is the cursor of an interactive HUD (rows 130-139): a page
+with a CSS image cursor, a system cursor and `cursor: none`, driven by
+`WM_MOUSEMOVE` posted to the overlay window, and what `WM_SETCURSOR` then
+sets read on the overlay thread - no real input. `cursor-image-real` is the
+same page under the real mouse (`SetCursorPos`, row 140) and is for a person
+at a desktop; do not start it from a script.
+
+`channels-shim` is the page shim, `window.overlay` (rows 169-179): delivery to
+handlers that remove themselves, errors thrown by handlers and responders
+reaching `window.onerror` and the page diagnostics, and objects and arrays sent
+as JSON, with the cyclic and BigInt fallbacks. It switches page diagnostics on
+for its run and off again, and sends no input of any kind.
+
+`user-scripts` is `OverlayOptions.UserScripts` (rows 180-203): scripts that run
+before the page's own, in order, top-only against all frames, origin
+restrictions, a `LoadHtml` page's opaque origin, the copy at `Create`, a
+refused registration (the answer is faked through a seam; the browser cannot be
+told to refuse) and the limits. Every page reports what the scripts left in
+`window.__us` over the message bridge; no input of any kind.
+
+`cert-accept` is `OverlayOptions.AcceptCertificates` (rows 204-226) against a
+TLS server the probe runs itself: a `TcpListener` on `127.0.0.1` (ephemeral
+port) with an `SslStream` and a self-signed certificate made with
+`CertificateRequest`, one certificate per scenario, kept in memory (exported to
+PFX bytes and loaded again for SChannel - no store, no trust change, no file).
+It serves a page, a script, an image, a `fetch` resource and an `EventSource`
+stream, and counts requests and handshakes, so "refused" means that nothing
+reached the server. The memory rows (220-226) are order-dependent on purpose:
+each earlier scenario has a certificate of its own, so the browser has nothing
+cached when its row runs, and the second-browser rows come last because that
+browser then exists. The servers are stopped at the end. No input of any kind.
+
+`shape-early` is `SetShape` before the window exists (rows 141-146), the way
+`bounds-early` is `SetBounds`: the overlay thread is held so the call really
+arrives before the window, and the window's region is read inside
+`VisibilityChanged(true)` - on the overlay thread, straight after the show - so
+"in place at the first frame" is what is measured. `start-hidden` is
+`OverlayOptions.StartHidden` (rows 147-155): a thread polls the window's
+visibility from before `Create` without a pause, and the page reports its
+`visibilityState` and animation frames while hidden. Both send no input at all
+- only queries of the window (`GetWindowRgn`, `IsWindowVisible`,
+`WindowFromPoint`) - and are safe to run unattended.
+
+`hud-clickthrough` is run-time click-through (rows 156-167):
+`IWebOverlay.SetClickThrough` and `OverlayOptions.ClickThroughWhileGameHoldsMouse`
+on an interactive HUD, with a display-only HUD and a panel as controls. A
+backdrop window sits just below the HUD and "click-through" means that
+`WindowFromPoint` inside the HUD finds the backdrop; the ex-style bits are read
+with `GetWindowLongPtr`, the page's hover and pressed state through messages
+posted to the HUD, and the option is driven through the same per-frame pass the
+`click-through` mode uses (`SetCursorCaptured`, `SettleClickThrough`). It sends
+no input of any kind, only queries and posted window messages, and takes the
+foreground only in the panel part, as `click-through` does. The picture rows
+sample screen pixels, so on a desktop that is not being composited they are
+reported `INCONCLUSIVE` and the mode exits `4` with nothing failed.
+`hud-clickthrough-real` is the same switch under the real mouse (row 168) and is
+for a person at a desktop; do not start it from a script.
+
+`script-dialogs` is what a page gets from `alert`, `confirm`, `prompt` and a
+`beforeunload` handler (rows 239-242), in a panel and in an interactive HUD.
+`page-facts` is what the documentation states about a page's world (rows
+243-262): `Hide` and parking against timers and animation frames (it holds one
+overlay hidden for about twelve seconds, so it runs for minutes), what the
+shim does with a message nobody listens for, with Retain and with a frame,
+what pages of one origin and of the second browser share, a file changed on
+disk, a blocked download logged on a HUD, and a handler that sleeps on the
+shared overlay thread with the deadlines of a request. Both serve their pages
+from a host name made for the run and a temporary folder that is removed
+afterwards, so storage and cache of an earlier run cannot answer; both send
+no input of any kind, only posted channel messages and window queries, and
+are safe to run unattended. They open windows, some of them over the desktop
+for a while.
 
 A row that cannot show what it claims is reported `INCONCLUSIVE` rather than
 passed: a variant whose threads turn out not to share their input state, a

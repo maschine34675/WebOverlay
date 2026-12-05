@@ -54,6 +54,54 @@ order. Keep such handlers short - or take
 own frame budget. Nothing arrives until you pump, so a mod that stops pumping
 stops hearing.
 
+### One thread for every overlay
+
+The overlay thread is shared. One thread serves every overlay of every mod in
+the game, and it also does the library's own work: building windows, posting to
+pages, settling visibility calls. With the default dispatch (`OverlayThread`)
+every handler the library calls - `ChannelMessage`, `MessageReceived`,
+`KeyPressed`, `PageLoaded`, `Closed`, `VisibilityChanged` and the handler of
+`OnRequest` - runs on it, and while one of them runs nothing else happens for
+any overlay. Measured with a handler that sleeps 800 ms (rows 258 and 260): another
+overlay's round trip, about 50 ms normally, took about 660 ms when the sleep
+was in a `ChannelMessage` handler and about 710 ms when it was in an
+`OnRequest` handler that answered by returning.
+
+So, in a handler on the default dispatch, **do no file I/O, no waiting on the
+network or another thread, no parsing or building of anything big**, and take
+no lock another thread may hold. How much is "big" is not measured: the limits
+on the size of a message are not either. Where the work has to happen:
+
+- **Events that touch Unity** want `Dispatch = EventDispatch.MainThread`, or
+  `Manual` and your own `PumpEvents()` call. Dispatch is chosen per overlay, not
+  per kind of event, and it moves the `OnRequest` handler with the rest: under
+  `MainThread` a handler that reads a file stalls the game's frame, inside the
+  library's `Update`, and under `Manual` it stalls whoever pumps. Measured: the
+  same sleeping handler under `Manual` ran on the pumping thread and the other
+  overlay's round trip stayed at 50 ms (row 259).
+- **A question that takes time** is answered with the deferred form,
+  `OnRequest(channel, (payload, reply) => ...)`: the handler starts the work on
+  a worker and returns, and `reply` is called from the worker whenever the
+  answer is ready. Measured with an 800 ms answer from a worker: the other
+  overlay's round trip stayed at 50 ms and the page got its answer after
+  805 ms (row 260). The recipe is
+  [RECIPES.md](RECIPES.md#work-for-the-page-without-stalling-the-shared-thread).
+
+The limits of a request, from the code and measured where a row says so:
+
+| Direction | Deadline | At the deadline |
+|---|---|---|
+| The page asks (`overlay.request(channel, payload)`) | 5000 ms, or the third argument in milliseconds | The page's own timer, which runs in the page and not on the overlay thread, settles the promise with `null`. The mod's handler is not stopped, and its reply, whenever it comes, is dropped: it finds no promise waiting. Measured with a 400 ms deadline and a reply after 1000 ms: `null` after 401 ms, once, nothing later (row 261). |
+| The mod asks (`Request(channel, payload, answer)`) | 5000 ms, or the fourth argument | A sweep that runs every 250 ms on the overlay thread answers `null` once the deadline has passed, so the answer comes between the deadline and the deadline plus 250 ms, later still while the thread is busy (the sweep waits in the same queue). Measured with 500 ms: `null` after 504 ms, the callback called once. The page's responder is not cancelled: it runs to its end and its answer is ignored (row 262). |
+
+While an overlay is hidden the page's timers are throttled (see Hide, parking
+and cost), so the page's deadline timer is throttled too and a page request
+may resolve `null` later than its deadline; that was not measured.
+
+A handler that is late is therefore never interrupted - it runs to its end -
+and a late answer is never delivered to anybody; what a late handler can do is
+hold the shared thread while it runs.
+
 ## The types
 
 
@@ -77,7 +125,7 @@ stops hearing.
 | `DevTools` | false | Allow F12 developer tools and browser accelerator keys. |
 | `Opacity` | 1.0 | Whole-window fade, 0.15-1.0. |
 | `Transparent` | false | HUD: unpainted pixels show the game (see [RECIPES.md](RECIPES.md#translucency-and-huds)). |
-| `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). The keyboard and the foreground stay with the game; before 1.12.1 a click took them. |
+| `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). The keyboard and the foreground stay with the game; before 1.13.0 a click took them. A file input in the page is the exception, as are the other popups of the browser: see [Popups, file inputs and DevTools](#popups-file-inputs-and-devtools-in-an-interactive-hud). The cursor over it is the one the page asks for, CSS image cursors and `cursor: none` included since 1.13.0 (see [The mouse cursor](#the-mouse-cursor)). |
 | `AllowedOrigins` | null | Extra origins allowed for navigation and messages. |
 | `RememberBounds` | true | Reopen at the position and size the player left the window at, across sessions. |
 | `PersistenceKey` | assembly/title | Storage key for the remembered bounds. |
@@ -85,9 +133,13 @@ stops hearing.
 | `Dispatch` | OverlayThread | Where events arrive: `OverlayThread`, `MainThread`, or `Manual` with `PumpEvents()`. |
 | `InjectTheme` | false | Put the library palette on the page as CSS variables (see [`docs/STYLE.md`](STYLE.md)). |
 | `FreeCursorWhileShown` | false | Hand the cursor back while this overlay is up and the game is unfocused. |
-| `ClickThroughWhenUnfocused` | false | Let the mouse reach the game while the game is in front - needed for a panel over the middle of the screen (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-mouse-stops-turning-the-player)). |
+| `ClickThroughWhenUnfocused` | false | Let the mouse reach the game while the game is in front - needed for a panel over the middle of the screen; a HUD uses `ClickThroughWhileGameHoldsMouse` instead (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-mouse-stops-turning-the-player)). |
+| `ClickThroughWhileGameHoldsMouse` | false | For an `Interactive` HUD: let the mouse through to the game while the game holds it (cursor locked, the player looking around) and take clicks while the cursor is free. The HUD's counterpart of `ClickThroughWhenUnfocused`, which does nothing for a HUD (see [Click-through at run time](#click-through-at-run-time)). 1.13.0. |
 | `VirtualHosts` | null | Folders served as `https://<host>/`, so the page can load real files (see [RECIPES.md](RECIPES.md#pages-with-real-files)). |
-| `AllowDownloads` | false | Let pages start downloads. Blocked by default with a warning naming the URL: a page over a game has no business writing files to the player's disk. On a pre-2021 runtime downloads stay browser-managed either way, and the log says so. 1.10.0. |
+| `AllowDownloads` | false | Let pages start downloads. Blocked by default, each blocked download one warning naming the URL: a page over a game has no business writing files to the player's disk (see [Downloads](#downloads)). On a pre-2021 runtime downloads stay browser-managed either way, and the log says so. 1.10.0. |
+| `StartHidden` | false | Build the window and load the page, but never show the window until `Show()`. `Ready` and `PageLoaded` arrive while it is hidden; `VisibilityChanged` says nothing until a real transition (see [Starting hidden](#starting-hidden)). 1.13.0. |
+| `UserScripts` | null | Scripts of the mod that run in every document before the page's own scripts: an array of `UserScript` (`Source`, `TopFrameOnly`, `Origins`), registered in order right after the page shim (see [User scripts](#user-scripts)). 1.13.0. |
+| `AcceptCertificates` | null | Servers whose self-signed certificate this overlay accepts: an array of `AcceptedCertificate` (`Authority` as `host:port`, `Sha256` pin), each covered by `AllowedOrigins`; an entry that cannot be applied fails the overlay with `AcceptCertificatesInvalid` (see [Accepting a self-signed certificate](#accepting-a-self-signed-certificate), which also says what the browser remembers). 1.13.0. |
 
 `IWebOverlay`:
 
@@ -107,7 +159,8 @@ stops hearing.
 | `ExecuteScript(script, result)` | Same, and hands back what the script evaluated to, as JSON. |
 | `OpenDevTools()` | Opens the browser developer tools (with `DevTools = true`). |
 | `SetBounds(x, y, w, h)` | Move or resize at runtime; null keeps a value, and a call naming nothing does nothing. Not persisted, but it holds for the session: called right after `Create` it is applied when the window appears (a spot on no screen falls back to the default), and it survives `Show` with `RememberBounds` off (both 1.12.0). For a window the player moves, use the page's `beginMove` instead. |
-| `SetShape(regions)` | Cut the overlay down to these rectangles - picture and mouse both (see [RECIPES.md](RECIPES.md#shaping-a-hud-and-moving-a-window)). |
+| `SetShape(regions)` | Cut the overlay down to these rectangles - picture and mouse both (see [Shapes](#shapes) and [RECIPES.md](RECIPES.md#shaping-a-hud-and-moving-a-window)). Called right after `Create` it is applied before the window is first shown (1.13.0; dropped before). |
+| `SetClickThrough(through)` | Let the mouse through this overlay to what is behind it, or take it back; the last call wins and it works before the window exists. For an `Interactive` HUD that is sometimes a window and sometimes not; combines with `ClickThroughWhileGameHoldsMouse` as one rule (see [Click-through at run time](#click-through-at-run-time)). 1.13.0. |
 | `IsPageLoaded` | Whether the page you targeted has finished loading. |
 | `Failure`, `FailureMessage` | Why `Failed` fired, as a cause you can act on plus the exact sentence. |
 | `MessageReceived` | The page called `postMessage` with something that is not channel traffic. Overlay thread. |
@@ -129,7 +182,9 @@ overlays this session), `VirtualHostFailed` (a folder in
 continue rather than let the page's host name reach the network), `WindowFailed` / `ViewFailed` (this overlay could not
 be built), `CompositionUnavailable` (transparency cannot be delivered here - a
 solid panel would still work), `RendererCrashed` (the browser or its renderer
-died after bounded reload attempts - creating it again may work).
+died after bounded reload attempts - creating it again may work), `AcceptCertificatesInvalid` (an entry of
+`OverlayOptions.AcceptCertificates` could not be applied as written - a mistake
+of the mod, 1.13.0; see [Accepting a self-signed certificate](#accepting-a-self-signed-certificate)).
 
 Every event above is delivered from the game's main thread instead when the
 overlay was created with `DispatchOnMainThread = true`, and waits for your own
@@ -186,6 +241,488 @@ A remembered spot that is no longer on any screen falls back to the centered
 default, HUDs always follow the game window instead, and `RememberBounds =
 false` restores the old center-on-every-show behaviour - unless the mod placed
 the window with `SetBounds`, which holds for the session (1.12.0).
+
+## Shapes
+
+`SetShape` (and the page's `overlay.setShape`) cuts the window to a set of
+rectangles; what lies outside is neither drawn nor hit, because both come from
+one window region. What a caller can rely on, each point checked against the
+code and a probe row:
+
+- **Null or an empty list is the whole window.** It is also how a shape is
+  taken off again.
+- **A rectangle with no area is nothing.** `new OverlayRegion(0, 0, 0, 0)` -
+  or a width or height of 0, or a negative one, which counts as 0 - leaves the
+  overlay with nothing drawn and nothing hit. That is not the same as "no
+  shape", and the library never confuses the two: a mod can park a window this
+  way and it will not cover the picture or take the mouse. From the page, an
+  element that measures 0 x 0 does the same, so a list of elements that are
+  all hidden cuts everything away, while an empty list or `null` restores the
+  window.
+- **The shape survives** navigation, `Hide`, `Show` and `SetBounds`: it is
+  part of the window, not of the page. It is not stored for the next session.
+- **It does not follow a change of size.** Rectangles are in the window's
+  pixels and the window keeps its region when it is resized, including a HUD
+  following a new game resolution, where nothing is scaled and nothing is set
+  again. Set the shape again after one.
+- **Units.** From C#, pixels of the window, measured from the top-left of the
+  page, so a framed window keeps its title bar. From the page, CSS pixels or
+  elements, which the shim multiplies by `devicePixelRatio`. Whether the three agree on
+  a display scaled to 125 or 150 percent is not measured here; `SetBounds` on a
+  HUD and `requestFullscreen` in a shaped HUD are not measured either.
+- **A list the library cannot read is ignored** (a shape from the page), never
+  applied as "no shape": see [RECIPES.md](RECIPES.md#shaping-a-hud-and-moving-a-window).
+- **Before the window exists (1.13.0).** A `SetShape` right after `Create`
+  is kept and applied the moment the window is created, which is before it can
+  be shown, so the very first visible frame already has the shape. The last
+  call wins, as on a live window; a list followed by `null` leaves the whole
+  window. Before 1.13.0 such a call was dropped, and a window that should have
+  been parked covered the picture until the next call.
+
+## Click-through at run time
+
+A panel in the middle of the screen takes the mouse the game needs to turn the
+player, and so does an interactive HUD there: Windows hands mouse movement to
+whatever window is under the pointer. `ClickThroughWhenUnfocused` has always
+solved that for panels, by a rule about the foreground. A HUD never takes the
+foreground, so that rule does nothing for one, and 1.13.0 gives it two ways
+of its own (before it, a mod found the window by class and title and wrote
+the window style itself):
+
+- **`OverlayOptions.ClickThroughWhileGameHoldsMouse`** - the rule is built in:
+  click-through while the game holds the mouse (cursor locked and hidden),
+  clickable while it is free. It uses the same per-frame answer as
+  `ClickThroughWhenUnfocused`, so the same settling applies: a change has to
+  last several frames before the window follows it, and two parties writing
+  the cursor in turn change nothing. It works only while the library's Unity
+  plugin runs its per-frame pass, which is also what reads the cursor; in a
+  host without the plugin the option does nothing and the HUD stays
+  clickable.
+- **`IWebOverlay.SetClickThrough(bool)`** - the mod decides. The last call
+  wins, it is applied on the overlay thread, and a call made before the window
+  exists is applied before the window is first shown. Any number of calls
+  between two frames of the overlay thread cost one queued command.
+
+How they combine is one rule: **the overlay is click-through while
+`SetClickThrough(true)` was the last call, or while the automatic option says
+so.** `SetClickThrough(true)` therefore forces it, whatever the cursor does,
+and `SetClickThrough(false)` only withdraws that force: with the option set it
+decides again, and without it the window takes the mouse. A new overlay
+behaves as if `SetClickThrough(false)` was the last call.
+
+Which windows it applies to:
+
+| Window | `SetClickThrough` | Automatic option |
+|---|---|---|
+| Interactive HUD | yes | `ClickThroughWhileGameHoldsMouse` |
+| Panel | yes, the same rule; it keeps its `Opacity`, and being forced through also stops its own click from bringing it to the front | `ClickThroughWhenUnfocused` |
+| Display-only HUD (`Transparent` without `Interactive`) | ignored: it is click-through for good | none |
+
+`ClickThroughWhileGameHoldsMouse` has no effect on a panel, and
+`ClickThroughWhenUnfocused` none on a HUD; each keeps its own meaning.
+
+What the switch does, each point measured in `hud-clickthrough`:
+
+- The click finds the window below. The picture and the keyboard do not
+  change: the keyboard stays with the game as it does for any HUD. The
+  interactive HUD is still created without `WS_EX_LAYERED`; it is added when
+  the HUD goes click-through (`WS_EX_TRANSPARENT` alone does not take a
+  composed window out of hit-testing - measured) and taken off again when it
+  does not, so the style returns bit for bit.
+- A HUD that turns click-through lets go of a mouse capture it holds and
+  tells the page the pointer left, so hover and pressed states clear. A press
+  that was in progress does not get its button-up.
+- Only a change of what is wanted writes the style, and only the two bits it
+  owns: every other bit is left as it is, and nothing is written again per
+  frame. A mod that still sets those two bits itself is not corrected until
+  the library's own wish changes, so it should move to this API and stop.
+- The style is written on the overlay thread. The per-frame pass the plugin
+  runs on the main thread only posts the change; writing a style from there
+  makes the main thread wait for the overlay thread, which it did while holding
+  the lock the overlay thread takes to unregister a window.
+
+## Starting hidden
+
+`OverlayOptions.StartHidden` (1.13.0) is for an overlay that is created early
+and shown later - a minimap built at start-up, a panel behind a hotkey -
+without the `Create` followed by `Hide` that was the only way before. Without
+it, a new overlay shows itself as soon as its browser view exists, unless a
+`Hide` arrives first.
+
+- **The page loads while hidden.** `Ready` and `PageLoaded` arrive, `IsPageLoaded`
+  turns true, the page runs its scripts and its messages arrive, so the first
+  `Show` is instant. The page does not render while the window is hidden: it
+  reports `document.visibilityState` as `hidden` and runs no animation frames,
+  and renders again after `Show`.
+- **The window is never visible before `Show`**, not even for a frame: it is
+  created hidden and nothing shows it until a `Show` reaches the overlay.
+  `IsVisible` is false.
+- **Events.** Nothing is reported for the hidden time. `VisibilityChanged(true)`
+  comes with the first `Show`, as an ordinary transition; there is no
+  `VisibilityChanged(false)` for a window that was never shown, and none when
+  it is disposed that way. `Closed` is silent until then too, but it fires on
+  every `Hide()` once the page has loaded (see the `Closed` row), so a `Hide()`
+  on a never-shown overlay still raises it.
+- **Answers.** `Show(completed)` answers `Applied` the first time and
+  `AlreadyThere` after; `Hide(completed)` before the first `Show` answers
+  `AlreadyThere`. A `Show` made right after `Create`, before the view exists,
+  is honoured and shows the overlay as soon as the view does; a `Hide` after
+  it undoes that. `Toggle()` as the first call shows.
+- **What waits for the first `Show`:** placing the window, taking the
+  remembered spot of `RememberBounds` (the first `Show` opens at it), the
+  HUD's follow-the-game timer, and everything `FreeCursorWhileShown` and
+  `ClickThroughWhenUnfocused` do for a shown window. A `SetBounds` or
+  `SetShape` made before it is applied as always.
+- **Panels and HUDs alike.** An interactive or display-only HUD starts hidden
+  the same way, and so does a window that needs the library's second browser
+  because a HUD is up.
+- A gating mod needs 1.13.0: on an older library the option is missing, which
+  is a compile error for a build against it and a missing member by reflection.
+
+## Hide, parking and cost
+
+What `Hide()` does is the same whether the mod calls it, the player presses
+Escape or a close key, or the frame's close button is clicked. It sets the
+browser view invisible and hides the window, stops a HUD's follow-the-game
+timer, raises `Closed`, and gives the front to the game if this window held it.
+The window handle stays the same and the page stays loaded: nothing is
+navigated, the document and its scripts' variables live on. `Show` reverses it.
+
+What the page does meanwhile, measured on a panel and on an interactive HUD
+alike (rows 243-244, runtime 158):
+
+- **It keeps running.** Its scripts run and messages go both ways - the mod's
+  questions were answered while hidden - but `document.visibilityState` is
+  `hidden`.
+- **It draws nothing.** No animation frame: none in 2 s hidden against 65 shown,
+  and none 12 s later either.
+- **Its timers are throttled by the browser.** A 50 ms `setInterval` ticked
+  about 41 times in 2 s while shown, 2 times in 2 s right after `Hide` and 3
+  times in 3 s after twelve seconds hidden - about once a second. A page that
+  must stay current while hidden should take its values from the mod's
+  messages, which still arrive, not from timers or `requestAnimationFrame`.
+- After `Show` it reports `visible` and draws frames again (about 50 in the next 1.5 s, row 244).
+
+**Parking** is the other way to keep a HUD out of the player's way: leave it
+shown and cut it to nothing with `SetShape(new[] { new OverlayRegion(0, 0, 0, 0) })`
+(see [Shapes](#shapes)). The window takes no mouse and shows no pixel, it stays
+ready to be shown again by `SetShape(null)` without a `Show`, and the shape
+survives navigation, `Hide` and `Show`. Measured (row 245): a parked HUD is
+still a visible window, reports `visible`, and its page keeps drawing frames at
+the full rate (66 in 2 s) and running timers at full rate. So parking keeps
+a HUD instantly available at the price of a page that never stops rendering,
+and `Hide` is the one that stops it. What either costs in processor or
+graphics time, or what a parked window means for driver-level frame generation
+(see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-game-stutters-while-a-window-is-up-at-unchanged-frame-rate)),
+is not measured here.
+
+What `Show` and `Hide` cost the game's frame is not measured either. What is
+known is what they move: a panel's `Show` takes the foreground and the keyboard
+from the game and its `Hide` gives them back; a HUD's neither (see
+[RECIPES.md](RECIPES.md#translucency-and-huds)). A mod that cannot afford that
+for a panel creates it once, `StartHidden`, and shows it on demand, or uses a
+HUD.
+
+**What a browser costs.** All overlays share one browser, with one exception:
+a browser that is hosting a transparent overlay refuses to create a windowed
+one, so a window created while a HUD is up gets a second browser of its own.
+Measured (row 34): one more process and 53 MB for a window and a HUD in one
+browser; about six processes and 258 MB when the window had to get the second
+one. The library creates that browser only when a windowed overlay is wanted
+while a transparent one is up and no windowed overlay is alive in the first
+browser (from the code: with a window already there, a later one is created in
+the same browser), and not before. The order of creation is the whole
+question: a window created before the first HUD is in the first browser
+(row 33). Pages in the second browser have their own storage (see
+[What pages share](#what-pages-share)).
+
+## User scripts
+
+`OverlayOptions.UserScripts` (1.13.0) is for code that has to be in place before
+the page's own scripts run - patching `requestAnimationFrame`, `alert`,
+`confirm`, `Storage` or the first click handler before the page can capture the
+original. `ExecuteScript` is too late for that, and rewriting the served HTML
+in a proxy is the work this replaces.
+
+```csharp
+new OverlayOptions
+{
+    UserScripts = new[]
+    {
+        new UserScript(adapterSource),
+        new UserScript(topOnlySource) { TopFrameOnly = true },
+        new UserScript(hostSource) { Origins = new[] { "https://yourmod.assets" } },
+    },
+}
+```
+
+- **Order.** The library registers its own page shim first, then your scripts
+  in array order, all issued back to back before `Ready`, and holds the first
+  navigation until the last registration is confirmed. A navigation of your own
+  - a `LoadHtml` or `Navigate` from the `Ready` handler included - is ordered
+  behind every registration, because the browser applies them in the order
+  they were made. So `window.overlay` already exists for your
+  script (unless the shim itself was refused, see `ChannelsAvailable`), a script
+  sees what the earlier ones left on `window`, and the very first document -
+  from `Navigate` or `LoadHtml`, even called right after `Create` - already has
+  all of them. `Ready` does not wait; it never meant "the page is loaded".
+- **Every document, nothing already open.** Each document the overlay loads
+  from then on gets them, before any script of the page, including its own
+  inline scripts at parse time. A document that is already open is not touched.
+- **Frames.** Unless an entry says otherwise a script also runs in every iframe
+  the page has, and in the `about:blank` frames it builds - once per frame,
+  with that frame's own `window`. `TopFrameOnly = true` limits it to the
+  top-level document. Without a restriction a script - and `window.overlay`
+  with it - also runs in third-party iframes the page embeds.
+- **Origins.** `Origins` lists `scheme://host[:port]` entries (http or https;
+  case, a trailing path and a default port are ignored, an internationalised
+  host is compared as punycode, user info makes an entry unusable); the script runs only
+  in a document whose `window.origin` is one of them. Null or empty means any
+  origin. `window.origin`, not `location.origin`, is what is compared: a blank
+  iframe has the origin of the page that made it, and that is the one that
+  counts. A page loaded with `LoadHtml` has an opaque origin, which is the
+  string `"null"`: no http(s) entry matches it, and the literal entry `"null"`
+  does. It matches the sandboxed frames of any site too, so it admits more
+  than the page you loaded. An entry that is not an origin is
+  skipped with a warning; a script left with none is not registered.
+- **How a restriction works.** The browser offers no per-frame switch for these
+  scripts, so a restricted script is wrapped as
+  `if (<check>) { <your source> }`. An unrestricted script is handed over
+  untouched. The difference shows in two places: `"use strict"` no longer leads
+  a wrapped script, and a `let`/`const`/`class` in it is local to the block -
+  assign to `window` to share a value.
+- **When a registration fails.** The library logs a warning naming the entry
+  by its position in your array (1-based, skipped entries counted) and
+  goes on with the next one; the overlay does not fail and the first navigation
+  is still released. The window works and the page may still be useful, which
+  is also how a refused page shim is treated. Syntax errors are not found at
+  registration: the script just throws, in every document, to the page's
+  console (DevTools). A script that throws does not stop the ones after it.
+- **Limits.** At most `OverlayOptions.MaxUserScripts` (32) entries and
+  `OverlayOptions.MaxUserScriptLength` (1,048,576) characters each, measured
+  on the source. A null, empty or blank entry, a longer one and a surplus one
+  are skipped with a warning. A script of exactly the limit was measured to run.
+- **Copy.** The array, the entries and their `Origins` are copied at `Create`;
+  editing them afterwards changes nothing.
+- **Not a place for secrets.** The text is visible to the page and in DevTools,
+  and runs in documents of any origin the overlay is allowed to show.
+
+## Accepting a self-signed certificate
+
+WebView2 refuses a server whose certificate it cannot verify, which is what the
+SPT server presents on the player's own machine: the page does not load, with
+no way for the mod to say "this one is mine". `OverlayOptions.AcceptCertificates`
+(1.13.0) is that way. It replaces the loopback HTTP proxy that two mods had each
+written to reach such a server.
+
+```csharp
+new OverlayOptions
+{
+    AllowedOrigins = new[] { "https://127.0.0.1:6969" },
+    AcceptCertificates = new[]
+    {
+        new AcceptedCertificate("127.0.0.1:6969",
+            "9F:2C:...")   // SHA-256 of the certificate, see below
+    },
+}
+```
+
+- **What is accepted.** A request is let through only if it is `https`, its
+  authority equals an entry and, for an entry with a pin, the certificate the
+  server presented has that fingerprint. The authority is compared as
+  `host:port`: the host without case, an internationalised name as punycode,
+  the port as a number - so `443` is written out and matches an address with
+  no port (`https://host/`). `http`, another port, another host and a
+  wildcard are all different servers. Nothing else changes: any other
+  certificate error loads as it always did, which is not at all.
+- **Every request, not only the page.** The decision is made for each request
+  the overlay makes. Measured for the page itself, a script, an image, `fetch`
+  and an `EventSource` stream, all from the accepted server. The browser asks
+  once per host and certificate (see below), so the later requests usually
+  never reach the library at all.
+- **The pin.** `Sha256` is the hash of the certificate's DER bytes - the value
+  `openssl x509 -fingerprint -sha256` prints, and what `SHA256` over
+  `X509Certificate2.RawData` gives. 64 hexadecimal digits in either case; `:` and spaces between bytes
+  are ignored. Anything else, an empty string included, is not "no pin" but an
+  error (below). Several entries with the same authority are alternatives, which
+  is how a certificate is replaced without a release; one of them without a pin
+  makes the others moot. When a listed server presents another certificate, the
+  library answers "cancel" and writes one warning per authority and
+  fingerprint (the first 16 per overlay, then one line saying the rest are
+  not logged) that names the fingerprint it saw - the quickest way to find the
+  right value for a pin.
+- **Without a pin** the overlay trusts whatever answers on that authority. On a
+  machine with other users or other software, if the server is down or restarted
+  on another port, any process that takes that port over (for a remote host:
+  anyone who can answer for it) can pose as the server and read everything the
+  page sends. The library logs one warning per
+  overlay naming such entries. Pin the certificate unless the server's
+  certificate really is not stable. An accepted certificate is accepted
+  whatever its error - wrong name or expired included - because the pin or the
+  port is what the mod vouches for.
+- **Allow-list.** Each authority must be in `AllowedOrigins` as
+  `https://host:port`, because a page that cannot be navigated to cannot use
+  the entry. A consumer that so far only called `Navigate` to the server must
+  also list it in `AllowedOrigins`, or the overlay fails at `Create`. Only the option counts, not a URL given to `Navigate`, so whether
+  the options are valid never depends on timing.
+- **An entry that cannot be applied fails the overlay** at `Create`: `Failed`
+  fires with `OverlayFailure.AcceptCertificatesInvalid` and
+  `FailureMessage` names the entry (by position, 1-based) and the reason - a
+  null entry, a malformed authority (a URL, a wildcard, user info, no port), an
+  authority missing from `AllowedOrigins`, a pin that is not a fingerprint. It
+  is refused rather than ignored or loosened because the quiet readings are the
+  weak ones: a typo in a pin must not become "no pin". No browser is started and
+  nothing reaches the server.
+- **A runtime without `ICoreWebView2_14`** (older than the one the library is
+  built against) leaves the overlay working as it did without the option, and
+  logs one warning that the option has no effect. Gate on the runtime, not only
+  on the library version, if the page cannot work without it.
+- **Copy.** The array and its entries are copied at `Create`.
+
+### What the browser remembers - a security property
+
+When the library answers "allow", the browser remembers that answer for the
+host and that certificate **for the rest of its session**, and does not ask
+again. It was measured, in one browser with several overlays, that this memory
+does not belong to the overlay that caused it:
+
+| Question | Measured |
+|---|---|
+| Another overlay of the same browser loads the same server **with no `AcceptCertificates`** | it loads |
+| A third one with a **wrong pin** for it | it loads: the library is never asked, so the pin is never consulted |
+| The overlay that was accepted is disposed first | the others still load |
+| The same certificate on another port of the same host | it loads: the memory is per host and certificate, not per port |
+| A different certificate on that host | still asked, and still judged by the entry and its pin |
+| The second browser the library starts beside a transparent overlay (its own user-data folder) | refused, until an overlay there has accepted it too |
+
+What follows from it:
+
+- Accepting a certificate is a decision about that certificate for **the whole
+  browser, every mod that opens overlays and every overlay of it**, not about
+  one overlay. A mod must not rely on its pin to keep another overlay away from
+  the server: it only decides what the *first* load of that certificate does.
+  Another mod's overlay that is allowed to navigate to the server can load it
+  without having asked.
+- The pin protects against a *different* certificate only while nothing in
+  the browser session has already accepted that certificate for the host - on
+  any port, by any overlay of any mod. If another mod's overlay has an
+  unpinned entry for `127.0.0.1:7000` and an impostor serves its own
+  certificate there, the browser remembers it for `127.0.0.1`; the same
+  certificate served on the pinned port is then loaded without the library
+  being asked (rows 222 and 226 measure the two halves). A pin is a check on
+  the first answer, not a barrier. It does not protect against the accepted
+  certificate being used by someone else in the same browser either - that
+  needs its private key.
+- Accepting a server makes it reachable for **every** page the overlay can
+  load, not only the mod's own: before, the certificate error blocked all
+  requests to it, now it blocks none. A remote origin in `AllowedOrigins`
+  next to an accepted loopback server can fire requests at it (an image GET,
+  a `no-cors` POST; CORS only limits what it may read). Do not combine the
+  option with remote origins.
+- The option is meant for loopback servers. For a LAN or remote host an
+  unpinned entry trusts anyone on the network path, and the browser then
+  remembers what it was shown for everyone.
+- An unpinned entry that accepted an impostor's certificate makes the browser
+  remember *that* one, for everyone, until the browser restarts.
+- The second browser has its own memory, so which of the two an overlay lands
+  in (windowed overlays go there while a transparent one is up) decides
+  whether it needs the option itself.
+- The library does not clear the memory; the interface offers
+  `ClearServerCertificateErrorActions`, which is not bound here.
+
+Nothing is stored on disk by the library for this, and the probe's rows that
+measured it ran against certificates it made itself and kept in memory.
+
+## The mouse cursor
+
+Which cursor the player sees over an overlay depends on how the browser is
+hosted:
+
+| Window | Who sets the cursor | What the page can ask for |
+|---|---|---|
+| A window (`Transparent` false) | The browser, from the child window it lives in. The library does nothing. | Whatever the browser does itself. |
+| An interactive HUD (`Transparent` and `Interactive`) | The library, on `WM_SETCURSOR`: a composed browser cannot set a cursor on its own. | System cursors (`pointer`, `text`, ...), CSS image cursors - `cursor: url(...) x y` with their hotspot - and `cursor: none`, which hides the cursor over the HUD. |
+| A display-only HUD (`Transparent`, not `Interactive`) | Nobody: it is click-through, the mouse never reaches it, and the cursor is the game's. | - |
+
+Before 1.13.0 an interactive HUD showed only the system cursors; an image
+cursor and `none` both came out as the arrow, so a page that wanted one had
+to reach into the library's window for the cursor handle. That is not needed
+and not supported: the HUD answers for the browser by itself.
+
+What to expect from the page's side, measured on runtime 158 (rows 130-140):
+
+- The handle for an image cursor belongs to the browser and is used the moment
+  it is read. Nothing is kept or destroyed by the library, and a few hundred
+  changes leave no GDI or USER object behind.
+- A cursor the browser has already freed is never turned into a hidden one:
+  the HUD shows the system cursor the browser names, or the arrow. Only
+  `cursor: none` hides it.
+- The browser announces a cursor change with some delay - about 350 ms here
+  with posted mouse moves - and the HUD shows what it last announced. With
+  posted moves the browser did not announce the move from an image cursor, or
+  from `none`, back onto an area with the default cursor, so the HUD kept
+  the earlier cursor there (an image cursor whose handle was already freed
+  shows as the arrow). Whether a real mouse is answered the same way is not
+  measured yet (`cursor-image-real`, row 140); until it is, treat
+  `cursor: none` as the less certain of the two: if the browser's state
+  stays at `none` after the mouse has left the element, the HUD hides the
+  cursor over its whole surface until another cursor region is entered.
+- Under fast mouse movement the browser may name a handle it has already
+  freed. The HUD then shows the arrow (or the system cursor the browser
+  names) instead of the image, so an image cursor can be intermittent.
+
+## Popups, file inputs and DevTools in an interactive HUD
+
+An interactive HUD keeps the front and the keyboard with the game (see
+[RECIPES.md](RECIPES.md#translucency-and-huds)). What a page opens out of it
+is the browser's own business, measured on runtime 158 with the HUD owned by
+a stand-in game window (rows 128-129, `hud-focus popups`):
+
+| What the page opens | What it does to the game |
+|---|---|
+| A `<select>` list, a colour picker, a date picker | Takes clicks inside itself, closes by a click inside or outside, and leaves the game the front and the keyboard throughout. The page gets the click, the value and `change`. |
+| A tooltip (an element with `title`) | Appears after the mouse rests on the element and takes nothing. |
+| The browser's context menu (`ContextMenu = true`) | The same as a list: usable, closes, takes nothing. |
+| `OpenDevTools()` (`DevTools = true`) | A window of the browser's own process; it does not take the front, and the game keeps it after it is closed as well. |
+| A click on `<input type="file">` | **Takes the front and the keyboard.** The system file dialog opens on the overlay thread, modal to the HUD, and the game sees itself deactivated (`WM_ACTIVATEAPP` off) for as long as it is open - it is a window made for typing. When it is closed, the front and the keyboard return to the game. |
+
+The lists, pickers, tooltip and menu are a pair of windows each, one the
+browser's and one on the overlay thread, owned by the HUD. A click lands on
+the second; neither activates.
+
+So a file input is the one thing in an interactive HUD that costs the player
+the game for a moment, and while the dialog is up the game receives no key.
+Advice:
+
+- **Do not offer file inputs in a HUD page.** Pick files in a panel, or have
+  the page ask the mod with a request and let the mod do it.
+- A page the mod does not control - one loaded from elsewhere - can be kept
+  from opening the dialog by catching the click before the browser does:
+
+  ```js
+  document.addEventListener('click', e => {
+    const t = e.target.closest('input[type=file], a[download]');
+    if (t) e.preventDefault();
+  }, true);   // capture phase, so the page's own handlers cannot get in first
+  ```
+
+  (`a[download]` is the same for links; downloads are off unless
+  `AllowDownloads` is set, but the click is worth stopping anyway.) A file
+  input that the page clicks from script with `input.click()` needs the same
+  guard at its call.
+
+**When a HUD is hidden or disposed while it holds the front** - possible only
+through a path the keyboard guard cannot see, such as the game's own thread
+calling `SetForegroundWindow` on it - the library hands the front to the game,
+as a panel does (1.13.0). It does so only if the front really is the HUD
+or a window inside it, and never takes it from another application. A window
+the HUD owns - an open file dialog, DevTools - does not count: the library does
+not take the front from it. Hiding the HUD hides what it owns, and which window
+Windows then activates is not measured. A panel counts a window it owns as
+holding the front, because hiding the panel takes that window away and the game
+is who the player returns to. A panel hands it back on the same condition from 1.13.0; before it,
+`Hide` on a panel that was not in front - never shown, hidden twice, or left
+for another application - brought the game to the front.
 
 ## Named channels and request/reply
 
@@ -274,7 +811,53 @@ overlay.OnRequest("rescan", (payload, reply) => StartCoroutine(Rescan(reply)));
 The page can raise its own deadline with `overlay.request(channel, payload,
 timeoutMs)` when it expects to wait. A reply that arrives after the page gave
 up is dropped rather than resolving a stale promise, and a handler that throws
-before replying answers `null`.
+before replying answers `null` (and the error is reported, see below).
+
+**What a payload is.** Payloads are text on the wire, in both directions. In
+the page, `overlay.send`, `overlay.request` and the value an `onRequest`
+responder returns (or resolves to) are made text the same way:
+
+| The page hands over | The mod receives |
+|---|---|
+| a string | the string, as is |
+| a number, a boolean, a BigInt | its `String(v)`: `5`, `false` |
+| `null`, `undefined` | `null` |
+| a plain object or an array | its `JSON.stringify`: `{"a":1}`, `[1,2,3]` |
+| anything else - a `Date`, a `Map`, a class instance | its `String(v)`, so its own `toString` |
+
+A plain object is one whose prototype is `Object.prototype` or none at all,
+from any frame of the page; an array is an array. A class instance is not:
+JSON of an instance is a guess at which fields were meant, and `String(v)`
+at least is what the class says about itself. Hand over a class by converting
+it - `overlay.send('player', { name: p.name, hp: p.hp })` - rather than
+relying on either. The mod parses the JSON itself; the library never does, so
+a C# handler sees the text and nothing else. If `JSON.stringify` throws - a
+cyclic object, a BigInt inside it - or yields nothing, the send is not
+stopped: the payload falls back to `String(v)` (`[object Object]`; for an object without a
+prototype, which has no `toString`, the same tag) and the
+error is reported as described below, so a bad payload shows up in the page's
+tools rather than as a message that silently never came.
+
+Before 1.13.0 every payload went through `String(v)`: an object arrived as
+`[object Object]`, and an array arrived comma-joined (`[1,2]` as `1,2`). A page
+that sends objects or arrays and expects JSON therefore needs 1.13.0 - check
+the version, or `JSON.stringify` on the page side, which every version
+passes through as the string it is. A page that relied on the comma-joined
+array has to change; it is the one behaviour of this entry that is not
+purely a fix.
+
+**Errors in handlers.** A handler registered with `overlay.on` (the
+`{ latest: true }` kind included) or `overlay.onRequest` that throws, or a
+responder whose promise rejects, no longer disappears. The error is thrown
+again from a timer, so it is an ordinary uncaught error of the page: it shows
+in DevTools, reaches `window.onerror` and `error` listeners, and is reported
+by the library's page diagnostics (the plugin's diagnostics switch) like any
+other page error. The other handlers of that message still run, in order, and a
+responder still answers the mod with `null` at once. A handler that calls
+`overlay.off` while a message is being delivered, itself or another, does not
+change who receives that message: delivery works on the list as it was when the
+message arrived, so no neighbour is skipped; the removal applies from the next
+message on.
 
 Pages also learn what they are running in without asking the mod: the library
 puts `wo-composed`, `wo-chroma` or `wo-opaque` on the root element (and
@@ -318,8 +901,120 @@ false), never reordered - and a send you retry is a new send at a new
 position, so a mod that retries one channel of several has reordered its own
 traffic.
 
+### Frames, replay and messages nobody hears
+
+The page's half of the channels buffers nothing, and the mod's half holds
+messages only until the page has loaded. What follows, each point from the code
+and a probe row (rows 246-251, `page-facts`):
+
+- **A message to a channel nobody listens on is gone.** `overlay.on` has to have
+  been called before the message arrives; a handler registered afterwards hears
+  the next message and never the earlier one (row 250).
+- **`Retain` is replayed when the top document finishes loading** - every time it
+  does, so after the page reloads itself as well (row 251) - to the handlers
+  registered by then. A handler registered while the page was parsing gets the
+  value; one registered later, from a timer or after a `fetch`, does not
+  (row 246). A page that registers late asks instead of waiting to be told:
+  `overlay.request('state')` once its handlers are in place, answered by the
+  mod's `OnRequest`.
+- **Frames see none of it.** A same-origin iframe of the page gets its own
+  `window.overlay` and `chrome.webview`, and its `top.overlay` is the top
+  document's (row 248). But a message the mod posts reaches the top
+  document's handlers only - a handler the frame registered for the same
+  channel heard neither the posted message nor the replay (row 247) - and what
+  the frame sends through its own `overlay.send` does not reach the mod, with
+  nothing logged (row 249). A frame talks through the top document:
+  `top.overlay.send(...)` from a same-origin frame arrives (row 249), or
+  `parent.postMessage` to a listener the top document relays. A frame of
+  another origin cannot reach `top.overlay` at all - the browser's own rule,
+  not measured here.
+- A page without frames needs none of this. (User scripts, see
+  [User scripts](#user-scripts), run in each frame too unless `TopFrameOnly`
+  says otherwise.)
+
 The plain `Post` / `MessageReceived` pair is untouched and keeps working:
 anything that is not a well-formed envelope reaches `MessageReceived`
 verbatim, including a page's own JSON. The protocol reserves exactly one
 name - a top-level `__wo` key in a JSON message - and channel names beginning
 with `__wo.` belong to the library.
+
+## What pages share
+
+All overlays of the game use one browser profile, a folder the library
+creates under `%LOCALAPPDATA%\WebOverlay\BrowserData` and never clears. What
+follows is the consequence, measured where a row says so (`page-facts`):
+
+- **Pages of one origin share `localStorage` and its events.** Two panels
+  loaded from the same virtual host see each other's keys, and the second's
+  write arrives in the first as a `storage` event (row 252). The origin of a
+  page served from `VirtualHosts` is `https://<host>`, so two mods that pick the
+  same host name share storage, and a mod's own overlays share it on purpose or
+  by accident. Use a host name that is yours (`yourmod.assets`) and keys that
+  say what they are. IndexedDB, cookies and the Cache API belong to the same
+  profile and are not measured here. A page from `LoadHtml` has no storage
+  at all (see [RECIPES.md](RECIPES.md#pages-with-real-files)).
+- **The second browser has its own profile.** A window created while a HUD is up
+  lives in it (see [Hide, parking and cost](#hide-parking-and-cost)), in a
+  folder of its own beside the first. A page there does not see what a page in
+  the first browser stored for the same origin, and neither hears the other's
+  `storage` events (row 253). Which browser an overlay lands in depends on the
+  order in which overlays - of any mod - were created, so a page that must
+  find its storage again cannot count on it for a window. The library does not
+  expose which one it got; keep a setting that matters in the mod's own config
+  and hand it to the page.
+- **The profile outlives the session.** The library never clears the folder, so
+  what the browser keeps there stays for the next start, and so does a stale
+  copy of a file if the browser decides to keep one. Whether storage survives a
+  restart is how every Chromium profile behaves and was not run here as a
+  restart; the cache half is below.
+
+**Cache.** The library sets nothing about caching: no cache is cleared, none
+is switched off. Measured (row 254): a script under a virtual host that was
+rewritten on disk was read again on a reload of the same overlay and by a new
+overlay of the same browser - 'v1', then 'v2', 'v2', as a script tag and as a
+`fetch` - so within one session no stale copy of a virtual host's file was
+seen. Whether one can appear after a restart, or for a page the browser
+loads from a real server (a proxy, a `Navigate` to `http`), follows the
+server's own caching headers and was not measured. A mod that ships an update
+and cannot afford a stale script puts the version in the asset URL
+(`app.js?v=1.4.0`, or a file name that changes), which costs nothing and
+needs no knowledge of how the browser caches.
+
+## Script dialogs
+
+The library turns the browser's own script dialogs off
+(`AreDefaultScriptDialogsEnabled` false - a dialog the page opened would freeze
+the page's UI) and registers no handler for them, so the page is answered as if
+the player had dismissed them. Measured in a panel and in an interactive HUD
+(rows 239-242, `script-dialogs`, no input of any kind):
+
+| The page calls | It gets | Takes |
+|---|---|---|
+| `alert(text)` | `undefined`, at once | 1-2 ms |
+| `confirm(text)` | `false` | 1-17 ms |
+| `prompt(text, default)` | `null`, not the default | 0-1 ms |
+| `beforeunload` handler that asks to stay | ignored: the navigation proceeds | - |
+
+The page runs on afterwards and the overlay keeps answering. No warning is
+logged (row 242; other log levels and the mod's events were not
+counted), so a page that relies on a `confirm` to guard a
+destructive step has no guard here: it must ask in its own markup. The
+`beforeunload` row ran without user activation, which is the condition under
+which the browser itself ignores such a handler; what one does after a real
+click is not measured. A page that needs a dialog draws one in the page - in a
+HUD the page is not where the keyboard is, so the dialog must work with the
+mouse.
+
+## Downloads
+
+Downloads are refused unless `AllowDownloads` is set; the browser's own bar never
+appears. Every blocked download that reaches the library is a warning of its own
+naming the URL, and the library collapses nothing and remembers nothing: a
+second overlay, or the mod loading the page again, logs the same URL again
+(rows 255-257). Three scripted clicks on the same `data:` link in one loaded
+page produced one line; other URLs and other triggers were not measured, so do
+not count on the log staying short. The same holds over an interactive HUD, whose page is unharmed by the
+refusal. What a real click on a download link does, and what the browser shows
+with `AllowDownloads = true` over a HUD, is not measured. A download is not the
+file dialog of `<input type="file">`: that one is in
+[Popups, file inputs and DevTools](#popups-file-inputs-and-devtools-in-an-interactive-hud).

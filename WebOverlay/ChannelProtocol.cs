@@ -147,7 +147,46 @@ namespace WebOverlay
       send({ __wo: 1, t: 'q', c: '__wo.drag', p: what, i: id });
     });
   }
-  function text(v) { return v === null || v === undefined ? null : String(v); }
+  // A page's own error, raised again where the page's own tooling looks:
+  // thrown from a timer it is an ordinary uncaught error, so DevTools,
+  // window.onerror and the page diagnostics all see it - and what is being
+  // delivered carries on, because nothing is thrown through it. The timer
+  // is taken now, so a page that replaces setTimeout cannot hide a report.
+  var later = window.setTimeout;
+  function report(x) {
+    try { later.call(window, function () { throw x; }, 0); } catch (e) { }
+  }
+  // What a payload becomes on the wire, which is always text. Strings, numbers
+  // and booleans are their own text; null and undefined are null. Arrays and
+  // plain objects (the prototype is Object.prototype or null - or, from
+  // another frame, an object whose prototype has none) are JSON, which is what
+  // a page handing over an object means. Anything else - a Date, a Map, a
+  // class instance - keeps String(v): its own toString is the only reading of
+  // it that is not a guess. JSON.stringify throws on a cycle or a BigInt and
+  // may return nothing; neither may stop the send, so that falls back to
+  // String(v) - or the Object.prototype tag where even that throws - and the
+  // error is reported. It never throws itself.
+  function text(v) {
+    if (v === null || v === undefined) return null;
+    try {
+      if (typeof v === 'object') {
+        var proto = Object.getPrototypeOf(v);
+        if (Array.isArray(v) || proto === null || proto === Object.prototype
+            || Object.getPrototypeOf(proto) === null) {
+          try {
+            var json = JSON.stringify(v);
+            if (typeof json === 'string') return json;
+          } catch (x) { report(x); }
+        }
+      }
+      try { return String(v); } catch (x) {
+        // An object without a toString (a null-prototype one) has no reading
+        // of its own; the tag is what String(v) gives every other plain object.
+        report(x);
+        return Object.prototype.toString.call(v);
+      }
+    } catch (x) { report(x); return null; }
+  }
   // The page learns what it is running in without asking the mod: a class on
   // the root element, and the palette when the mod asked for it. The document
   // element may not exist yet at this point, hence the retry.
@@ -180,7 +219,7 @@ namespace WebOverlay
             scheduled = false;
             var value = pending;
             pending = null;
-            try { fn(value); } catch (x) { }
+            try { fn(value); } catch (x) { report(x); }
           };
           if (window.requestAnimationFrame) window.requestAnimationFrame(deliver);
           else setTimeout(deliver, 16);
@@ -234,15 +273,19 @@ namespace WebOverlay
     try { m = JSON.parse(String(e.data)); } catch (x) { return; }
     if (!m || m.__wo !== 1) return;
     if (m.t === 'm') {
-      var list = handlers[m.c] || [];
+      // A copy: a handler that calls off() during delivery would otherwise
+      // shift the list under the loop and its neighbour would be skipped.
+      var list = (handlers[m.c] || []).slice();
       for (var i = 0; i < list.length; i++) {
-        try { list[i](m.p); } catch (x) { }
+        try { list[i](m.p); } catch (x) { report(x); }
       }
     } else if (m.t === 'q') {
       var fn = responders[m.c];
       Promise.resolve().then(function () { return fn ? fn(m.p) : null; }).then(
         function (v) { send({ __wo: 1, t: 'a', c: m.c, p: text(v), i: m.i }); },
-        function () { send({ __wo: 1, t: 'a', c: m.c, p: null, i: m.i }); });
+        // The mod still gets its null, so nothing waits for a deadline; the
+        // page also gets to hear that its responder failed.
+        function (x) { report(x); send({ __wo: 1, t: 'a', c: m.c, p: null, i: m.i }); });
     } else if (m.t === 'a') {
       var resolve = pending[m.i];
       if (resolve) { delete pending[m.i]; resolve(m.p); }

@@ -16,8 +16,9 @@ namespace WebOverlay.Demo
     /// Press F10 to toggle it. The page pushes button presses to the game and
     /// the game pushes a live value back every second; the panel also shows
     /// how to read a value back out of the page. F11 toggles the
-    /// click-through HUD, F8 the interactive glass panel, and F7 a Three.js
-    /// WebGL cube that follows the player camera.
+    /// click-through HUD, F8 the interactive glass panel (image cursor on its
+    /// buttons, the mouse passing through while the game holds it, F6 to force
+    /// that), and F7 a Three.js WebGL cube that follows the player camera.
     /// </summary>
     [BepInPlugin("com.anvil.weboverlay.demo", "Anvil-WebOverlayDemo", Branding.PluginVersion)]
     // With the version, not just the GUID: this demo uses API that arrived in
@@ -31,12 +32,16 @@ namespace WebOverlay.Demo
         private ConfigEntry<KeyboardShortcut> hudKey;
         private ConfigEntry<KeyboardShortcut> glassKey;
         private ConfigEntry<KeyboardShortcut> cubeKey;
+        private ConfigEntry<KeyboardShortcut> glassThroughKey;
         private IWebOverlay overlay;
         private IWebOverlay hud;
         private IWebOverlay glass;
         private IWebOverlay cube;
         private readonly Queue<string> fromPage = new Queue<string>();
         private float nextPush;
+        // What the demo last asked of SetClickThrough, kept only to flip it
+        // and to tell the page; the library holds the real state.
+        private bool glassForcedThrough;
 
         private void Awake()
         {
@@ -48,6 +53,9 @@ namespace WebOverlay.Demo
                 "Shows the interactive glass panel demo: real transparency AND clickable HTML.");
             cubeKey = this.Config.Bind("Demo", "Toggle 3D cube", new KeyboardShortcut(KeyCode.F7),
                 "Shows the Three.js demo: a WebGL compass cube following the player camera.");
+            glassThroughKey = this.Config.Bind("Demo", "Force glass click-through", new KeyboardShortcut(KeyCode.F6),
+                "Flips IWebOverlay.SetClickThrough on the glass panel: forced, the mouse passes through it " +
+                "whatever the cursor does; released, the panel follows its automatic rule again.");
         }
 
         private void Update()
@@ -60,6 +68,8 @@ namespace WebOverlay.Demo
                 toggleGlass();
             if (isPressed(cubeKey.Value))
                 toggleCube();
+            if (isPressed(glassThroughKey.Value))
+                toggleGlassThrough();
 
             drainPageMessages();
             pushLiveValue();
@@ -198,13 +208,14 @@ namespace WebOverlay.Demo
             }
 
             // Interactive glass: sized to its content, because the window
-            // swallows mouse input over its whole rectangle.
+            // swallows mouse input over its whole rectangle - and, below, it
+            // steps aside while the game holds the mouse.
             glass = WebOverlays.Create("WebOverlay glass demo", new OverlayOptions
             {
                 Transparent = true,
                 Interactive = true,
-                Width = 360,
-                Height = 240,
+                Width = 400,
+                Height = 330,
                 // Take the library palette, so this panel looks like the rest
                 // without repeating hex values.
                 InjectTheme = true,
@@ -213,6 +224,12 @@ namespace WebOverlay.Demo
                 // handler below may touch game state directly - no queue, no
                 // drain. Costs up to one frame.
                 DispatchOnMainThread = true,
+                // Looking around in a raid works over the panel: the mouse
+                // goes to the game while the cursor is locked, and the panel
+                // takes clicks again as soon as the cursor is free. The same
+                // rule the library applies to a panel with
+                // ClickThroughWhenUnfocused, for a HUD that never has focus.
+                ClickThroughWhileGameHoldsMouse = true,
             });
 
             if (glass == null)
@@ -244,16 +261,43 @@ namespace WebOverlay.Demo
 
             // And the game may ask the page - here once its content exists.
             created.PageLoaded += () =>
+            {
                 created.Request("headline", "", answer =>
                     this.Logger.LogDebug("The glass panel calls itself " + (answer ?? "<no answer>") + "."));
+                // A page loaded after the switch was flipped still shows it.
+                created.Post(glassForcedThrough ? "through:on" : "through:off");
+            };
             glass.Failed += () =>
             {
                 this.Logger.LogWarning("The glass demo failed (" + created.Failure + "): " + created.FailureMessage);
                 created.Dispose();
                 if (ReferenceEquals(glass, created))
+                {
                     glass = null;
+                    // A recreated panel starts unforced; the flag must not
+                    // claim a force the library no longer holds.
+                    glassForcedThrough = false;
+                }
             };
             created.LoadHtml(GlassPage);
+        }
+
+        /// <summary>
+        /// The explicit switch next to the automatic rule. A hotkey rather
+        /// than a page button: once the panel is forced click-through its
+        /// buttons cannot be clicked, so the way back has to be the keyboard.
+        /// </summary>
+        private void toggleGlassThrough()
+        {
+            IWebOverlay target = glass;
+            if (target == null)
+                return;
+            glassForcedThrough = !glassForcedThrough;
+            // Allowed before the window exists, and the last call wins. False
+            // does not make the panel clickable: it withdraws the force, and
+            // the automatic rule decides again.
+            target.SetClickThrough(glassForcedThrough);
+            target.Post(glassForcedThrough ? "through:on" : "through:off");
         }
 
         private void toggleHud()
@@ -464,6 +508,14 @@ namespace WebOverlay.Demo
   });
 </script>";
 
+        // The cursor over the glass buttons: an image with its hotspot and a
+        // keyword for when the image cannot be used. A data: URL because the
+        // page is a string inside the mod; 24x24, a ring with a dot, hotspot
+        // in the middle.
+        private const string GlassCursor = "cursor:url(data:image/png;base64,"
+            + "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAALdSURBVEhLzZVNSJRBGMf3FF06rb0zz6zpSalFCIS+IYXYiIxKKlgCNSxQdPcQEdYlwqjDEmEQHkQSskPZvkgHD4Ekbh2i6FBEH0QdIogilIg+iKL4pbPOju+mdKkHBt535pmZ5/n//88zsdj/YvF4fJmI1DOMMXF//a9MKVUnEuSMUaPVVerujtTqx4zamsp7IsGY1qpPJEj5+xa0ZDK5xBjdVZesvt/Xu/d9OND+uRBmf7rj+sWDXy+c3je1YU3NAy5adFbGVNSKBFdb9qx7fuNy53f30OHzLR+Hzu3/cHOk+4ed4/tIx5ZXImp8wWxmIlejvUeb3tgDBnLp6VRj3SOR4I6IGjYmGOS7YeOqh2dP7H7nXr6iUt8mQP/coomonvb0phdsIHq+wZrIuLzUF7KDwebt9U/HLnV8Y8+Z4zvfMuf6FY0NYG5hmT08h3p8X9dEgkNkY2FDBFovb/X9YhAFoRYWoPKjLmcE0pPZ+pq9CIKsfR/gGbepooxEIljv+5QzFAT+NguQKFFVVVWFMGmx1zoolIv+1rXuxomhtqX+PAJAYZyR3rX2mda6objID5Ms4hRFFIcWwuyT36rJZ6YnRrq0u45ArPqAC26Ki4mEarLqoXjgw92MTeYzB6wkGZP5zDF3ncK0PHCR1sFhZ7GiFiWwSIXCh7sZI+JCmP1iL5gIsyUciah+gmONIp1XdODukgQvJQ5cks+snAyzJwthdps7D1++SLTW1a5PDNypxjkM1akShz8Y8FBw7EUkUQjEjFFpigQnMgGyeWlGGB0XidroZ/tSdHBkQbnjSMEAFWRFVbPtuBxuC/RKf9sniqxsZ4VsNkC0TXemZdApVT/Smx05DgIW62uzRpH+uSVGHyFy2oVVDOmjELgBAv+N4JuOGyXvSKNN8CYQvf8muMN9CxaM3DeLse39XEYBwVFn6+aXc28ET2oZzBdrcEOEEE5LEAmaUY/v90/sF4IY6YQI9npqAAAAAElFTkSuQmCC"
+            + ") 12 12, pointer;";
+
         // Interactive glass: real transparency AND working buttons. The
         // window swallows the mouse over its whole rectangle, so it is sized
         // to its content instead of covering the screen.
@@ -477,10 +529,13 @@ namespace WebOverlay.Demo
           box-shadow:0 6px 24px rgba(0,0,0,0.5); color:#d0cdbd; padding:16px; }
   h1 { color:#c2ad6d; font-size:1rem; letter-spacing:.1em; margin:0 0 4px; }
   p { color:#918e7e; font-size:.78rem; margin:0 0 14px; }
+  p.note { margin:12px 0 0; font-size:.72rem; line-height:1.35; }
   button { background:rgba(194,173,109,0.85); color:#191a17; border:0; border-radius:5px;
-           padding:8px 14px; font-weight:650; cursor:pointer; margin-right:8px; }
+           padding:8px 14px; font-weight:650; margin-right:8px;
+           " + GlassCursor + @" }
   button:hover { background:#e0ca85; }
   #answer { margin-top:12px; font-size:.8rem; color:#72ba80; }
+  #through { margin-top:8px; font-size:.78rem; color:#c2ad6d; }
 </style>
 <div class='card'>
   <h1>INTERACTIVE GLASS</h1>
@@ -489,11 +544,25 @@ namespace WebOverlay.Demo
   <button onclick=""askFps()"">Ask the game</button>
   <button onclick=""askSlow()"">Ask something slow</button>
   <div id='answer'></div>
+  <div id='through'>click-through: only while the game holds the mouse</div>
+  <p class='note'>The buttons show an image cursor. While you look around in a raid
+  (cursor locked) the mouse goes through this panel to the game; with the cursor
+  free it clicks. The hotkey ""Force glass click-through"" (F6 by default) forces
+  click-through whatever the cursor does - then the buttons cannot be clicked;
+  press it again to release. Both need the composition view; on the windowed
+  fallback the panel always takes clicks.</p>
 </div>
 <script>
   // window.overlay is provided by the library, before this script runs.
   overlay.onRequest('headline', function () {
     return document.querySelector('h1').textContent;
+  });
+  window.chrome.webview.addEventListener('message', function (e) {
+    var value = String(e.data);
+    if (value.indexOf('through:') !== 0) return;
+    document.getElementById('through').textContent = value === 'through:on'
+      ? 'click-through: forced by the game (SetClickThrough)'
+      : 'click-through: only while the game holds the mouse';
   });
   function askFps() {
     overlay.request('fps', '').then(function (value) {

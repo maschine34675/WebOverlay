@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using WebOverlay.Interop;
 
@@ -89,6 +90,17 @@ namespace WebOverlay
 
         // The shape the overlay is cut down to, or null for the whole window.
         private WebView2Api.RECT[] shape;
+
+        // A shape the mod asked for before the window existed. Commands run
+        // before creations, so a SetShape right after Create always lands in
+        // that gap; it waits here and is applied the moment the window
+        // exists, which is before anything can show it. Null is "nothing
+        // pending" - asking for the whole window before there is a window to
+        // cut is the same thing, so it clears an earlier request instead of
+        // being a state of its own. A list is kept as asked, a rectangle
+        // without area included: that list cuts everything away, and it must
+        // not be mistaken for "no shape".
+        private WebView2Api.RECT[] pendingShape;
 
         // A move or resize the page asked for, followed here until the button
         // is released: which edges track the cursor (none for a move), and
@@ -194,8 +206,26 @@ namespace WebOverlay
 
         // The channel shim is installed asynchronously; the first navigation
         // waits for the browser to confirm it rather than racing it.
+        // "Shim" here includes the mod's user scripts, which are registered
+        // back to back right behind it: the held navigation is released by
+        // the last confirmation, whichever registration that is.
         private bool shimSettled;
         private bool navigationOwedToShim;
+        private int registrationsOutstanding;
+        private List<string> userScripts;
+        // The 1-based position each prepared script had in the mod's array,
+        // so a warning names the entry the mod wrote and not our filtered list.
+        private List<int> userScriptEntries;
+        private readonly List<ComCallback> userScriptCallbacks = new List<ComCallback>();
+
+        // OverlayOptions.AcceptCertificates, parsed and checked before the
+        // browser starts; null when the mod asked for nothing.
+        private CertificateRules certificateRules;
+        private ComCallback certificateCallback;
+        // One warning per authority and fingerprint: a page that keeps asking
+        // for a refused server would otherwise write a line per request.
+        private const int MaxCertificateWarnings = 16;
+        private readonly HashSet<string> warnedCertificates = new HashSet<string>(StringComparer.Ordinal);
 
         /// <summary>
         /// One script in flight. The consumer callback lives here rather than
@@ -239,7 +269,10 @@ namespace WebOverlay
         private ComCallback compositionCompleted;
         private ComCallback cursorChangedCallback;
         private bool usesComposition;
+        // The system cursor CursorChanged last reported: only the fallback of
+        // applyCursor. The count is for the probe, which waits on it.
         private IntPtr currentCursor;
+        private int cursorChanges;
         private bool trackingMouseLeave;
         private int mouseButtonsDown;
         private ComCallback controllerCallback;
@@ -296,6 +329,10 @@ namespace WebOverlay
             this.title = title;
             this.ownerName = ownerName;
             this.options = options;
+            // The one place the default "show when the view is ready" is
+            // decided: every later path asks desiredVisible, so a Toggle in
+            // the gap and the creation tail agree without knowing the option.
+            desiredVisible = !options.StartHidden;
             if (options.AllowedOrigins != null)
                 foreach (string origin in options.AllowedOrigins)
                     allowOrigin(origin);
@@ -314,6 +351,60 @@ namespace WebOverlay
             IntPtr root = GetAncestor(hwnd, GA_ROOT);
             return byHandle.TryGetValue(root != IntPtr.Zero ? root : hwnd, out OverlayWindow owner)
                 && owner.options.Transparent;
+        }
+
+        /// <summary>
+        /// Whether the foreground window is this window or inside it. What
+        /// the game's own window holds is not ours to hand back, and neither
+        /// is another application's; a window this one only owns - a file
+        /// dialog opened from a page, the popup of a list - is not inside it
+        /// either: it is modal or short-lived and still open, and taking the
+        /// front from it would fight the dialog rather than give the game
+        /// back what a HUD took. The foreground is always a top-level
+        /// window, so "inside" is the browser's child window only in theory;
+        /// it is asked for so the answer does not depend on that.
+        /// </summary>
+        internal static bool HoldsForeground(IntPtr foreground, IntPtr window)
+        {
+            if (foreground == IntPtr.Zero || window == IntPtr.Zero)
+                return false;
+            return foreground == window || IsChild(window, foreground);
+        }
+
+        /// <summary>
+        /// The question Hide and Dispose ask. For a panel a window it owns
+        /// - DevTools, a file dialog, a popup - counts as well: hiding or
+        /// destroying the panel takes those with it, so nothing of the
+        /// player's is left open, and the game is who should get the front
+        /// (a panel handed it back unconditionally before 1.13.0). A HUD's
+        /// owned window does not count: it is modal or short-lived and the
+        /// library does not take the front from it; what Windows activates
+        /// when the owner is hidden then is not measured.
+        /// </summary>
+        private bool holdsForegroundOnExit(IntPtr foreground, IntPtr target)
+        {
+            if (HoldsForeground(foreground, target))
+                return true;
+            return !options.Transparent && foreground != IntPtr.Zero && target != IntPtr.Zero
+                && GetAncestor(foreground, GA_ROOTOWNER) == target;
+        }
+
+        /// <summary>
+        /// Gives the foreground to the game after this window gave it up, but
+        /// only if this window really held it when it went (<paramref name="held"/>,
+        /// asked before the window was hidden or destroyed: Windows picks a
+        /// successor itself the moment it goes). A panel takes the foreground
+        /// when it is shown; a HUD never does, except through a path the
+        /// keyboard guard cannot see - the game's thread calling
+        /// SetForegroundWindow on it. Either way the game, not whatever sits
+        /// behind, is who the player was playing, but only if the player had
+        /// not moved on to another application meanwhile.
+        /// </summary>
+        private static void handForegroundToGame(bool held)
+        {
+            IntPtr game = OverlayHost.GameWindow;
+            if (held && !OverlayHost.Stopping && game != IntPtr.Zero && IsWindow(game))
+                SetForegroundWindow(game);
         }
 
         private static IntPtr staticWndProc(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam)
@@ -386,21 +477,99 @@ namespace WebOverlay
             window.ToString("X") + "(" + title + ",free=" + options.FreeCursorWhileShown
                 + ",shown=" + isVisible + ")";
 
-        // What was last applied, so the style is only touched on a change.
+        // Click-through has two wishes and one place that acts on them.
+        // The mod's own call (clickThroughForced) and the per-frame rule
+        // (clickThroughAutomatic) are both recorded on the overlay thread, and
+        // the window style is only ever written there: a cross-thread
+        // SetWindowLongPtr sends messages to this thread and waits, and the
+        // main thread used to do it with the lock of the window list held -
+        // the same lock this thread takes when a window unregisters.
+        private bool clickThroughForced;
+        private bool clickThroughAutomatic;
+
+        // What was last written to the style, so it is only touched on a
+        // change and never re-asserted: another party may set the same bits,
+        // and writing them back every frame would turn a disagreement into a
+        // fight. Overlay thread only.
         private bool clickThroughApplied;
 
+        // What the per-frame rule last asked for. Main thread only, because
+        // UpdateClickThrough is called from there once per frame.
+        private bool clickThroughAsked;
+
         /// <summary>
-        /// Lets the mouse through to the game while the game is in front, for
-        /// an overlay that asked for it. Called once per frame with the OS
-        /// foreground; does nothing until the answer changes.
+        /// Whether this window is an interactive HUD: composed, transparent
+        /// and taking the mouse. The only kind of HUD whose click-through is
+        /// a choice - a display-only one is click-through for good, and the
+        /// chroma-key fallback cannot take the mouse at all.
+        /// </summary>
+        private bool isInteractiveHud => usesComposition && options.Transparent && options.Interactive;
+
+        /// <summary>
+        /// Whether click-through can change anything for this window. A
+        /// display-only HUD and a chroma-keyed one are click-through from
+        /// birth and stay so.
+        /// </summary>
+        private bool canToggleClickThrough => !options.Transparent || isInteractiveHud;
+
+        /// <summary>
+        /// The automatic rules, asked once per frame by the plugin with the OS
+        /// foreground and whether the game holds the mouse. A panel that asked
+        /// for ClickThroughWhenUnfocused lets the mouse through while
+        /// something else is in front; an interactive HUD that asked for
+        /// ClickThroughWhileGameHoldsMouse does while the game holds the
+        /// mouse, with no foreground test because a HUD never takes the
+        /// foreground. Does nothing until the answer changes, and then only
+        /// posts it: the style is written on the overlay thread.
         /// </summary>
         internal void UpdateClickThrough(IntPtr foreground, bool cursorCaptured)
         {
-            // A HUD is already click-through or deliberately interactive, and
-            // it never holds the foreground, so this would only ever be on.
-            if (!options.ClickThroughWhenUnfocused || options.Transparent || window == IntPtr.Zero)
+            if (window == IntPtr.Zero)
                 return;
-            bool through = window != foreground && cursorCaptured;
+            bool through;
+            if (isInteractiveHud)
+                through = options.ClickThroughWhileGameHoldsMouse && cursorCaptured;
+            else if (options.ClickThroughWhenUnfocused && !options.Transparent)
+                through = window != foreground && cursorCaptured;
+            else
+                return;
+            if (through == clickThroughAsked)
+                return;
+            clickThroughAsked = through;
+            // An obligation, not a droppable command: a state change that is
+            // lost leaves the window wrong until the answer changes again.
+            // Changes are settled ones, so they are rare.
+            OverlayHost.Post(() =>
+            {
+                clickThroughAutomatic = through;
+                refreshClickThrough();
+            });
+        }
+
+        /// <summary>
+        /// The mod's own wish, on the overlay thread. True forces click-through;
+        /// false only withdraws that force, and the automatic rules decide
+        /// again. Remembered while there is no window.
+        /// </summary>
+        internal void SetClickThrough(bool through)
+        {
+            if (window == IntPtr.Zero && OverlayHost.SimulateLostEarlyClickThrough)
+                return;
+            clickThroughForced = through;
+            refreshClickThrough();
+        }
+
+        /// <summary>
+        /// Brings the style in line with what is wanted. Overlay thread only.
+        /// Called after every change of a wish and once when the window is
+        /// created, so a wish made before the window existed is in place
+        /// before the first show.
+        /// </summary>
+        private void refreshClickThrough()
+        {
+            if (window == IntPtr.Zero || closed || !canToggleClickThrough)
+                return;
+            bool through = clickThroughForced || clickThroughAutomatic;
             if (through == clickThroughApplied)
                 return;
             clickThroughApplied = through;
@@ -410,6 +579,7 @@ namespace WebOverlay
         private void applyClickThrough(bool through)
         {
             uint style = (uint)GetWindowLongPtr(window, GWL_EXSTYLE).ToInt64();
+            bool hud = isInteractiveHud;
             if (through)
             {
                 // Layered as well as transparent: measured on the composed HUD,
@@ -417,18 +587,45 @@ namespace WebOverlay
                 // window also needs its attributes set or it is not painted at
                 // all - but at the alpha the mod asked for. Writing 255 here
                 // would discard Opacity for the rest of the session, because
-                // nothing writes it again after the window is created.
+                // nothing writes it again after the window is created. A HUD
+                // never had its Opacity applied (it is not layered), so it is
+                // drawn fully opaque as before.
                 style |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
                 SetWindowLongPtr(window, GWL_EXSTYLE, new IntPtr(style));
-                SetLayeredWindowAttributes(window, 0, opacityAsAlpha(), LWA_ALPHA);
+                SetLayeredWindowAttributes(window, 0, hud ? byte.MaxValue : opacityAsAlpha(), LWA_ALPHA);
+                if (hud)
+                    releaseMouseForClickThrough();
                 return;
             }
             style &= ~WS_EX_TRANSPARENT;
             // The layer itself stays when the mod asked for it through Opacity;
-            // taking it away there would drop the fade with it.
-            if (opacityAsAlpha() == byte.MaxValue)
+            // taking it away there would drop the fade with it. A HUD is
+            // created without it, and goes back to that.
+            if (hud || opacityAsAlpha() == byte.MaxValue)
                 style &= ~WS_EX_LAYERED;
             SetWindowLongPtr(window, GWL_EXSTYLE, new IntPtr(style));
+        }
+
+        /// <summary>
+        /// A window that stops receiving the mouse also stops hearing it end:
+        /// a press that was in progress never gets its button-up, and the
+        /// pointer never visibly leaves, so hover and pressed states of the
+        /// page would stay as they were until the HUD is clickable again.
+        /// Releases a capture this window holds and tells the browser the
+        /// pointer left, which is what it is told when the cursor leaves a
+        /// window in the ordinary way.
+        /// </summary>
+        private void releaseMouseForClickThrough()
+        {
+            if (dragging)
+                endDrag();
+            if (GetCapture() == window)
+                ReleaseCapture();
+            mouseButtonsDown = 0;
+            // The system's own leave notification may or may not still come;
+            // either way the next move arms tracking again.
+            trackingMouseLeave = false;
+            sendMouse(WebView2Api.MouseEventLeave, 0, 0, 0, 0);
         }
 
         /// <summary>Whether this is the window the handle names.</summary>
@@ -602,6 +799,12 @@ namespace WebOverlay
             if (closed)
                 return false;
 
+            // Before anything is built: an option that cannot be applied as
+            // written is a mistake of the mod, found the same way whatever the
+            // browser is doing, and there is nothing to tear down yet.
+            if (!prepareCertificateRules())
+                return false;
+
             if (OverlayHost.Environment == IntPtr.Zero)
             {
                 // Naming the cause, not the symptom: the consumer's user can
@@ -636,6 +839,12 @@ namespace WebOverlay
                 fail(OverlayFailure.WindowFailed, "the overlay window could not be created.");
                 return false;
             }
+
+            applyPendingShape();
+
+            // A SetClickThrough made before the window existed, for the same
+            // reason: in place before anything can show it.
+            refreshClickThrough();
 
             if (usesComposition)
                 return createComposedView();
@@ -730,6 +939,10 @@ namespace WebOverlay
             }
             injectChannelShim();
 
+            // Before any navigation too: the first request to the server is
+            // the one that raises the certificate error.
+            subscribeToCertificateErrors();
+
             // Before any navigation: a page loaded first would already have
             // failed to find its own files. A mapping that did not take is
             // terminal - the consumer's page cannot work, and continuing is
@@ -754,6 +967,17 @@ namespace WebOverlay
                 OverlayHost.LogWarning("the close keys could not register; use the close button.");
             }
             fitToClientArea();
+            // A view that was never wanted is put in the state Hide leaves it
+            // in, so the first Show is the same transition as every later
+            // one. Only for StartHidden: a Hide in the gap keeps loading its
+            // page as it always did. Measured with and without this call:
+            // the page loads and runs its scripts either way, and reports
+            // itself hidden with no animation frames either way - the hidden
+            // window alone does it, for a windowed view and a composed one.
+            // The call is what makes that independent of how the browser
+            // derives visibility.
+            if (options.StartHidden && !desiredVisible)
+                setControllerVisible(false);
 
             // Replays what the mod asked for while the browser was starting -
             // through an internal path, because the public methods clear the
@@ -827,12 +1051,23 @@ namespace WebOverlay
         /// rather than racing it. Without that, the mod's own first page could
         /// come up without the object its very first script uses.
         ///
+        /// The mod's <see cref="OverlayOptions.UserScripts"/> are registered the
+        /// same way, in order right behind the shim, so they see
+        /// `window.overlay`; the held first navigation waits for the last of
+        /// them, and one the mod starts itself is ordered behind all of them.
+        ///
         /// Only the navigation waits. `Ready` and the window itself do not:
         /// `Ready` has never meant "the page is loaded" - that is
         /// <see cref="PageLoaded"/> - so nothing a consumer can observe moves.
         /// </summary>
         private void injectChannelShim()
         {
+            // Settled here, before the shim goes out, so a warning about an
+            // unusable entry is not lost behind the browser's confirmation.
+            userScripts = prepareUserScripts();
+            // Held open while the registrations are issued, so a completion
+            // that arrived early could not release the navigation half way.
+            registrationsOutstanding = 1;
             if (channelShimCallback == null)
                 channelShimCallback = new ComCallback(WebView2Api.IID_AddScriptCompleted, (int hr, IntPtr id) =>
                 {
@@ -851,26 +1086,7 @@ namespace WebOverlay
                     {
                         ChannelsOk?.Invoke();
                     }
-                    shimSettled = true;
-                    if (navigationOwedToShim)
-                    {
-                        navigationOwedToShim = false;
-                        // The overlay may have been closed or failed while the
-                        // browser was confirming the script; navigating a view
-                        // in either state is pointless at best.
-                        // Unless the mod got there first. The usual consumer
-                        // shape is a Ready handler that posts LoadHtml, and
-                        // that work item runs on this thread before the
-                        // browser confirms the script - so the page is already
-                        // on its way. Navigating again would start the same
-                        // document twice: two generations, two PageLoaded, the
-                        // page's own first scripts twice.
-                        if (!closed && state != CreationState.Failed && webView != IntPtr.Zero
-                            && !targetHandedToBrowser && !startPendingNavigation())
-                        {
-                            forgetTarget();
-                        }
-                    }
+                    settleRegistration();
                     return WebView2Api.S_OK;
                 });
 
@@ -878,7 +1094,11 @@ namespace WebOverlay
                 webView, WebView2Api.WebView_AddScriptToExecuteOnDocumentCreated)(
                 webView, ChannelProtocol.ShimFor(Transparency, options.InjectTheme, OverlayHost.DiagnosePage),
                 channelShimCallback.Pointer);
-            if (result != WebView2Api.S_OK)
+            if (result == WebView2Api.S_OK)
+            {
+                registrationsOutstanding++;
+            }
+            else
             {
                 // Refused outright: no completion is coming, so waiting for one
                 // would hang the first page for good. The overlay goes on
@@ -886,8 +1106,216 @@ namespace WebOverlay
                 OverlayHost.LogWarning("could not install the channel shim, hr=0x" + result.ToString("X8")
                     + "; named channels will not work on this overlay.");
                 ChannelsBroken?.Invoke();
-                shimSettled = true;
             }
+            registerUserScripts();
+            settleRegistration();
+        }
+
+        /// <summary>
+        /// Registers every user script right behind the shim, all issued before
+        /// this call returns. The browser runs document-created scripts in the
+        /// order they were registered, so the order is the call order, and -
+        /// the point of issuing them all here - any navigation the mod starts
+        /// from now on, a Ready handler's LoadHtml included, is ordered behind
+        /// every one of them. Chaining each registration behind the previous
+        /// completion would have left a window in which the mod's own
+        /// navigation overtook the later scripts.
+        ///
+        /// A refusal is a warning and the rest go on. The shim's own refusal
+        /// is treated the same way, and for the same reason: the window is
+        /// fine, and failing the overlay would throw away a page that mostly
+        /// works.
+        /// </summary>
+        private void registerUserScripts()
+        {
+            for (int i = 0; i < userScripts.Count; i++)
+            {
+                if (closed || webView == IntPtr.Zero)
+                    return;
+                int entry = userScriptEntries[i];
+                // One callback per script: the completions carry no identity,
+                // and a warning has to name the script that was refused.
+                var callback = new ComCallback(WebView2Api.IID_AddScriptCompleted, (int hr, IntPtr id) =>
+                {
+                    if (OverlayHost.SimulateUserScriptRejection)
+                    {
+                        OverlayHost.SimulateUserScriptRejection = false;
+                        hr = unchecked((int)0x80004005); // E_FAIL, once, for the probe
+                    }
+                    if (hr != WebView2Api.S_OK)
+                        OverlayHost.LogWarning("user script " + entry + " was rejected, hr=0x"
+                            + hr.ToString("X8") + "; the page runs without it.");
+                    settleRegistration();
+                    return WebView2Api.S_OK;
+                });
+                userScriptCallbacks.Add(callback);
+                int result = WebView2Api.Method<WebView2Api.ExecuteScriptDelegate>(
+                    webView, WebView2Api.WebView_AddScriptToExecuteOnDocumentCreated)(
+                    webView, userScripts[i], callback.Pointer);
+                if (result == WebView2Api.S_OK)
+                {
+                    registrationsOutstanding++;
+                    continue;
+                }
+                OverlayHost.LogWarning("user script " + entry + " could not be registered, hr=0x"
+                    + result.ToString("X8") + "; the page runs without it.");
+            }
+        }
+
+        /// <summary>
+        /// One registration is confirmed (or was never going to be): when
+        /// none is left outstanding, the navigation the shim has been holding
+        /// is released.
+        /// </summary>
+        private void settleRegistration()
+        {
+            if (--registrationsOutstanding > 0)
+                return;
+
+            shimSettled = true;
+            if (navigationOwedToShim)
+            {
+                navigationOwedToShim = false;
+                // The overlay may have been closed or failed while the
+                // browser was confirming the script; navigating a view
+                // in either state is pointless at best.
+                // Unless the mod got there first. The usual consumer
+                // shape is a Ready handler that posts LoadHtml, and
+                // that work item runs on this thread before the
+                // browser confirms the script - so the page is already
+                // on its way. Navigating again would start the same
+                // document twice: two generations, two PageLoaded, the
+                // page's own first scripts twice.
+                if (!closed && state != CreationState.Failed && webView != IntPtr.Zero
+                    && !targetHandedToBrowser && !startPendingNavigation())
+                {
+                    forgetTarget();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Turns the mod's <see cref="OverlayOptions.UserScripts"/> into the
+        /// texts to register, skipping what cannot be used. Every skip is a
+        /// warning naming the entry, because a script that silently does not
+        /// run is the hardest kind of bug to find from the page.
+        /// </summary>
+        private List<string> prepareUserScripts()
+        {
+            var texts = new List<string>();
+            userScriptEntries = new List<int>();
+            UserScript[] requested = options.UserScripts;
+            if (requested == null)
+                return texts;
+            for (int i = 0; i < requested.Length; i++)
+            {
+                UserScript script = requested[i];
+                string label = "user script " + (i + 1);
+                if (script == null || string.IsNullOrWhiteSpace(script.Source))
+                {
+                    OverlayHost.LogWarning(label + " has no source and is skipped.");
+                    continue;
+                }
+                if (texts.Count >= OverlayOptions.MaxUserScripts)
+                {
+                    OverlayHost.LogWarning(label + " is skipped: at most " + OverlayOptions.MaxUserScripts
+                        + " user scripts are used.");
+                    continue;
+                }
+                if (script.Source.Length > OverlayOptions.MaxUserScriptLength)
+                {
+                    OverlayHost.LogWarning(label + " is skipped: its source is " + script.Source.Length
+                        + " characters, the limit is " + OverlayOptions.MaxUserScriptLength + ".");
+                    continue;
+                }
+                string text = guardUserScript(script, label, out bool usable);
+                if (!usable)
+                    continue;
+                texts.Add(text);
+                userScriptEntries.Add(i + 1);
+            }
+            return texts;
+        }
+
+        /// <summary>
+        /// An origin entry as `window.origin` spells it: scheme and host in
+        /// lower case, an internationalised host as punycode, the port only
+        /// when it is not the scheme's default. Null for what cannot match
+        /// anything the browser reports - not http(s), or carrying user info.
+        /// The literal "null" is the opaque origin of LoadHtml pages and
+        /// sandboxed frames.
+        /// </summary>
+        private static string userScriptOrigin(string entry)
+        {
+            if (entry == null)
+                return null;
+            if (entry.Trim() == "null")
+                return "null";
+            try
+            {
+                var parsed = new Uri(entry, UriKind.Absolute);
+                if ((parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)
+                    || string.IsNullOrEmpty(parsed.Host) || !string.IsNullOrEmpty(parsed.UserInfo))
+                    return null;
+                return parsed.Scheme + "://" + parsed.IdnHost.ToLowerInvariant()
+                    + (parsed.IsDefaultPort ? "" : ":" + parsed.Port);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// The browser has no per-frame or per-origin switch for a script
+        /// registered with AddScriptToExecuteOnDocumentCreated - it runs in
+        /// every frame - so a restriction is a check in front of the source.
+        /// The origin is read from `window.origin`, the document's real origin:
+        /// `location.origin` of an `about:blank` frame is the string "null"
+        /// although the frame inherits its creator's origin, and a restriction
+        /// must judge the origin the frame acts with.
+        /// A script without a restriction is passed through untouched, so
+        /// nothing about it - strict mode, global `let` - changes.
+        /// </summary>
+        private static string guardUserScript(UserScript script, string label, out bool usable)
+        {
+            usable = true;
+            var conditions = new List<string>();
+            if (script.TopFrameOnly)
+                conditions.Add("window === window.top");
+            if (script.Origins != null && script.Origins.Length > 0)
+            {
+                var accepted = new List<string>();
+                foreach (string entry in script.Origins)
+                {
+                    string origin = userScriptOrigin(entry);
+                    if (origin == null)
+                    {
+                        OverlayHost.LogWarning(label + ": the origin " + describe(entry)
+                            + " is not scheme://host[:port] with http or https (or \"null\") and is ignored.");
+                        continue;
+                    }
+                    if (!accepted.Contains(origin))
+                        accepted.Add(origin);
+                }
+                if (accepted.Count == 0)
+                {
+                    // Running it everywhere would be the opposite of what the
+                    // mod wrote down.
+                    OverlayHost.LogWarning(label + " is skipped: none of its origins is valid.");
+                    usable = false;
+                    return null;
+                }
+                // Origins are scheme://host[:port] from Uri, which cannot hold
+                // a quote or a backslash; the escape is for belt and braces.
+                conditions.Add("[" + string.Join(",", accepted.Select(o => "'" + o.Replace("\\", "\\\\").Replace("'", "\\'") + "'"))
+                    + "].indexOf(window.origin) >= 0");
+            }
+            if (conditions.Count == 0)
+                return script.Source;
+            // The newline keeps a trailing line comment in the source from
+            // swallowing the closing brace.
+            return "if (" + string.Join(" && ", conditions) + ") {\n" + script.Source + "\n}";
         }
 
         /// <summary>
@@ -1407,7 +1835,8 @@ namespace WebOverlay
         /// disk, and a download bar over the game is never wanted - so unless
         /// the mod said <see cref="OverlayOptions.AllowDownloads"/>, every
         /// download is cancelled and its UI suppressed, with one warning
-        /// naming the URL. Deliberately NOT folded into the armed check: a
+        /// naming the URL - one per download that reaches this handler, with
+        /// no memory of earlier ones. Deliberately NOT folded into the armed check: a
         /// runtime from before 2021 has no download control at all, and an
         /// overlay on such a runtime should keep working as it always has -
         /// with browser-managed downloads and a log line saying so - rather
@@ -1464,6 +1893,161 @@ namespace WebOverlay
             finally
             {
                 Marshal.Release(webView4);
+            }
+        }
+
+        /// <summary>
+        /// Parses OverlayOptions.AcceptCertificates. An entry the library will
+        /// not act on fails the overlay (see
+        /// <see cref="OverlayFailure.AcceptCertificatesInvalid"/>): the other
+        /// readings - drop it, or take a bad pin for none - are the quiet ones,
+        /// and this option is a trust decision.
+        /// </summary>
+        private bool prepareCertificateRules()
+        {
+            if (options.AcceptCertificates == null || options.AcceptCertificates.Length == 0)
+                return true;
+            // From the option alone, not from allowedOrigins as it stands: a
+            // Navigate that happened to run before this would otherwise make
+            // the same options valid or not depending on timing.
+            var origins = new HashSet<string>(StringComparer.Ordinal);
+            if (options.AllowedOrigins != null)
+            {
+                foreach (string entry in options.AllowedOrigins)
+                {
+                    string origin = entry == null ? null : originOf(entry);
+                    if (origin != null)
+                        origins.Add(origin);
+                }
+            }
+            if (!CertificateRules.TryParse(options.AcceptCertificates, origins, out CertificateRules parsed, out string error))
+            {
+                fail(OverlayFailure.AcceptCertificatesInvalid, "overlay '" + title + "': " + error);
+                return false;
+            }
+            certificateRules = parsed;
+            if (parsed.Unpinned.Count > 0)
+            {
+                OverlayHost.LogWarning("overlay '" + title + "' accepts the certificate of "
+                    + string.Join(", ", parsed.Unpinned) + " without a pin: anyone who can answer for "
+                    + (parsed.Unpinned.Count == 1 ? "that authority" : "those authorities")
+                    + " (a local process that takes the port over, or on a remote host anyone on the path)"
+                    + " can pose as the server. Set AcceptedCertificate.Sha256.");
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Lets the browser load a server whose certificate it cannot verify,
+        /// for the authorities (and certificates) the mod named and nothing
+        /// else. Not part of the armed check, like the download control: a
+        /// runtime without the interface keeps working exactly as it did before
+        /// the option existed, and the warning says why the page will not load.
+        /// </summary>
+        private void subscribeToCertificateErrors()
+        {
+            if (certificateRules == null || certificateRules.Count == 0)
+                return;
+            Guid iid = WebView2Api.IID_WebView2_14;
+            IntPtr webView14 = IntPtr.Zero;
+            if (OverlayHost.SimulateNoCertificateEvents
+                || Marshal.QueryInterface(webView, ref iid, out webView14) != WebView2Api.S_OK
+                || webView14 == IntPtr.Zero)
+            {
+                OverlayHost.LogWarning("overlay '" + title + "': this runtime cannot report certificate errors"
+                    + " (no ICoreWebView2_14), so AcceptCertificates has no effect.");
+                return;
+            }
+            try
+            {
+                certificateCallback = new ComCallback(WebView2Api.IID_ServerCertificateErrorDetected,
+                    (IntPtr sender, IntPtr args) => onCertificateError(args));
+                if (WebView2Api.Method<WebView2Api.AddEventDelegate>(
+                        webView14, WebView2Api.WebView2_14_AddServerCertificateErrorDetected)(
+                        webView14, certificateCallback.Pointer, out _) != WebView2Api.S_OK)
+                {
+                    OverlayHost.LogWarning("overlay '" + title + "': could not listen for certificate errors,"
+                        + " so AcceptCertificates has no effect.");
+                    certificateCallback.Dispose();
+                    certificateCallback = null;
+                }
+            }
+            finally
+            {
+                Marshal.Release(webView14);
+            }
+        }
+
+        /// <summary>
+        /// Answers one certificate error. Runs synchronously on the overlay
+        /// thread, so there is no deferral to hold. The action is only ever
+        /// set to "allow" when everything checks out; for an authority the mod
+        /// named whose certificate is not the one it pinned it is set to
+        /// "cancel", which also keeps the browser's own interstitial (with its
+        /// "continue anyway") away from a page over the game. For any other
+        /// server nothing is touched, so the default - the same one as without
+        /// the option - applies. An exception leaves the default as well.
+        /// </summary>
+        private int onCertificateError(IntPtr args)
+        {
+            if (args == IntPtr.Zero || certificateRules == null)
+                return WebView2Api.S_OK;
+            string uri = readString(args, WebView2Api.CertErrorArgs_GetRequestUri);
+            string key = CertificateRules.KeyOfRequest(uri);
+            if (key == null || !certificateRules.Covers(key))
+            {
+                OverlayHost.LogDiagnostic("overlay '" + title + "': certificate error for "
+                    + (uri ?? "<unknown>") + " is not covered by AcceptCertificates; left to the browser.");
+                return WebView2Api.S_OK;
+            }
+            int status = -1;
+            WebView2Api.Method<WebView2Api.GetIntDelegate>(
+                args, WebView2Api.CertErrorArgs_GetErrorStatus)(args, out status);
+
+            string fingerprint;
+            bool allow = certificateRules.Accepts(key, () => readCertificateDer(args), out fingerprint);
+            WebView2Api.Method<WebView2Api.PutBoolDelegate>(args, WebView2Api.CertErrorArgs_PutAction)(
+                args, allow ? WebView2Api.CertificateActionAlwaysAllow : WebView2Api.CertificateActionCancel);
+            if (allow)
+            {
+                OverlayHost.LogDiagnostic("overlay '" + title + "': accepted the certificate of " + key
+                    + " (error status " + status + ")" + (fingerprint == null ? ", unpinned." : ", pinned."));
+            }
+            else if (warnedCertificates.Count < MaxCertificateWarnings
+                && warnedCertificates.Add(key + "/" + fingerprint))
+            {
+                // Capped: a listed port that shows a new certificate to every
+                // connection would otherwise log and grow the set without end.
+                if (warnedCertificates.Count == MaxCertificateWarnings)
+                    OverlayHost.LogWarning("overlay '" + title + "': further certificate refusals are not logged.");
+                OverlayHost.LogWarning("overlay '" + title + "': refused the certificate of " + key
+                    + (fingerprint == null
+                        ? " (it could not be read to compare with the pin)."
+                        : "; its SHA-256 fingerprint is " + fingerprint + ", which is not the pinned one."));
+            }
+            return WebView2Api.S_OK;
+        }
+
+        /// <summary>The DER bytes of the certificate the server presented, or null.</summary>
+        private static byte[] readCertificateDer(IntPtr args)
+        {
+            if (WebView2Api.Method<WebView2Api.GetPointerDelegate>(
+                    args, WebView2Api.CertErrorArgs_GetServerCertificate)(args, out IntPtr certificate) != WebView2Api.S_OK
+                || certificate == IntPtr.Zero)
+                return null;
+            try
+            {
+                if (WebView2Api.Method<WebView2Api.GetPointerDelegate>(
+                        certificate, WebView2Api.Certificate_ToPemEncoding)(certificate, out IntPtr text) != WebView2Api.S_OK
+                    || text == IntPtr.Zero)
+                    return null;
+                string pem = Marshal.PtrToStringUni(text);
+                Marshal.FreeCoTaskMem(text);
+                return CertificateRules.DerFromPem(pem);
+            }
+            finally
+            {
+                Marshal.Release(certificate);
             }
         }
 
@@ -1934,9 +2518,17 @@ namespace WebOverlay
 
         private void setShape(WebView2Api.RECT[] regions)
         {
-            if (window == IntPtr.Zero)
-                return;
             WebView2Api.RECT[] wanted = regions != null && regions.Length > 0 ? regions : null;
+            if (window == IntPtr.Zero)
+            {
+                // Not dropped, as it was before 1.13.0: applied when the
+                // window appears, before it can be shown. The last call
+                // wins, as on a live window. A closed overlay never gets a
+                // window, so there is nothing to wait for.
+                if (!closed && !OverlayHost.SimulateLostEarlyShape)
+                    pendingShape = wanted;
+                return;
+            }
             if (wanted == null)
             {
                 // NULL hands the whole window back; the old region is freed by
@@ -1982,6 +2574,20 @@ namespace WebOverlay
                 return;
             }
             shape = wanted;
+        }
+
+        /// <summary>
+        /// Applies the shape asked for before the window existed. Called
+        /// right after the window is created: the window cannot be shown
+        /// before its browser view exists, so the first frame anyone sees is
+        /// already cut.
+        /// </summary>
+        private void applyPendingShape()
+        {
+            WebView2Api.RECT[] wanted = pendingShape;
+            pendingShape = null;
+            if (wanted != null)
+                setShape(wanted);
         }
 
         /// <summary>
@@ -2801,14 +3407,21 @@ namespace WebOverlay
             }
             if (options.Transparent)
                 KillTimer(window, TrackTimerId);
+            // Asked before the window goes: once it is hidden the foreground
+            // is wherever Windows put it, and this window no longer shows it.
+            bool held = holdsForegroundOnExit(OverlayHost.ForegroundWindow(), window);
             setControllerVisible(false);
             ShowWindow(window, SW_HIDE);
             bool changed = setVisible(false);
             // Hand the keyboard back to the game, not to whatever sits behind.
-            // A HUD never had it, so there is nothing to hand back.
-            if (!options.Transparent
-                && OverlayHost.GameWindow != IntPtr.Zero && IsWindow(OverlayHost.GameWindow))
-                SetForegroundWindow(OverlayHost.GameWindow);
+            // A HUD does not take it on its own - the keyboard guard and the
+            // window's WM_MOUSEACTIVATE answer see to that - but the game's
+            // own thread can bring one to the front, and then the HUD is
+            // what holds it. Only a window that holds the foreground gives
+            // it back: a panel that was never shown, a second Hide, or a
+            // player who has gone to another application must not have the
+            // game pulled to the front.
+            handForegroundToGame(held);
             Closed?.Invoke();
             settleVisibility(call, changed ? VisibilityOutcome.Applied : VisibilityOutcome.AlreadyThere);
         }
@@ -3008,7 +3621,11 @@ namespace WebOverlay
                     IntPtr toDestroy = window;
                     window = IntPtr.Zero;
                     byHandle.Remove(toDestroy);
+                    // As in Hide: a window that held the foreground gives it
+                    // to the game, asked before it goes.
+                    bool held = holdsForegroundOnExit(OverlayHost.ForegroundWindow(), toDestroy);
                     OverlayHost.DestroyWindow(toDestroy);
+                    handForegroundToGame(held);
                 }
             }
             catch
@@ -3041,8 +3658,11 @@ namespace WebOverlay
             permissionCallback?.Dispose();
             processFailedCallback?.Dispose();
             downloadStartingCallback?.Dispose();
+            certificateCallback?.Dispose();
             scriptCompletedCallback?.Dispose();
             channelShimCallback?.Dispose();
+            foreach (ComCallback callback in userScriptCallbacks)
+                callback.Dispose();
             compositionCompleted?.Dispose();
             cursorChangedCallback?.Dispose();
             // The controller is closed above, so a completion still owed to a
@@ -3390,7 +4010,9 @@ namespace WebOverlay
 
         /// <summary>
         /// In visual hosting the browser cannot set the mouse cursor itself;
-        /// it announces what it wants and the window applies it on WM_SETCURSOR.
+        /// it announces what it wants and the window applies it on WM_SETCURSOR
+        /// (see <see cref="applyCursor"/>). Only interactive windows listen:
+        /// a display-only one is click-through and never asked for a cursor.
         /// </summary>
         private void subscribeToCursor()
         {
@@ -3401,11 +4023,78 @@ namespace WebOverlay
                 WebView2Api.Method<WebView2Api.GetUIntDelegate>(
                     compositionController, WebView2Api.Composition_GetSystemCursorId)(compositionController, out uint cursorId);
                 currentCursor = LoadCursor(IntPtr.Zero, (IntPtr)cursorId);
+                cursorChanges++;
                 return WebView2Api.S_OK;
             });
             WebView2Api.Method<WebView2Api.AddEventDelegate>(
                 compositionController, WebView2Api.Composition_AddCursorChanged)(
                 compositionController, cursorChangedCallback.Pointer, out _);
+        }
+
+        /// <summary>
+        /// Sets the cursor the page asks for, on the overlay thread, while
+        /// answering WM_SETCURSOR. Read here and nowhere earlier: the header
+        /// says the HCURSOR "can be freed" by the browser, so it is the
+        /// browser's, is used the moment it is read, and is never kept or
+        /// destroyed. A copy kept from CursorChanged would be a handle the
+        /// browser may already have freed by the time the mouse moves.
+        /// Neither getter works off this thread (UI_E_WRONG_THREAD).
+        ///
+        /// The browser answers three ways: a handle (a system cursor and a
+        /// CSS image cursor alike), no handle and system id 0 for
+        /// `cursor: none`, and a failed call. The handle it names is not
+        /// always alive - measured, the getter went on returning one the
+        /// browser had already freed (SetCursor fails with
+        /// ERROR_INVALID_CURSOR_HANDLE) - so the cursor is checked after it is
+        /// set, and a dead handle is told apart from `none`: it gets the
+        /// system cursor the browser names, or failing that the arrow, never
+        /// a hidden cursor. A failed call falls back to the system cursor
+        /// CursorChanged last reported, the only path before get_Cursor was
+        /// bound, and ends at the arrow.
+        /// </summary>
+        private void applyCursor()
+        {
+            bool deadHandle = false;
+            if (compositionController != IntPtr.Zero)
+            {
+                IntPtr handle = IntPtr.Zero;
+                int hr = WebView2Api.Method<WebView2Api.GetPointerDelegate>(
+                    compositionController, WebView2Api.Composition_GetCursor)(compositionController, out handle);
+                if (hr == WebView2Api.S_OK && handle != IntPtr.Zero)
+                {
+                    // SetCursor reports the previous cursor, not success, so a
+                    // dead handle that is already the thread's cursor would pass
+                    // the check below. Clearing first only in that one case keeps
+                    // the common path free of a flicker.
+                    if (GetCursor() == handle)
+                        SetCursor(IntPtr.Zero);
+                    SetCursor(handle);
+                    if (GetCursor() == handle)
+                        return;
+                    deadHandle = true;
+                }
+
+                uint systemId = 0;
+                int hrId = WebView2Api.Method<WebView2Api.GetUIntDelegate>(
+                    compositionController, WebView2Api.Composition_GetSystemCursorId)(compositionController, out systemId);
+                if (hrId == WebView2Api.S_OK)
+                {
+                    if (systemId != 0)
+                    {
+                        IntPtr system = LoadCursor(IntPtr.Zero, (IntPtr)systemId);
+                        SetCursor(system != IntPtr.Zero ? system : LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
+                        return;
+                    }
+                    if (hr == WebView2Api.S_OK && !deadHandle)
+                    {
+                        // No handle and no system cursor, from two calls that
+                        // both worked: the page hid the cursor.
+                        SetCursor(IntPtr.Zero);
+                        return;
+                    }
+                }
+            }
+            SetCursor(!deadHandle && currentCursor != IntPtr.Zero ? currentCursor : LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
         }
 
         private void releaseDComp()
@@ -3566,11 +4255,13 @@ namespace WebOverlay
                         }
                         break;
                     case WM_SETCURSOR:
-                        if (usesComposition && options.Interactive)
+                        // Visual hosting cannot set the cursor itself, so the
+                        // window answers for the browser. Only over the client
+                        // area: anywhere else the window is not the page.
+                        if (usesComposition && options.Interactive
+                            && ((int)(lParam.ToInt64() & 0xFFFF)) == HTCLIENT)
                         {
-                            // Visual hosting cannot set the cursor itself; the
-                            // browser announced its wish via CursorChanged.
-                            SetCursor(currentCursor != IntPtr.Zero ? currentCursor : LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
+                            applyCursor();
                             return (IntPtr)1;
                         }
                         break;
@@ -3758,9 +4449,11 @@ namespace WebOverlay
         private const uint WM_MOUSEACTIVATE = 0x0021;
         private const int MA_NOACTIVATE = 3;
         private const uint GA_ROOT = 2;
+        private const uint GA_ROOTOWNER = 3;
         private const uint WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
         private const uint TME_LEAVE = 0x00000002;
         private const int IDC_ARROW = 32512;
+        private const int HTCLIENT = 1;
         private const uint MONITOR_DEFAULTTONULL = 0;
         private const int MinimumWidth = 200;
         private const int MinimumHeight = 150;
@@ -3796,6 +4489,9 @@ namespace WebOverlay
 
         [DllImport("user32.dll")]
         private static extern bool IsWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsChild(IntPtr parent, IntPtr window);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -3853,6 +4549,9 @@ namespace WebOverlay
 
         [DllImport("user32.dll")]
         private static extern IntPtr SetCursor(IntPtr cursor);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetCursor();
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadCursor(IntPtr instance, IntPtr cursorName);

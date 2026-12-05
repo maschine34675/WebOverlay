@@ -86,9 +86,43 @@ namespace WebOverlay
                 InjectTheme = options.InjectTheme,
                 FreeCursorWhileShown = options.FreeCursorWhileShown,
                 ClickThroughWhenUnfocused = options.ClickThroughWhenUnfocused,
+                ClickThroughWhileGameHoldsMouse = options.ClickThroughWhileGameHoldsMouse,
                 AllowDownloads = options.AllowDownloads,
+                StartHidden = options.StartHidden,
                 VirtualHosts = copy(options.VirtualHosts),
+                UserScripts = copy(options.UserScripts),
+                AcceptCertificates = copy(options.AcceptCertificates),
             };
+        }
+
+        private static AcceptedCertificate[] copy(AcceptedCertificate[] entries)
+        {
+            if (entries == null)
+                return null;
+            // Deep, like the scripts: a mod that edits an entry after Create
+            // must not change which certificate a live overlay accepts. A null
+            // entry stays null so the overlay can refuse it by position.
+            var result = new AcceptedCertificate[entries.Length];
+            for (int i = 0; i < entries.Length; i++)
+                result[i] = entries[i] == null ? null : new AcceptedCertificate(entries[i].Authority, entries[i].Sha256);
+            return result;
+        }
+
+        private static UserScript[] copy(UserScript[] scripts)
+        {
+            if (scripts == null)
+                return null;
+            // Deep, like the virtual hosts: the entries and their origin lists
+            // are mutable, and a mod that edits a script after Create must not
+            // change what a document it has not loaded yet is given.
+            var result = new UserScript[scripts.Length];
+            for (int i = 0; i < scripts.Length; i++)
+                result[i] = scripts[i] == null ? null : new UserScript(scripts[i].Source)
+                {
+                    TopFrameOnly = scripts[i].TopFrameOnly,
+                    Origins = scripts[i].Origins == null ? null : (string[])scripts[i].Origins.Clone(),
+                };
+            return result;
         }
 
         private static VirtualHost[] copy(VirtualHost[] hosts)
@@ -167,6 +201,17 @@ namespace WebOverlay
         /// than let the page's own host name reach the network.
         /// </summary>
         VirtualHostFailed,
+
+        /// <summary>
+        /// <see cref="OverlayOptions.AcceptCertificates"/> holds an entry the
+        /// library will not act on - a malformed authority or pin, a null
+        /// entry, or an authority no <see cref="OverlayOptions.AllowedOrigins"/>
+        /// entry covers. A security option that cannot be applied as written is
+        /// refused rather than quietly narrowed or dropped, because the
+        /// alternative (a pin read as "no pin") is the weaker one. The message
+        /// names the entry. Arrived in 1.13.0.
+        /// </summary>
+        AcceptCertificatesInvalid,
     }
 
     /// <summary>
@@ -537,9 +582,14 @@ namespace WebOverlay
         /// The window then swallows mouse input over its WHOLE rectangle, so
         /// size such an overlay to its content instead of the full screen.
         /// A click never takes the keyboard or the foreground from the game
-        /// (from 1.12.1; before it, a click did): the page gets the click and
+        /// (from 1.13.0; before it, a click did): the page gets the click and
         /// its focus events, the game keeps every key, so a text field here
         /// cannot be typed into. <see cref="CloseKeys"/> do not apply.
+        /// The browser's own popups out of the HUD - lists, pickers, tooltips,
+        /// the context menu, DevTools - leave the game the front too; a click
+        /// on a file input does not, since the system file dialog takes the
+        /// front and the keyboard until it is closed, so a HUD page should
+        /// not offer one.
         /// Ignored without <see cref="Transparent"/>.
         /// </summary>
         public bool Interactive { get; set; }
@@ -594,7 +644,9 @@ namespace WebOverlay
         ///
         /// Needs the library's Unity plugin, so it does nothing in a non-Unity
         /// host. Off by default, and pointless for a HUD, which never takes
-        /// the foreground.
+        /// the foreground: a mod that wants the cursor free for an
+        /// interactive HUD asks the game itself (see the recipe "A modal
+        /// interactive HUD" in docs/RECIPES.md).
         /// </summary>
         public bool FreeCursorWhileShown { get; set; }
 
@@ -613,18 +665,82 @@ namespace WebOverlay
         /// The cost is that the panel can no longer be clicked to bring it back
         /// to the front, because a click is mouse input like any other. Its
         /// hotkey still works, which is how it was opened. Off by default for
-        /// that reason, and pointless for a HUD, which never takes the
-        /// foreground in the first place.
+        /// that reason. Only for a panel: it is a rule about the foreground,
+        /// which a HUD never takes, so it does nothing for one - an
+        /// interactive HUD that needs the same thing uses
+        /// <see cref="ClickThroughWhileGameHoldsMouse"/> (1.13.0), or
+        /// <see cref="IWebOverlay.SetClickThrough"/> to decide itself.
         /// </summary>
         public bool ClickThroughWhenUnfocused { get; set; }
+
+        /// <summary>
+        /// For an <see cref="Interactive"/> HUD: let the mouse pass through to
+        /// the game while the game holds it - the cursor locked and hidden,
+        /// the player looking around - and take clicks while the cursor is
+        /// free, in a menu or with another mod showing it.
+        ///
+        /// A HUD over the middle of the screen would otherwise receive the
+        /// movement the game needs to turn the player, because Windows
+        /// delivers mouse input to the window under the pointer. It is the
+        /// HUD's counterpart of <see cref="ClickThroughWhenUnfocused"/>, and
+        /// uses the same per-frame answer to "does the game hold the mouse",
+        /// settled over several frames so that two parties writing the cursor
+        /// in turn do not flip the window back and forth. Unlike that option
+        /// it has no foreground condition, since a HUD never takes the
+        /// foreground. It works only while the library's Unity plugin runs its
+        /// per-frame pass, which also reads the cursor state; without the
+        /// plugin the option does nothing and the HUD stays clickable.
+        ///
+        /// Combines with <see cref="IWebOverlay.SetClickThrough"/> as one
+        /// rule: the HUD is click-through while either says so. A
+        /// <c>SetClickThrough(true)</c> forces it whatever the cursor does,
+        /// and <c>SetClickThrough(false)</c> withdraws only that force. Has no
+        /// effect on a window that is not an interactive HUD: a panel has
+        /// <see cref="ClickThroughWhenUnfocused"/>, and a display-only HUD is
+        /// click-through already. Off by default; leaves
+        /// <see cref="ClickThroughWhenUnfocused"/> meaning what it did.
+        /// Arrived in 1.13.0.
+        /// </summary>
+        public bool ClickThroughWhileGameHoldsMouse { get; set; }
+
+        /// <summary>
+        /// Build the window and load the page, but do not show the window
+        /// until <see cref="IWebOverlay.Show()"/> is called. Off by default:
+        /// a new overlay shows itself as soon as its browser view exists,
+        /// unless a <see cref="IWebOverlay.Hide()"/> arrives first.
+        ///
+        /// The page loads while the window is hidden, so
+        /// <see cref="IWebOverlay.Ready"/> and
+        /// <see cref="IWebOverlay.PageLoaded"/> can arrive before the first
+        /// <c>Show</c> and that <c>Show</c> is instant. The window is never
+        /// visible before it, not even for a frame. Nothing is reported for
+        /// the time it stays hidden: <see cref="IWebOverlay.VisibilityChanged"/>
+        /// stays silent until a real transition (<see cref="IWebOverlay.Closed"/>
+        /// still follows every <c>Hide</c>, as it always did),
+        /// <see cref="IWebOverlay.IsVisible"/> is false, and
+        /// <see cref="IWebOverlay.Toggle"/> shows it. A <c>Show</c> made
+        /// before the browser view exists is honoured, and a
+        /// <c>Show(Action&lt;VisibilityOutcome&gt;)</c> answers as it always
+        /// does. Everything that happens on a show - placing the window,
+        /// remembering where it was, taking the cursor with
+        /// <see cref="FreeCursorWhileShown"/> - waits for that first
+        /// <c>Show</c>. While hidden, the page does not render and its
+        /// animation frames do not run. Arrived in 1.13.0.
+        /// </summary>
+        public bool StartHidden { get; set; }
 
         /// <summary>
         /// Let pages start downloads. Off by default, and deliberately so: a
         /// page over a game has no business writing files to the player's
         /// disk, a download bar over the game is never wanted, and every page
         /// here is the mod's own - a mod that wants the bytes of something
-        /// serves it from a virtual host or fetches it itself. Blocked
-        /// attempts are logged with the URL, once each. On a runtime too old
+        /// serves it from a virtual host or fetches it itself. Every blocked
+        /// download that reaches the library is logged as a warning of its
+        /// own, with the URL; the library keeps no memory of what it blocked
+        /// and collapses nothing. Measured: three scripted clicks on
+        /// the same link in one loaded page, one line; the mod loading the
+        /// page again, one more. Other URLs and triggers were not measured.
+        /// On a runtime too old
         /// to expose download control (before 2021) downloads keep the
         /// browser's default behaviour, and the log says so. Arrived in
         /// 1.10.0, tightening what earlier versions left browser-managed.
@@ -651,6 +767,191 @@ namespace WebOverlay
         /// only what your interface serves.
         /// </summary>
         public VirtualHost[] VirtualHosts { get; set; }
+
+        /// <summary>
+        /// Scripts of the mod that run in every document of this overlay
+        /// before the page's own scripts do - the place for something that has
+        /// to patch `requestAnimationFrame`, `alert`, `Storage` or the first
+        /// click before the page can capture the original. An
+        /// <see cref="IWebOverlay.ExecuteScript(string)"/> call comes too late for that.
+        /// Arrived in 1.13.0.
+        /// </summary>
+        /// <remarks>
+        /// They are registered with the browser right after the library's own
+        /// page shim, in the order of the array, and the first navigation waits
+        /// until the last registration is confirmed. So `window.overlay`
+        /// already exists for them (unless the shim was rejected, see
+        /// <see cref="IWebOverlay.ChannelsAvailable"/>), they run in this order,
+        /// and every document the overlay ever loads - the first one included,
+        /// whether from <see cref="IWebOverlay.Navigate"/> or
+        /// <see cref="IWebOverlay.LoadHtml"/> - gets them. A document that is
+        /// already open is not touched. Unless an entry says otherwise they
+        /// also run in iframes and in the `about:blank` frames a page builds.
+        ///
+        /// A registration the browser refuses is logged as a warning and the
+        /// overlay carries on without that script and with the rest: the
+        /// failure is not an <see cref="IWebOverlay.Failed"/>, because the
+        /// window works and the page can still be useful. A script that throws
+        /// does not stop the ones after it. At most
+        /// <see cref="MaxUserScripts"/> entries are used, each at most
+        /// <see cref="MaxUserScriptLength"/> characters long; a null entry, an
+        /// empty one or a surplus one is skipped with a warning.
+        ///
+        /// The array and its entries are copied at <c>Create</c>.
+        /// </remarks>
+        public UserScript[] UserScripts { get; set; }
+
+        /// <summary>
+        /// Servers whose TLS certificate this overlay accepts although the
+        /// browser cannot verify it - the self-signed certificate of a game
+        /// server on the player's own machine being the case it exists for.
+        /// Null or empty (the default) accepts nothing, as before. Arrived in
+        /// 1.13.0.
+        /// </summary>
+        /// <remarks>
+        /// Each entry names one authority, `host:port`, and should pin the
+        /// certificate (<see cref="AcceptedCertificate.Sha256"/>). A request is
+        /// let through only if it is `https`, its authority equals an entry
+        /// (host case-insensitive, the port written out: `443` matches an
+        /// address without a port) and, for a pinned entry, the server's
+        /// certificate has that fingerprint. Everything else keeps today's
+        /// behaviour: the load fails. The decision covers every request of the
+        /// overlay - the page, scripts and images, `fetch`, `EventSource` and
+        /// frames - not only the first navigation.
+        ///
+        /// Every authority must be covered by <see cref="AllowedOrigins"/>
+        /// (as `https://host:port`; the origin of a later
+        /// <see cref="IWebOverlay.Navigate"/> does not count, so the check does
+        /// not depend on timing). An entry the library cannot act on - a
+        /// malformed authority or pin, a null entry, an authority outside
+        /// <see cref="AllowedOrigins"/> - fails the overlay at <c>Create</c>
+        /// with <see cref="OverlayFailure.AcceptCertificatesInvalid"/>; it is
+        /// never ignored or loosened.
+        ///
+        /// An entry without a pin trusts whatever answers on that authority, so
+        /// any process of the machine that takes the port over (on a remote
+        /// host: anyone on the path) can pose as the server and read what the
+        /// page sends. The option is meant for loopback servers, and the server
+        /// becomes reachable for every page the overlay may load, so do not
+        /// combine it with remote <see cref="AllowedOrigins"/>. The library writes one warning
+        /// per overlay naming such entries.
+        ///
+        /// The browser remembers an accepted certificate for the host for the
+        /// rest of its session, and that memory is not private to the overlay:
+        /// see docs/API.md before relying on this for anything but
+        /// loopback addresses. A runtime too old to report certificate errors
+        /// (one without `ICoreWebView2_14`) leaves the overlay working as it did without the
+        /// option, with one warning.
+        ///
+        /// The array and its entries are copied at <c>Create</c>.
+        /// </remarks>
+        public AcceptedCertificate[] AcceptCertificates { get; set; }
+
+        /// <summary>The number of <see cref="UserScripts"/> entries the library uses.</summary>
+        public const int MaxUserScripts = 32;
+
+        /// <summary>The longest <see cref="UserScript.Source"/>, in characters.</summary>
+        public const int MaxUserScriptLength = 1024 * 1024;
+    }
+
+    /// <summary>
+    /// One server whose certificate an overlay accepts. See
+    /// <see cref="OverlayOptions.AcceptCertificates"/>. Arrived in 1.13.0.
+    /// </summary>
+    public sealed class AcceptedCertificate
+    {
+        public AcceptedCertificate()
+        {
+        }
+
+        public AcceptedCertificate(string authority, string sha256 = null)
+        {
+            Authority = authority;
+            Sha256 = sha256;
+        }
+
+        /// <summary>
+        /// The server as the page addresses it: `host:port`, nothing else - no
+        /// scheme, user info, path or wildcard. The port is always written,
+        /// `443` for an address without one; an IPv6 host is bracketed
+        /// (`[::1]:6969`). The host is compared case-insensitively and
+        /// internationalised names as punycode. Only `https` is ever accepted.
+        /// </summary>
+        public string Authority { get; set; }
+
+        /// <summary>
+        /// The certificate's SHA-256 fingerprint: the hash of its DER bytes,
+        /// as 64 hexadecimal digits in either case, optionally with `:` or
+        /// spaces between the bytes (the way most tools print it). Null means
+        /// no pin; any other text that is not exactly that - an empty string
+        /// included - fails the overlay, so a typo cannot turn a pin into no
+        /// pin. Several entries for one authority are alternatives, which is
+        /// how a certificate is rotated; an unpinned one among them makes the
+        /// pinned ones moot.
+        /// </summary>
+        public string Sha256 { get; set; }
+    }
+
+    /// <summary>
+    /// A script of the mod that runs in every document before the page's own
+    /// scripts. See <see cref="OverlayOptions.UserScripts"/>. Arrived in 1.13.0.
+    /// </summary>
+    public sealed class UserScript
+    {
+        public UserScript()
+        {
+        }
+
+        public UserScript(string source)
+        {
+            Source = source;
+        }
+
+        /// <summary>
+        /// The JavaScript text. An entry whose source is null, empty or only
+        /// white space is skipped with a warning, and so is one longer than
+        /// <see cref="OverlayOptions.MaxUserScriptLength"/> characters.
+        /// </summary>
+        /// <remarks>
+        /// Without <see cref="TopFrameOnly"/> and <see cref="Origins"/> the text
+        /// is handed to the browser as it is, so a leading <c>"use strict"</c>
+        /// keeps working and a top-level <c>let</c> or <c>const</c> is global
+        /// to the document. With either, the library wraps the text in a block
+        /// guarded by the check; the strict-mode directive then no longer
+        /// leads the script, and <c>let</c>/<c>const</c>/<c>class</c> are
+        /// local to that block. Assign to <c>window</c> to share a value.
+        /// </remarks>
+        public string Source { get; set; }
+
+        /// <summary>
+        /// Run only in the top-level document, not in iframes. The default
+        /// (false) runs the script in every frame of the overlay too, the way
+        /// the library's own page shim does - including frames of other
+        /// origins that the page embeds, where the script then runs with
+        /// <c>window.overlay</c> in content the mod did not write.
+        /// </summary>
+        public bool TopFrameOnly { get; set; }
+
+        /// <summary>
+        /// Run only in documents whose origin is one of these, each written as
+        /// `scheme://host[:port]` (http or https). Null or empty means any
+        /// origin. Compared against the document's own `window.origin`, so a
+        /// blank iframe is judged by the origin it inherits.
+        /// </summary>
+        /// <remarks>
+        /// The literal entry <c>"null"</c> matches the opaque origin of a page
+        /// loaded with <see cref="IWebOverlay.LoadHtml"/> (and of a sandboxed
+        /// frame of any site, so it admits more than "the page I loaded"; no
+        /// other entry can match such a page, which is the difference to a
+        /// page served from <see cref="OverlayOptions.VirtualHosts"/>.
+        /// Hosts are compared the way the browser spells them (an
+        /// internationalised name as punycode, no default port); an entry with
+        /// user info is not an origin.
+        /// An entry that is not a valid origin is skipped with a warning, and a
+        /// script left with no valid entry is not registered at all rather than
+        /// running everywhere.
+        /// </remarks>
+        public string[] Origins { get; set; }
     }
 
     /// <summary>
@@ -983,8 +1284,60 @@ namespace WebOverlay
         /// can say so directly with `overlay.setShape([element, ...])`, which
         /// accepts elements or `{x, y, w, h}` objects, converts them to device
         /// pixels, and should be called again when the layout changes.
+        ///
+        /// Null or an empty list means the whole window. A rectangle without
+        /// area - width or height 0 - means nothing at all: the overlay draws
+        /// nowhere and takes no mouse, which is how a mod parks a window that
+        /// must not cover the picture. A negative size counts as 0. The shape
+        /// is measured in the window's pixels and does not follow the window:
+        /// it survives navigation, <see cref="Hide()"/> and
+        /// <see cref="Show()"/> and every later <see cref="SetBounds"/>, but
+        /// it is not scaled when the game changes its resolution, so set it
+        /// again after one. The last call wins, and a call made right after
+        /// <see cref="WebOverlays.Create"/>, before the window exists, is
+        /// applied before the window is first shown - the first frame is
+        /// already cut. Before 1.13.0 such a call was dropped.
         /// </summary>
         void SetShape(OverlayRegion[] regions);
+
+        /// <summary>
+        /// Lets the mouse through this overlay to whatever is behind it, or
+        /// takes it back. The last call wins; it is applied on the overlay
+        /// thread, and a call made before the window exists is remembered and
+        /// applied before the window is first shown.
+        ///
+        /// This is for an <see cref="OverlayOptions.Interactive"/> HUD that
+        /// must sometimes be a window and sometimes not: while the player
+        /// looks around with the cursor locked, the HUD in the middle of the
+        /// screen would otherwise take the mouse the game needs, and while the
+        /// cursor is free it should take clicks. When the HUD turns
+        /// click-through it lets go of a mouse capture it holds and the page
+        /// is told the pointer left, so hover and pressed states clear. The
+        /// picture does not change, and the keyboard stays with the game as
+        /// it always did. Use <see cref="OverlayOptions.ClickThroughWhileGameHoldsMouse"/>
+        /// instead when the rule is exactly "while the game holds the mouse";
+        /// the two combine as below.
+        ///
+        /// The rule is one sentence: the overlay is click-through while this
+        /// was last called with true, or while an automatic option
+        /// (<see cref="OverlayOptions.ClickThroughWhileGameHoldsMouse"/> for a
+        /// HUD, <see cref="OverlayOptions.ClickThroughWhenUnfocused"/> for a
+        /// panel) says so. So <c>SetClickThrough(true)</c> forces it, and
+        /// <c>SetClickThrough(false)</c> only withdraws that force: the
+        /// automatic option, if it was set, decides again, and with none the
+        /// window takes the mouse. A new overlay behaves as if
+        /// <c>SetClickThrough(false)</c> was the last call.
+        ///
+        /// A display-only HUD (<see cref="OverlayOptions.Transparent"/>
+        /// without <c>Interactive</c>) is click-through for good and ignores
+        /// the call. (An interactive HUD without composition is not
+        /// created at all.) A
+        /// panel can be forced through the same way, which also stops its
+        /// own click from bringing it to the front - its hotkey still works.
+        /// It keeps its <see cref="OverlayOptions.Opacity"/>. Arrived in
+        /// 1.13.0.
+        /// </summary>
+        void SetClickThrough(bool through);
 
         /// <summary>
         /// Raised when the page calls `window.chrome.webview.postMessage(...)`.
@@ -1600,6 +1953,30 @@ namespace WebOverlay
                 }
             }
             post(() => window.SetShape(rects));
+        }
+
+        // The latest wish and whether a command to apply it is on its way.
+        // The command reads the wish when it runs, so any number of calls in
+        // between cost one queue entry - and it is an obligation rather than a
+        // droppable command, because a wish that is lost leaves the HUD
+        // blocking the player's mouse with nothing in the log to say why.
+        private int clickThroughWanted;
+        private int clickThroughQueued;
+
+        public void SetClickThrough(bool through)
+        {
+            if (disposed != 0)
+                return;
+            System.Threading.Volatile.Write(ref clickThroughWanted, through ? 1 : 0);
+            if (System.Threading.Interlocked.Exchange(ref clickThroughQueued, 1) != 0)
+                return;
+            OverlayHost.Post(() =>
+            {
+                // Cleared before the wish is read: a call that lands between
+                // the two sees the flag down and queues its own command.
+                System.Threading.Volatile.Write(ref clickThroughQueued, 0);
+                window.SetClickThrough(System.Threading.Volatile.Read(ref clickThroughWanted) != 0);
+            });
         }
 
         public void Dispose()

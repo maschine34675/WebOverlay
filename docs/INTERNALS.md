@@ -28,7 +28,8 @@ similar.
   transparent overlay is up, that window gets a second browser of its own -
   about six processes and a quarter of a gigabyte, measured, which is why it is
   created only for that case and not up front. Pages in it have their own
-  browser profile, so per-origin storage does not carry across.
+  browser profile, so per-origin storage does not carry across (measured,
+  row 253).
 - **Its own thread.** WebView2 is COM and needs a thread that is STA and pumps
   messages. The game's main thread is neither, so the library runs one.
 - **One command queue, drained by that thread, for every overlay of every
@@ -54,6 +55,22 @@ similar.
   calls that created them. 1.10.0 had the ceiling alone, and the first mod
   to fill it had every other mod's next command refused; the comment said
   otherwise, which is why this paragraph exists.
+- **A handler holds that thread.** Under the default dispatch every event
+  handler and every `OnRequest` handler of every overlay runs on the one thread
+  that also drains the queue above, so a slow one delays the others rather than
+  only itself: a handler that slept 800 ms made another overlay's round trip
+  take about 660 ms instead of 50 (rows 258-260). The library does not time
+  handlers, interrupt them or log a slow one; the dispatch modes and the deferred
+  `OnRequest` exist so that the work can be somewhere else. A request's deadline
+  is checked by a sweep that is itself a command on this queue, every 250 ms
+  (row 262), and a page's own deadline is a timer in the page (row 261).
+- **`Hide` is two switches, and neither stops the page.** The browser view is set
+  invisible and the window is hidden. The hidden window alone makes the page report
+  `hidden` and draw no frame (row 149, measured with the view's switch left
+  out); the library does both. The page's scripts keep running, throttled by the browser to about one
+  timer tick a second (row 243), so nothing the library does stops JavaScript -
+  which is why parking a HUD with an empty shape, which leaves the page
+  rendering (row 245), is a different trade and not a cheaper `Hide`.
 - **Every callback-taking call settles exactly once.** Script results,
   request answers and visibility answers all follow one shape: a once-only
   call object held by the window, answered on every path that gives up on it
@@ -102,7 +119,13 @@ similar.
   forwarded mouse input possible at all. One trap worth knowing if you build
   something similar: `WS_EX_TRANSPARENT` only takes a window out of hit-testing
   when `WS_EX_LAYERED` is set as well, so a display-only HUD carries both -
-  learned from a release where it swallowed every click.
+  learned from a release where it swallowed every click. The same holds for an
+  interactive HUD, which is created without `WS_EX_LAYERED`: when it must let
+  the mouse through at run time (`SetClickThrough`), the library adds both
+  bits and takes both off again, because `WS_EX_TRANSPARENT` alone leaves it
+  hit (measured, row 157). Those writes happen on the overlay thread; a style
+  written from another thread sends messages to the window's own thread and
+  waits for it.
 - **The chroma key is what older systems fall back to.** DWM applies
   `LWA_COLORKEY` to a window's classic redirection surface, which Chromium's
   GPU compositing bypasses - so keying the page's own pixels does not work
@@ -111,6 +134,21 @@ similar.
   window's key-color background brush, and the chroma key replaces exactly
   them with the game. Hit-testing reads the same surface, which is why such a
   HUD is click-through everywhere and cannot be selective.
+
+- **A certificate the library accepts is accepted for the browser, not for
+  the overlay.** `AcceptCertificates` answers the browser's
+  `ServerCertificateErrorDetected` with "always allow", and the browser keeps
+  that answer for the host and the certificate for its whole session - across
+  overlays, past the overlay's own disposal, and across ports - and never asks
+  again, so a later overlay's pin is not consulted for a certificate already
+  accepted - by any overlay of any mod, on any port of the host (rows
+  220-226). The handler decides synchronously, from the request
+  URI and the SHA-256 of the DER bytes inside the certificate's PEM text, and
+  answers "cancel" itself only for a listed authority with the wrong
+  certificate; for everything else it leaves the default, so the option
+  changes nothing it was not asked to. The pure part - parsing, matching,
+  hashing - is `CertificateRules`, without COM, so what a mistake could turn
+  into a hole reads in one file.
 
 One caution: WebView2 transparency has regressed before in runtime updates
 (opaque instead of transparent, runtime 145.x, fixed since). If a HUD suddenly

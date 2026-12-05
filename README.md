@@ -83,7 +83,7 @@ using WebOverlay;
 [BepInPlugin("com.you.yourmod", "You-YourMod", "1.0.0")]
 // With a version: your code fails at JIT time if a member is missing, long
 // after BepInEx would have called a bare GUID dependency satisfied.
-[BepInDependency("com.anvil.weboverlay", "1.12.0")]
+[BepInDependency("com.anvil.weboverlay", "1.13.0")]
 public class YourPlugin : BaseUnityPlugin
 {
     private IWebOverlay overlay;
@@ -164,7 +164,7 @@ window.chrome.webview.postMessage('button pressed');
 window.chrome.webview.addEventListener('message', e => console.log(e.data));
 ```
 
-Three things to know before going further:
+Four things to know before going further:
 
 - Events arrive on the overlay's own thread by default. Queue what a handler
   learns, or set `DispatchOnMainThread = true` and touch Unity directly - the
@@ -180,12 +180,26 @@ Three things to know before going further:
 - Instead of `LoadHtml`, a page can be real files served from your plugin
   folder - with storage, fonts and no size limit; see
   [`docs/RECIPES.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/RECIPES.md).
+- A transparent HUD can be clickable glass, cut down to its content with
+  `SetShape`. New in 1.13.0: it can be built hidden (`StartHidden`), let the
+  mouse through while the player looks around (`SetClickThrough`,
+  `ClickThroughWhileGameHoldsMouse`), show the page's own mouse cursors, image
+  cursors included, and a click into it leaves the keyboard with the game. Also
+  new in 1.13.0: a page served over HTTPS by a server with a self-signed
+  certificate - the SPT server's - loads through `AcceptCertificates` without a
+  proxy, and `UserScripts` run before the page's own. The recipes include a modal interactive HUD, and the API
+  reference says what a hidden or parked page does, what pages share and what
+  the shared overlay thread allows a handler to cost.
 
 ## The demo
 
 Install the demo zip to see all of it working: **F10** toggles the HTML panel
 above, **F11** a click-through transparent HUD, **F8** an interactive glass
-panel, and **F7** a Three.js WebGL cube that follows the player camera. Its
+panel, and **F7** a Three.js WebGL cube that follows the player camera. The
+glass panel also shows what an interactive HUD can do since 1.13.0: an image
+cursor on its buttons, the mouse passing through it while the game holds the
+mouse (`ClickThroughWhileGameHoldsMouse`), and **F6**, which forces that
+click-through with `SetClickThrough` and releases it again. Its
 source, [`WebOverlay.Demo/DemoPlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo/DemoPlugin.cs),
 is the reference consumer - every pattern in it is there because something
 needed it.
@@ -221,8 +235,8 @@ Shipping mods built on this library, each a worked answer to "how do I":
 
 | | |
 |---|---|
-| [`docs/API.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/API.md) | every member, the options, events, failure causes, channels and request/reply, threading, ordering |
-| [`docs/RECIPES.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/RECIPES.md) | HUDs and transparency, shaping, real files and web fonts, previewing without the game, performance, security defaults |
+| [`docs/API.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/API.md) | every member, the options, events, failure causes, channels and request/reply, threading and the shared overlay thread, ordering, hiding and parking, what pages share |
+| [`docs/RECIPES.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/RECIPES.md) | HUDs and transparency, shaping, a modal interactive HUD, what 1.13.0 replaces, real files and web fonts, working without stalling the shared thread, previewing without the game, performance, security defaults |
 | [`docs/TROUBLESHOOTING.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/TROUBLESHOOTING.md) | by symptom: dead mouse, flickering cursor, wrong fonts, missing window - and what a useful bug report contains |
 | [`docs/SOFT-DEPENDENCY.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/SOFT-DEPENDENCY.md) | using the library as an optional dependency without breaking anyone, plus the version table |
 | [`docs/STYLE.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/STYLE.md) | the shared design tokens `InjectTheme` provides |
