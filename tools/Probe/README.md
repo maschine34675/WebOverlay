@@ -93,9 +93,11 @@ window on a thread of its own and an interactive HUD owned by it, because
 that is how a HUD sits in a raid, and the keyboard contract of an interactive
 HUD only means something there: Windows shares focus and activation between
 the threads of an owner and an owned window. It runs a matrix of variants
-(rows 116-127), each with a role the header of `Round7.cs` explains: the
-library as it ships, with and without the probe's own hooks, and with a panel
-beside the HUD; baselines that were right before; the workaround a consumer
+(rows 116-129), each with a role the header of `Round7.cs` explains: the
+library as it ships, with and without the probe's own hooks, with a panel
+beside the HUD, and with the browser's own popups - lists, pickers, a
+tooltip, the context menu, a file dialog, DevTools - opened out of the HUD
+(`Round8.cs`); baselines that were right before; the workaround a consumer
 ships, applied from outside, whose hook then shadows the library's guard; two
 counterproofs that each take one half of the fix away again, whose row passes
 when the HUD then holds the front or the key; and measurements that judge

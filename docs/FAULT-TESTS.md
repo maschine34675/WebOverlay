@@ -6,7 +6,8 @@ verifies outcomes through the public API and the library's log lines.
 
 Rows 1-9 were run on 2026-08-01 for v1.0.0 (WebView2 runtime 151.0.4129.59)
 and re-run unchanged for v1.4.0; rows 10-115 were added for v1.3.0 to v1.12.0
-(runtime 151.0.4129.93), rows 116-127 for v1.12.1 (runtime 158.0.4370.61).
+(runtime 151.0.4129.93), rows 116-127 for v1.12.1 (runtime 158.0.4370.61),
+rows 128-129 for v1.13.0 on a second machine (runtime 158.0.4370.61).
 Row 21 grew two assertions in v1.11.0 (Q3, Q4) and row 78 was re-proven there
 against a changed mechanism.
 
@@ -143,6 +144,8 @@ row that claims more than the automation delivers is worse than no row.
 | 125 | The workaround a third-party mod ships for 1.12.0 - its own `MA_NOACTIVATE` subclass and a CBT hook refusing focus and non-click activation, set after the library's - applied on top of the fix | the first click of row 116, row 117, and the closing click and `Hide` of row 121 still pass, and the consumer's hook refuses first: the library's guard counts nothing of what it already turned down. On 1.12.0 it kept the game in front where the library alone did not | PASS |
 | 126 | The guard's life cycle | set on the overlay thread once it runs, set again after a counterproof removed it, and removed when the overlay thread shuts down - its handle cleared, and no warning from the library's own unhook, which reports a failure | PASS |
 | 127 | Every input of rows 116-121 with `Diagnose` off | nothing in the log: no info line, no warning | PASS |
+| 128 | The browser's own popups out of that HUD: a `<select>` list, a colour picker and a date picker, each opened with a click, clicked into and closed again; a tooltip from resting the mouse on an element with a `title`; the context menu with `ContextMenu` on | the game keeps the front and the keyboard while each is up, after the click inside, and once it is closed; a key reaches the game every time, and the page gets the click, the value and the `change`. Measured on the way: each popup is a pair of windows, one of the browser process with `WS_EX_NOACTIVATE` and one on the overlay thread, owned by the HUD, which is the one a click inside lands on and which does not activate either. They stand outside what the keyboard guard looks after, and need nothing from it | PASS |
+| 129 | A real click on `<input type=file>` in that HUD, the dialog closed again; DevTools opened from code with `DevTools` on, then closed | measured, not judged while open: the file dialog comes up on the overlay thread, owned by the HUD and modal to it, and takes the front and the keyboard from the game, which sees `WM_ACTIVATEAPP` off - a window made for typing. Judged: once the dialog is closed the game has the front and the keyboard again, Windows' activation of the HUD on the way being one of the guard's refusals. DevTools comes up as a window of the browser process without taking the front, and the game keeps both after it closes as well | PASS |
 | 36 | A second browser whose data folder cannot be created | the library refuses the folder itself and logs it, so the browser never shows the player its own modal error box; the overlay fails cleanly, nothing is remembered, and the next one succeeds | PASS |
 
 Not automated (manually covered in game during development, or accepted):

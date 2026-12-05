@@ -33,6 +33,10 @@ using WebOverlay;
 //                    overlay thread - so the observers cannot be what passes
 //     panel          a panel in front keeps the keyboard when the HUD is
 //                    clicked, and a panel still takes the keyboard itself
+//     popups         the browser's own popup windows out of the HUD - a
+//                    select list, pickers, a tooltip, the context menu, a
+//                    file dialog, DevTools - which are no windows of the
+//                    HUD's (Round8.cs)
 //   baseline      what was right before and must stay right:
 //     unowned        no GameWindow, as every older mode ran. Not a fix
 //                    candidate: without the owner the HUD sits elsewhere and
@@ -78,7 +82,7 @@ internal static partial class NewApi
 {
     internal static void HudFocus(string[] args) => HudFocusProbe.Run(args);
 
-    private static class HudFocusProbe
+    private static partial class HudFocusProbe
     {
         private const int HudWidth = 520;
         private const int HudHeight = 360;
@@ -162,6 +166,8 @@ internal static partial class NewApi
             internal bool WithPanel;
             internal bool Extended;
             internal bool PageFocus;
+            // Native popups of the browser instead of the usual steps (Round8.cs).
+            internal bool Popups;
         }
 
         private static readonly Variant[] Variants =
@@ -172,6 +178,8 @@ internal static partial class NewApi
                 Meaning = "the same without a single hook or subclass of the probe's on the overlay thread" },
             new Variant { Name = "panel", Role = Role.Contract, WithPanel = true,
                 Meaning = "a panel of the same game window next to the HUD" },
+            new Variant { Name = "popups", Role = Role.Contract, Popups = true,
+                Meaning = "the browser's own popup windows out of the HUD: a select list, colour and date pickers, a tooltip, the context menu, a file dialog, DevTools" },
             new Variant { Name = "unowned", Role = Role.Baseline, Owned = false,
                 Meaning = "no GameWindow, as every older mode ran - not a fix candidate: the HUD sits elsewhere and is made topmost by hand" },
             new Variant { Name = "display-only", Role = Role.Baseline, DisplayOnly = true,
@@ -405,7 +413,14 @@ internal static partial class NewApi
             var result = new VariantResult { Variant = variant, Pass = pass };
             setGameWindow(variant.Owned ? game.Handle : IntPtr.Zero);
 
-            IWebOverlay overlay = createOverlay("HudFocusProbe HUD " + variant.Name, hudOptions(!variant.DisplayOnly), Page, "",
+            OverlayOptions options = hudOptions(!variant.DisplayOnly);
+            if (variant.Popups)
+            {
+                // The context menu and DevTools are off unless asked for.
+                options.ContextMenu = true;
+                options.DevTools = true;
+            }
+            IWebOverlay overlay = createOverlay("HudFocusProbe HUD " + variant.Name, options, variant.Popups ? PopupPage : Page, "",
                 null, null, out IntPtr window);
             Volatile.Write(ref hudWindow, window);
             uint overlayThread = GetWindowThreadProcessId(window, out _);
@@ -496,6 +511,8 @@ internal static partial class NewApi
                     runDisplayOnly(result, window, overlayThread);
                 else if (panel != null)
                     runPanel(result, window, panel, overlayThread);
+                else if (variant.Popups)
+                    runPopups(result, overlay, window, overlayThread);
                 else
                     runInteractive(result, overlay, window, overlayThread);
                 hideStep(result, overlay, window, overlayThread);
