@@ -87,7 +87,8 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `bounds-early`, `keys`, `hud-focus`, `cursor-image`, `cursor-image-real`,
 `shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
 `channels-shim`, `user-scripts`, `cert-accept`, `cert-iframe`, `frame-blank`,
-`page-refused`, `hud-handback`, `script-dialogs`, `page-facts`.
+`page-refused`, `page-replaced`, `hud-handback`, `script-dialogs`,
+`page-facts`.
 Running the program with no mode, or with `normal`, takes the normal path:
 create, load, render, message back. A name that is not a mode prints `FAIL
 unknown mode` and exits 2, so a typo cannot end green. `cube` finds the
@@ -236,6 +237,20 @@ mod's own first page refused (a `file:` URI), named before the browser exists
 and after `Ready`, which must still be forgotten. `page-refused <prefix>`
 runs only the scenarios whose id starts with the prefix (`V:`, `L:`, `H:`,
 `F:`) and judges nothing. No input, no pixels, no certificate.
+
+`page-replaced` (rows 321-326, `Round20.cs`) is the page sending itself to a
+top-level `about:srcdoc`, which the filter refuses and the browser answers
+with its own error page anyway: `location.href` on a page of a virtual host,
+a `LoadHtml` page and a page of the HTTP server of `page-refused`, and on
+the virtual host also `location.replace` and `about:srcdoc#x`. Each scenario
+runs in an overlay of its own with a `Retain` value posted before the first
+page. Once the error page shows, the mod asks `IsPageLoaded`, runs a script
+and posts a ping, then shows its page again (the same URL, or the same
+markup) and checks that it loads, gets the `Retain` value and receives what
+waited; in `V:next` it names a different page instead, which must hear
+nothing of it. `page-replaced <prefix>` runs only the scenarios whose id
+starts with the prefix and judges nothing. No input, no pixels, no
+certificate.
 
 `shape-early` is `SetShape` before the window exists (rows 141-146), the way
 `bounds-early` is `SetBounds`: the overlay thread is held so the call really

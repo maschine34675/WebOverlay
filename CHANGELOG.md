@@ -114,6 +114,29 @@ double) stops compiling on every minor that adds a member to the interface.
   change, with a counterproof build that also drops the completion of a
   refused redirect. Rows 319-320 (row 312 recorded it).
 
+- A page that sent itself to `about:srcdoc` at the top level
+  (`location.href`, `location.replace`, with or without a fragment) was gone,
+  but the overlay went on calling it loaded. The filter refuses that
+  navigation like any other it does not allow, but for this one URL the
+  refusal does not hold: the browser commits its own error page in the page's
+  place anyway. The overlay had never adopted the navigation and threw its
+  completion away, so `IsPageLoaded` stayed true while `ExecuteScript` and
+  `Post` were dropped as "not the mod's target document". When the completion
+  of a refused navigation arrives and the browser's source is exactly the
+  refused URL, the overlay now takes the page as replaced: `IsPageLoaded` is
+  false, sends and scripts wait as for any page that did not load, and one
+  warning follows the refusal: "the browser replaced the page with its error
+  page for about:srcdoc although the filter refused that navigation; the page
+  is not loaded until the mod shows it again." The target stays as it was, so
+  the mod's next `Navigate` or `LoadHtml` is a reload of its page or a
+  retarget, as after a failed load; nothing is reloaded by itself. A refusal
+  that holds leaves the source on the page that stayed and is not affected.
+  Measured with the new probe mode `page-replaced` on main before the change
+  and on the change, with two counterproof builds (one that forgets the target
+  there, one that takes the completion of every refused navigation for a
+  replaced page, which `page-refused` catches). Rows 321-326 (row 297
+  recorded the defect).
+
 ### Documentation and probe
 
 - A new probe mode `cert-iframe` (rows 277-287) measures a cross-origin

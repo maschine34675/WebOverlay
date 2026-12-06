@@ -214,6 +214,16 @@ namespace WebOverlay
         private ulong refusedNavigationId;
         private bool haveRefusedNavigation;
 
+        /// <summary>
+        /// The URI of that refused navigation. For one URL the refusal does
+        /// not hold: a top-level about:srcdoc. The browser cancels it and
+        /// then commits its own error page for it anyway, so the page on
+        /// screen is gone; its completion is the only sign of it that the
+        /// overlay gets, and the source then reads exactly this URI (rows
+        /// 297, 321-326).
+        /// </summary>
+        private string refusedNavigationUri;
+
         // Bumped for every top-level document. A question asked by one
         // document must not be answered into the next.
         private int documentGeneration;
@@ -1754,6 +1764,20 @@ namespace WebOverlay
                     && completedId == refusedNavigationId)
                 {
                     haveRefusedNavigation = false;
+                    string refusedUri = refusedNavigationUri;
+                    refusedNavigationUri = null;
+                    // Unless the browser went there all the same. A refusal
+                    // that holds leaves the source on the page that stayed
+                    // (or on about:blank before the first page); only a
+                    // navigation the browser committed despite the cancel
+                    // puts the refused URI there.
+                    if (refusedUri != null && readString(webView, WebView2Api.WebView_GetSource) == refusedUri)
+                    {
+                        WebView2Api.Method<WebView2Api.GetIntDelegate>(args, WebView2Api.NavCompletedArgs_GetIsSuccess)(
+                            args, out int committed);
+                        pageReplacedDespiteRefusal(refusedUri, committed != 0);
+                        return WebView2Api.S_OK;
+                    }
                     OverlayHost.LogDiagnostic("dropped the completion of navigation " + completedId
                         + ", which the filter refused.");
                     return WebView2Api.S_OK;
@@ -2148,6 +2172,7 @@ namespace WebOverlay
                     if (haveRefusedId && !(haveActiveNavigation && refusedId == activeNavigationId))
                     {
                         refusedNavigationId = refusedId;
+                        refusedNavigationUri = uri;
                         haveRefusedNavigation = true;
                     }
                     // Read before the wait is ended below: whether the refused
@@ -2323,6 +2348,35 @@ namespace WebOverlay
             // everything it had - only what waited since the start is owed.
             if (pageLoaded)
                 flushOutbox();
+        }
+
+        /// <summary>
+        /// The filter refused a top-level navigation, and the browser replaced
+        /// the page anyway: a top-level about:srcdoc, which it answers with its
+        /// own error page whatever the handler says (measured; no other URL
+        /// does it). The page the overlay was showing has unloaded, so the
+        /// overlay is not loaded: sends and scripts wait, as for any page that
+        /// did not load, instead of being dropped as "not the mod's target
+        /// document" while IsPageLoaded said true (row 297). The target is
+        /// left as it was, so the mod's next Navigate or LoadHtml is the same
+        /// reload or retarget it would be after a failed load (rows 321-326).
+        /// Nothing is shown again by itself, as after any failed load.
+        ///
+        /// The generation does not move: nothing reaches the page while it
+        /// is not ready, and the navigation that brings the next page moves
+        /// it before anything is flushed.
+        /// </summary>
+        private void pageReplacedDespiteRefusal(string uri, bool loaded)
+        {
+            pageReady = false;
+            pageLoaded = false;
+            // A navigation the page had under way left with it: nothing a
+            // refused redirect of it could bring back is still there.
+            pageBeforeNavigation = null;
+            OverlayHost.LogWarning("the browser replaced the page with "
+                + (loaded ? briefUrl(uri) : "its error page for " + briefUrl(uri))
+                + " although the filter refused that navigation; the page is not loaded until the mod shows it again"
+                + (outbox.Count > 0 ? "; " + outbox.Count + " send(s) stay buffered for it" : "") + ".");
         }
 
         /// <summary>

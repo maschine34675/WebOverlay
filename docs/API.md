@@ -1088,8 +1088,9 @@ replaces yours and is the target as long as it is on your origin (after
 `LoadHtml`, any `about:blank` document counts as yours). If the filter
 refuses it, the navigation never starts: the page stays on screen and keeps
 running, the filter logs "blocked navigation to ..." once, and the page is
-still your target. Measured with the probe mode `page-refused` on a page of a virtual
-host, a `LoadHtml` page and a page of a local server (rows 300-318):
+still your target - with one exception, `about:srcdoc`, below. Measured with
+the probe modes `page-refused` and `page-replaced` on a page of a virtual
+host, a `LoadHtml` page and a page of a local server (rows 300-326):
 
 - **Everything still works afterwards.** `IsPageLoaded` stays true,
   `ExecuteScript` and `Post` reach the page, the page's own messages reach
@@ -1116,6 +1117,17 @@ host, a `LoadHtml` page and a page of a local server (rows 300-318):
   wait for a page that loads. The old page stays visible, but it is no
   longer your target, and its `Retain` values were dropped when your
   navigation started, as for every retarget.
+- **`about:srcdoc` replaces your page although it is refused.** It is the
+  one URL for which the refusal does not hold: the browser shows its own
+  error page instead ("can't reach this page", titled `about:srcdoc`), and
+  your page unloads. The overlay sees it when that navigation completes:
+  `IsPageLoaded` turns false, the refusal is followed by the warning "the
+  browser replaced the page with its error page for about:srcdoc ...", and
+  sends and scripts wait as for a page that did not load. Your target stays:
+  `Navigate` to the same URL or `LoadHtml` with the same markup shows your
+  page again, and what waited reaches it along with your `Retain` values;
+  naming another page is a retarget. Nothing is reloaded for you. A frame
+  may load `about:srcdoc`; only the top level may not.
 - **Up to 1.13.0** the overlay forgot its target when the filter refused a
   navigation the page started. The page stayed on screen and kept running,
   but `ExecuteScript` answered null and `Post` was dropped, both with "the
@@ -1125,7 +1137,9 @@ host, a `LoadHtml` page and a page of a local server (rows 300-318):
   values on its next reload. Your next page was counted as a first page, so
   it received the `Retain` values meant for the page before it. A refused
   redirect of the page's own navigation also left `IsPageLoaded` false and
-  a warning that the page did not load.
+  a warning that the page did not load. A page sent to `about:srcdoc` left
+  `IsPageLoaded` true although it was gone, and scripts and sends were
+  dropped as "not the mod's target document".
 
 ## What pages share
 
