@@ -98,6 +98,22 @@ double) stops compiling on every minor that adds a member to the interface.
   generations, one that does not send what waited). Rows 313-318 (row 309
   recorded the defect).
 
+- A first page the filter refused - the mod's own `Navigate` to a URL with no
+  origin to trust, named after `Ready` or before the browser existed - logged
+  a second warning after "blocked navigation to ...": "the page did not load
+  (inline markup), web error status 14.", naming inline markup the mod never
+  asked for. The browser completes a refused navigation as cancelled; with no
+  navigation adopted yet, the check that tells the current navigation's
+  completion from older ones had nothing to compare against and let it
+  through, and the refused page had already been forgotten. The completion of
+  a navigation the filter refused before it was ever adopted is now dropped,
+  with a diagnostic line. A redirect refused after its navigation was adopted
+  is not affected: the mod's own `Navigate` refused at its redirect is still
+  reported as a page that did not load, naming the URL it asked for. Measured
+  with the probe mode `page-refused` on main before the change and on the
+  change, with a counterproof build that also drops the completion of a
+  refused redirect. Rows 319-320 (row 312 recorded it).
+
 ### Documentation and probe
 
 - A new probe mode `cert-iframe` (rows 277-287) measures a cross-origin

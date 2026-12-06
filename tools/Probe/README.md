@@ -218,7 +218,7 @@ page as the reference. `frame-blank <prefix>` runs only the scenarios whose
 id starts with the prefix (`L:<prefix>` under a `LoadHtml` page) and judges
 nothing. No input, no pixels, no certificate.
 
-`page-refused` (rows 300-318, `Round19.cs`) is a top-level navigation that
+`page-refused` (rows 300-320, `Round19.cs`) is a top-level navigation that
 the page starts itself and the filter refuses, each scenario in an overlay of
 its own with a `Retain` value posted before the first page: on a page of a
 virtual host (to a foreign origin and to `about:blank`), on a `LoadHtml` page

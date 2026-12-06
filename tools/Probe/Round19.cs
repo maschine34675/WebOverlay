@@ -426,6 +426,18 @@ internal static partial class NewApi
         }
         measured("PR9b [F:early, F:late] what else the refused first page logs",
             fmt(r["F:early"].Other("file:").Concat(r["F:late"].Other("file:"))));
+        foreach (string id in new[] { "F:early", "F:late" })
+            check("PR16 [" + id + "] the refused first page is reported once, by the refusal: its cancelled navigation is not reported again as a page that did not load",
+                r[id].Other("file:").Count == 0, "other warnings=" + fmt(r[id].Other("file:")));
+
+        // ---- and the mod's own navigation refused at its redirect still says it did not load ----
+        PrRun modRedirect = r["H:mod-redirect"];
+        check("PR17 [H:mod-redirect] the mod's own Navigate refused at its redirect is still a page that did not load: besides the refusal, one warning naming the URL the mod asked for, and IsPageLoaded false",
+            modRedirect.Warnings.Count == 2
+            && modRedirect.Warnings.Count(w => w.StartsWith("blocked navigation to " + PrForeign)) == 1
+            && modRedirect.Warnings.Count(w => w.StartsWith("the page did not load (" + PrH + "/redirect)")) == 1
+            && !modRedirect.LoadedAfter,
+            "warnings=" + modRedirect.WarningText + " IsPageLoaded=" + modRedirect.LoadedAfter);
 
         listener.Stop();
         try { Directory.Delete(folder, true); } catch { }

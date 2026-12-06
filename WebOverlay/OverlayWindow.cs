@@ -200,6 +200,20 @@ namespace WebOverlay
         /// </summary>
         private bool haveActiveNavigation;
 
+        /// <summary>
+        /// The last top-level navigation the filter refused before it was
+        /// ever adopted. The browser completes it as cancelled, and the
+        /// refusal has already said so. While no navigation has been adopted
+        /// yet the identity check falls open, and that completion was taken
+        /// for the overlay's own: a refused first page logged a second
+        /// warning, "the page did not load (inline markup)", naming a page
+        /// nobody had asked for (rows 312, 319-320). A redirect of an adopted
+        /// navigation is not recorded: the mod's own is a page that did not
+        /// load, and its completion says so.
+        /// </summary>
+        private ulong refusedNavigationId;
+        private bool haveRefusedNavigation;
+
         // Bumped for every top-level document. A question asked by one
         // document must not be answered into the next.
         private int documentGeneration;
@@ -1732,6 +1746,18 @@ namespace WebOverlay
                 // the positional behaviour rather than strand the page.
                 int completedIdHr = WebView2Api.Method<WebView2Api.GetULongDelegate>(
                     args, WebView2Api.NavCompletedArgs_GetNavigationId)(args, out ulong completedId);
+                // A navigation the filter refused before it was adopted ends
+                // here as cancelled. The refusal was reported, and nothing it
+                // touched is waiting for this - checked before the identity
+                // test below, which falls open while nothing was adopted.
+                if (completedIdHr == WebView2Api.S_OK && haveRefusedNavigation
+                    && completedId == refusedNavigationId)
+                {
+                    haveRefusedNavigation = false;
+                    OverlayHost.LogDiagnostic("dropped the completion of navigation " + completedId
+                        + ", which the filter refused.");
+                    return WebView2Api.S_OK;
+                }
                 if (completedIdHr == WebView2Api.S_OK && haveActiveNavigation
                     && completedId != activeNavigationId)
                 {
@@ -2114,6 +2140,16 @@ namespace WebOverlay
                 WebView2Api.Method<WebView2Api.PutBoolDelegate>(args, WebView2Api.NavArgs_PutCancel)(args, 1);
                 if (topLevel)
                 {
+                    // Read before anything below restores an identity: a
+                    // navigation that was never adopted, or the redirect of
+                    // the one that was.
+                    bool haveRefusedId = WebView2Api.Method<WebView2Api.GetULongDelegate>(
+                        args, WebView2Api.NavArgs_GetNavigationId)(args, out ulong refusedId) == WebView2Api.S_OK;
+                    if (haveRefusedId && !(haveActiveNavigation && refusedId == activeNavigationId))
+                    {
+                        refusedNavigationId = refusedId;
+                        haveRefusedNavigation = true;
+                    }
                     // Read before the wait is ended below: whether the refused
                     // navigation is the start the mod - or the replay of the
                     // mod's first page - is still waiting for. Any other
@@ -2155,8 +2191,8 @@ namespace WebOverlay
                         restoreTarget(before.Value);
                     else if (before.HasValue || modWasWaiting)
                         forgetTarget();
-                    else
-                        keepPageAfterRefusedRedirect(args);
+                    else if (haveRefusedId)
+                        keepPageAfterRefusedRedirect(refusedId);
                 }
                 return WebView2Api.S_OK;
             }
@@ -2265,17 +2301,15 @@ namespace WebOverlay
         /// the page not loaded until its next load, and up to 1.13.0 it also
         /// forgot its target there (rows 309, 313-318).
         /// </summary>
-        private void keepPageAfterRefusedRedirect(IntPtr args)
+        private void keepPageAfterRefusedRedirect(ulong refusedId)
         {
             if (!pageBeforeNavigation.HasValue || !haveActiveNavigation)
                 return;
             PageBeforeNavigation page = pageBeforeNavigation.Value;
-            int idHr = WebView2Api.Method<WebView2Api.GetULongDelegate>(
-                args, WebView2Api.NavArgs_GetNavigationId)(args, out ulong refusedId);
             // Only a redirect of the navigation in flight: any other refused
             // Starting is a navigation of its own that never started, and
             // the one in flight goes on.
-            if (idHr != WebView2Api.S_OK || refusedId != page.StartedId || refusedId != activeNavigationId)
+            if (refusedId != page.StartedId || refusedId != activeNavigationId)
                 return;
             pageBeforeNavigation = null;
             activeNavigationId = page.NavigationId;
