@@ -17,13 +17,48 @@ double) stops compiling on every minor that adds a member to the interface.
 
 ## [Unreleased]
 
-- Documentation and probe only, no library change: a new probe mode
-  `cert-iframe` (rows 277-287) measures a cross-origin iframe of an accepted
-  self-signed server inside a `LoadHtml` page, a virtual-host page and a
-  transparent HUD; `docs/API.md` states what was measured (the frame loads, the
-  user scripts reach it, `localStorage` throws under a `LoadHtml` parent and
-  works under a virtual-host parent, `overlay.send` from inside the frame does
-  not reach the mod).
+### Forge version notes
+
+- Overlay pages that build frames no longer write "blocked navigation to
+  about:blank." to the log, and frames a page fills from its own markup
+  (`srcdoc`) show their content.
+
+### Fixed
+
+- An iframe could not go to `about:blank` unless its page was loaded with
+  `LoadHtml`, and no iframe could go to `about:srcdoc`. The navigation filter
+  allowed `about:blank` only while the mod's inline HTML was loaded - a rule
+  meant for the top-level inline page that frames shared by accident - and
+  `about:srcdoc` nowhere. The browser starts a navigation to `about:blank` for
+  every iframe inserted without a URL (an `<iframe>` without `src`, one with
+  `src="about:blank"`, one built with `document.createElement`), so a page
+  served from `VirtualHosts` or reached with `Navigate` logged "blocked
+  navigation to about:blank." once per such frame, whether its `src` was set
+  later or not and whatever origin it pointed to (row 284 saw it, rows 288 and
+  290 found where it came from). Refusing that first navigation changed nothing
+  visible: the frame kept its empty document with the page's origin, fired
+  `load`, could be filled by script and loaded a `src` set later. But two
+  things broke: a frame emptied again with `src = 'about:blank'` kept its old
+  page (under a `LoadHtml` page it was emptied), and a `srcdoc` frame stayed
+  blank under every page ("blocked navigation to about:srcdoc."). A frame may
+  now always go to `about:blank` and `about:srcdoc`: neither loads anything,
+  and both take the origin of the document that navigated the frame, which is
+  already running in the overlay - a page could always write the same markup
+  into an empty frame itself. The top level keeps the old rule (`about:blank`
+  only for the mod's inline page, `about:srcdoc` never), and a frame to an
+  origin nobody allowed or to a `data:` URI is refused with a warning as
+  before. Measured with the probe mode `frame-blank` on 1.13.0 and on the
+  change, with a build that allowed `about:blank` at the top level too as the
+  counterproof for the top-level rule. Rows 288-299.
+
+### Documentation and probe
+
+- A new probe mode `cert-iframe` (rows 277-287) measures a cross-origin
+  iframe of an accepted self-signed server inside a `LoadHtml` page, a
+  virtual-host page and a transparent HUD; `docs/API.md` states what was
+  measured (the frame loads, the user scripts reach it, `localStorage` throws
+  under a `LoadHtml` parent and works under a virtual-host parent,
+  `overlay.send` from inside the frame does not reach the mod).
 
 ## [1.13.0]
 

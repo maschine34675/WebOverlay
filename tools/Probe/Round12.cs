@@ -99,8 +99,9 @@ internal static partial class NewApi
             overlay.request('mod-obj', { q: [1, 2] }).then(function (v) { log('req:' + v); });
           });
           overlay.on('frame', function () {
-            // An iframe without a source: the library refuses to navigate a
-            // frame to about:srcdoc, and a blank one is what a page builds.
+            // An iframe without a source: up to 1.13.0 the library refused
+            // to navigate a frame to about:srcdoc (allowed since, rows
+            // 288-299), and a blank one is what a page builds.
             var f = document.createElement('iframe');
             document.body.appendChild(f);
             var w = f.contentWindow;

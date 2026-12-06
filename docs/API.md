@@ -128,7 +128,7 @@ hold the shared thread while it runs.
 | `Opacity` | 1.0 | Whole-window fade, 0.15-1.0. |
 | `Transparent` | false | HUD: unpainted pixels show the game (see [RECIPES.md](RECIPES.md#translucency-and-huds)). |
 | `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). The keyboard and the foreground stay with the game; before 1.13.0 a click took them. A file input in the page is the exception, as are the other popups of the browser: see [Popups, file inputs and DevTools](#popups-file-inputs-and-devtools-in-an-interactive-hud). The cursor over it is the one the page asks for, CSS image cursors included since 1.13.0; `cursor: none` and a fully transparent image cursor are not honoured: the cursor cannot be hidden over an interactive HUD (see [The mouse cursor](#the-mouse-cursor)). |
-| `AllowedOrigins` | null | Extra origins allowed for navigation and messages. |
+| `AllowedOrigins` | null | Extra origins allowed for navigation and messages. An iframe may also always go to `about:blank` and `about:srcdoc` (after 1.13.0, see [Frames that load nothing](#frames-that-load-nothing)). |
 | `RememberBounds` | true | Reopen at the position and size the player left the window at, across sessions. |
 | `PersistenceKey` | assembly/title | Storage key for the remembered bounds. |
 | `DispatchOnMainThread` | false | Raise this overlay's events from the game's main thread (see above). |
@@ -637,14 +637,15 @@ certificate per scenario, rows 277-287 (`cert-iframe`):
   itself was rejected by such a check (rows 286 and 287). `overlay.send` called
   inside the frame did not arrive at the mod (row 281); the probe did not
   separate the library dropping it from the browser not delivering it.
-- **A virtual-host parent with an iframe logs a warning.** The library wrote
-  "blocked navigation to about:blank." once per frame build (row 284); the
-  frame loaded and worked. A `LoadHtml` parent and a virtual-host page without
-  any iframe logged nothing of the kind. The control has no iframe at all, so
-  it does not separate "an iframe on a virtual-host page" from "an iframe to
-  another origin"; the cause was not examined. The statement that setting
-  `src` again added no warning comes from reading the live console lines, not
-  from an asserted probe check.
+- **Up to 1.13.0 a virtual-host parent with an iframe logged a warning.** The
+  library wrote "blocked navigation to about:blank." once per frame build (row
+  284); the frame loaded and worked. The cause is the parent, not the server:
+  the probe's parent inserts the iframe without `src` and sets it from script,
+  and the browser starts a navigation to `about:blank` for every iframe
+  inserted without a URL, which 1.13.0 refused on every page but a `LoadHtml`
+  one. Since the release after 1.13.0 a frame may always go to `about:blank`
+  and `about:srcdoc`, and nothing is logged (rows 288-299; see
+  [Frames that load nothing](#frames-that-load-nothing)).
 - As with any accepted certificate, the browser's memory of it is shared (next
   section): a counter-proof for a frame needs a server whose certificate
   nothing in the browser session accepted before.
@@ -1048,6 +1049,36 @@ anything that is not a well-formed envelope reaches `MessageReceived`
 verbatim, including a page's own JSON. The protocol reserves exactly one
 name - a top-level `__wo` key in a JSON message - and channel names beginning
 with `__wo.` belong to the library.
+
+### Frames that load nothing
+
+A frame may always go to `about:blank` and `about:srcdoc`, under any page:
+neither loads anything, and both take the origin of the document that
+navigated the frame, so they open nothing the page could not already do by
+writing into an empty frame. Everything else a frame goes to must be in the
+allow-list, as for the top level: a frame to an origin nobody allowed or to a
+`data:` URI is refused with a warning naming it, and keeps its empty
+document. The top level keeps its own rule: `about:blank` only for the mod's
+`LoadHtml` page, `about:srcdoc` never. Measured with the probe mode
+`frame-blank` on a page of a virtual host and on a `LoadHtml` page (rows
+288-299):
+
+- **A frame without a URL** - `<iframe>` without `src`, `src="about:blank"`,
+  `document.createElement('iframe')` - has the page's origin, fires `load`
+  as it is inserted (a handler attached before `appendChild` sees it), keeps
+  what the page puts into it with the DOM or with `document.write`, and
+  loads a `src` given later, at once or after a delay.
+- **`srcdoc`** shows its markup; its script runs as `about:srcdoc` with the
+  page's origin.
+- **`src = 'about:blank'`** empties a frame that showed a page.
+- **Up to 1.13.0** the filter allowed `about:blank` only while a `LoadHtml`
+  page was loaded and `about:srcdoc` nowhere. Every iframe inserted without a
+  URL into any other page logged "blocked navigation to about:blank." (the
+  browser starts that navigation for each of them); the frame still worked,
+  because refusing the first navigation changed nothing visible. But a frame
+  emptied with `src = 'about:blank'` kept its old page there, and a `srcdoc`
+  frame stayed blank under every page. A mod that has to run on 1.13.0 can
+  fill an empty frame with `document.write` instead of `srcdoc`.
 
 ## What pages share
 

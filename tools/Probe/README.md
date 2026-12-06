@@ -86,8 +86,8 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `downloads`, `flood`, `trypost`, `share`, `visibility-result`, `drag`,
 `bounds-early`, `keys`, `hud-focus`, `cursor-image`, `cursor-image-real`,
 `shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
-`channels-shim`, `user-scripts`, `cert-accept`, `cert-iframe`, `hud-handback`,
-`script-dialogs`, `page-facts`.
+`channels-shim`, `user-scripts`, `cert-accept`, `cert-iframe`, `frame-blank`,
+`hud-handback`, `script-dialogs`, `page-facts`.
 Running the program with no mode, or with `normal`, takes the normal path:
 create, load, render, message back. A name that is not a mode prints `FAIL
 unknown mode` and exits 2, so a typo cannot end green. `cube` finds the
@@ -201,6 +201,22 @@ the library's own "accepted the certificate" line for that server, so a
 certificate the browser remembered cannot make it pass. A line starting
 `INCONCLUSIVE` says why a part could not be judged (for example no composed HUD)
 and is not a PASS. The mode exits non-zero on `FAIL`. No input of any kind.
+
+`frame-blank` (rows 288-299, `Round18.cs`) is the frames that load nothing,
+each scenario in an overlay of its own so every warning belongs to one of
+them: on a page of a virtual host (`https://probe.assets`) an iframe whose
+`src` is set by script (same origin, another one - a second virtual host,
+`https://other.assets` - and 800 ms later) or named in the markup, a frame
+without a source filled with the DOM (at once, later) or `document.write`,
+one built with `createElement` and filled on `load`, `src="about:blank"`,
+`srcdoc`, and a frame that showed a page and is emptied with
+`src = 'about:blank'`; as counterproofs, a frame to an origin nobody allowed
+and to a `data:` URI, and the top level going to `about:blank`,
+`about:srcdoc` and a foreign origin (with a heartbeat and an `ExecuteScript`
+before and after). Six of the frame scenarios run again under a `LoadHtml`
+page as the reference. `frame-blank <prefix>` runs only the scenarios whose
+id starts with the prefix (`L:<prefix>` under a `LoadHtml` page) and judges
+nothing. No input, no pixels, no certificate.
 
 `shape-early` is `SetShape` before the window exists (rows 141-146), the way
 `bounds-early` is `SetBounds`: the overlay thread is held so the call really

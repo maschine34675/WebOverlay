@@ -2216,6 +2216,17 @@ namespace WebOverlay
         /// LoadHtml via a one-shot bound to the top level - a frame must
         /// neither consume nor use it. Runtimes that report the inline page as
         /// about:blank disarm the one-shot there instead.
+        ///
+        /// A FRAME may always go to about:blank and about:srcdoc. Neither
+        /// loads anything - the document is empty or is the parent's own
+        /// srcdoc markup - and it takes the origin of the document that
+        /// navigated the frame, which is already running here. The browser
+        /// starts an about:blank navigation for every iframe inserted without
+        /// a URL; refusing it warned once per such frame on every page but a
+        /// LoadHtml one, kept a frame emptied with src = 'about:blank' on its
+        /// old page there, and left a srcdoc frame blank on every page (rows
+        /// 288-299). The top level keeps the old rule: about:blank there
+        /// would replace the mod's own page.
         /// </summary>
         private bool isNavigationAllowed(string uri, bool topLevel)
         {
@@ -2225,8 +2236,10 @@ namespace WebOverlay
             {
                 if (topLevel && htmlLoaded)
                     expectInlineNavigation = false;
-                return htmlLoaded;
+                return htmlLoaded || !topLevel;
             }
+            if (!topLevel && uri == "about:srcdoc")
+                return true;
             if (topLevel && expectInlineNavigation && uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
                 expectInlineNavigation = false;
