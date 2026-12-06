@@ -218,13 +218,16 @@ page as the reference. `frame-blank <prefix>` runs only the scenarios whose
 id starts with the prefix (`L:<prefix>` under a `LoadHtml` page) and judges
 nothing. No input, no pixels, no certificate.
 
-`page-refused` (rows 300-312, `Round19.cs`) is a top-level navigation that
+`page-refused` (rows 300-318, `Round19.cs`) is a top-level navigation that
 the page starts itself and the filter refuses, each scenario in an overlay of
 its own with a `Retain` value posted before the first page: on a page of a
 virtual host (to a foreign origin and to `about:blank`), on a `LoadHtml` page
 (to a foreign origin) and, for redirects, on a page of an HTTP server the
 probe runs on `127.0.0.1:47331` (the page's own navigation to a URL that
-redirects to a foreign origin, and the mod's own `Navigate` to it). After the
+redirects to a foreign origin, at once or after holding the redirect for a
+second, and the mod's own `Navigate` to it). While the slow redirect is
+pending the mod asks `IsPageLoaded`, runs a script, posts a ping and answers
+a question the page asked just before it navigated. After the
 refusal it asks `IsPageLoaded`, runs a script, posts a ping and counts the
 page's heartbeats; then the page reloads itself, and the mod names a second
 page that reports whether the `Retain` value reached it. A control without

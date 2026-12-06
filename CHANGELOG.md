@@ -68,12 +68,34 @@ double) stops compiling on every minor that adds a member to the interface.
   or `LoadHtml` with no page shown before, or the replay of a page named
   before the browser existed - which is unchanged. A navigation the page
   started, or a redirect of a navigation that had already started, leaves the
-  target as it was. A redirect refused after its navigation had started still
-  leaves the page on screen called not loaded, with a warning that it did not
-  load, until the next page loads (row 309); that is not changed here.
-  Measured with the probe mode `page-refused` on main before the change and on
-  the change, with two counterproof builds (one that never forgets on a
-  refusal, one that misses the replayed first page). Rows 300-312 (row 297
+  target as it was. Measured with the probe mode `page-refused` on main
+  before the change and on the change, with two counterproof builds (one that
+  never forgets on a refusal, one that misses the replayed first page). Rows
+  300-312 (row 297 recorded the defect).
+
+- When the filter refused a redirect of a navigation the page started itself
+  (a link or `location.href` to a URL whose server answers with a redirect to
+  an origin nobody allowed), the page stayed on screen and kept running, but
+  the overlay called it not loaded until the next page loaded: `IsPageLoaded`
+  was false, sends and scripts waited in the outbox, and the cancelled
+  navigation was reported as "the page did not load (...), web error status
+  14." about the page that was still showing. A redirect can only be refused
+  after its navigation has started, and by then the overlay has stopped
+  calling the old page loaded and has moved on to a new document generation.
+  The page that stays is now the loaded target again as soon as the redirect
+  is refused: what was sent or asked for while the redirect was pending goes
+  to it then, an answer to a question it asked before it navigated still
+  reaches it, and the cancelled navigation is not reported. `PageLoaded` does
+  not fire, because the page never left. While the redirect is pending,
+  `IsPageLoaded` still reads false: the overlay cannot know yet that the
+  redirect will be refused. The mod's own `Navigate` to such a URL is
+  unchanged: it counts as a page that did not load, like any other failed load
+  of the URL the mod asked for (row 310). Measured with the probe mode
+  `page-refused`, which now also holds a redirect for a second, on main before
+  the change and on the change, with three counterproof builds (one that
+  judges the answer to the page's question when the mod gives it instead of
+  when it is sent, one that does not give the page back its document
+  generations, one that does not send what waited). Rows 313-318 (row 309
   recorded the defect).
 
 ### Documentation and probe

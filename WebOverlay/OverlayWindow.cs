@@ -204,6 +204,13 @@ namespace WebOverlay
         // document must not be answered into the next.
         private int documentGeneration;
 
+        // The generation the document on screen began with. Usually the
+        // current one. Older when the page started a navigation and the
+        // filter then refused its redirect: the counter had moved on at the
+        // start, but the document never changed, so every generation from
+        // this one to the current one is still its own (rows 313-318).
+        private int documentFirstGeneration;
+
         // The channel shim is installed asynchronously; the first navigation
         // waits for the browser to confirm it rather than racing it.
         // "Shim" here includes the mod's user scripts, which are registered
@@ -1732,6 +1739,9 @@ namespace WebOverlay
                         + completedId + " (current is " + activeNavigationId + ").");
                     return WebView2Api.S_OK;
                 }
+                // The navigation in flight is over, and whatever it left on
+                // screen is the page now: no redirect of it can come back.
+                pageBeforeNavigation = null;
                 WebView2Api.Method<WebView2Api.GetIntDelegate>(args, WebView2Api.NavCompletedArgs_GetIsSuccess)(
                     args, out int success);
                 if (success != 0)
@@ -2145,6 +2155,8 @@ namespace WebOverlay
                         restoreTarget(before.Value);
                     else if (before.HasValue || modWasWaiting)
                         forgetTarget();
+                    else
+                        keepPageAfterRefusedRedirect(args);
                 }
                 return WebView2Api.S_OK;
             }
@@ -2153,6 +2165,19 @@ namespace WebOverlay
             // page reports completion, or they would vanish into the old one.
             if (topLevel)
             {
+                // The page on screen as it is before this navigation changes
+                // the bookkeeping: if the filter refuses a redirect of the
+                // navigation later, that page stays (see
+                // keepPageAfterRefusedRedirect).
+                var leaving = new PageBeforeNavigation
+                {
+                    PageLoaded = pageLoaded,
+                    NavigationId = activeNavigationId,
+                    HadNavigation = haveActiveNavigation,
+                    FirstGeneration = documentFirstGeneration,
+                };
+                bool pageWasUp = pageReady;
+                bool modsOwn = awaitingNavigationStart || targetBeforeNavigation.HasValue;
                 pageReady = false;
                 pageLoaded = false;
                 // The navigation we asked for has begun, so the next
@@ -2167,10 +2192,26 @@ namespace WebOverlay
                 // recognised as stale below.
                 int idHr = WebView2Api.Method<WebView2Api.GetULongDelegate>(
                     args, WebView2Api.NavArgs_GetNavigationId)(args, out ulong startedId);
+                bool redirect = idHr == WebView2Api.S_OK && haveActiveNavigation
+                    && startedId == activeNavigationId;
                 if (idHr == WebView2Api.S_OK)
                 {
                     activeNavigationId = startedId;
                     haveActiveNavigation = true;
+                }
+                // A redirect keeps what its navigation's start recorded: the
+                // page on screen has not changed since. A new navigation
+                // records it only when the PAGE started it from a page that
+                // had finished loading. The mod's own navigations keep their
+                // rule - refused at a redirect, they are a page that did not
+                // load, like any other failed load of the URL the mod asked
+                // for - and a page still loading has nothing settled to go
+                // back to.
+                if (!redirect)
+                {
+                    leaving.StartedId = startedId;
+                    pageBeforeNavigation = idHr == WebView2Api.S_OK && pageWasUp && !modsOwn
+                        ? leaving : (PageBeforeNavigation?)null;
                 }
                 // Past the point of return: the old page is being left, so
                 // there is nothing to restore it to any more.
@@ -2178,6 +2219,7 @@ namespace WebOverlay
                 // A new top-level document supersedes the one that asked any
                 // question still in flight; see the generation check below.
                 documentGeneration++;
+                documentFirstGeneration = documentGeneration;
                 // And here, not at the call: the page being left is only left
                 // once the browser really starts going somewhere else.
                 if (forgetOnNavigationStart)
@@ -2187,6 +2229,66 @@ namespace WebOverlay
                 }
             }
             return WebView2Api.S_OK;
+        }
+
+        /// <summary>
+        /// What the page on screen was when the page itself started the
+        /// navigation now in flight. Null for the mod's own navigations, for
+        /// one started while the page was still loading, and once the
+        /// navigation is over.
+        /// </summary>
+        private struct PageBeforeNavigation
+        {
+            public ulong StartedId;
+            public bool PageLoaded;
+            public ulong NavigationId;
+            public bool HadNavigation;
+            public int FirstGeneration;
+        }
+
+        private PageBeforeNavigation? pageBeforeNavigation;
+
+        /// <summary>
+        /// The filter refused a redirect of a navigation the page started -
+        /// a link, location.href to a URL whose server answers with a
+        /// redirect to an origin nobody allowed. The navigation had already
+        /// started, so the overlay had called the page not loaded, buffered
+        /// every send and moved the generation on. But a refused redirect
+        /// never replaces the document: the page it started from stays on
+        /// screen and keeps running (measured), and the mod's target never
+        /// changed. So that page is the loaded target again, exactly as when
+        /// the filter refuses the navigation at its start: what was sent
+        /// while the redirect was pending goes to it now, an answer to a
+        /// question it asked before is still its own, and the cancelled
+        /// navigation's completion is the stale one - not "the page did not
+        /// load" about a page that is showing. Before this the overlay called
+        /// the page not loaded until its next load, and up to 1.13.0 it also
+        /// forgot its target there (rows 309, 313-318).
+        /// </summary>
+        private void keepPageAfterRefusedRedirect(IntPtr args)
+        {
+            if (!pageBeforeNavigation.HasValue || !haveActiveNavigation)
+                return;
+            PageBeforeNavigation page = pageBeforeNavigation.Value;
+            int idHr = WebView2Api.Method<WebView2Api.GetULongDelegate>(
+                args, WebView2Api.NavArgs_GetNavigationId)(args, out ulong refusedId);
+            // Only a redirect of the navigation in flight: any other refused
+            // Starting is a navigation of its own that never started, and
+            // the one in flight goes on.
+            if (idHr != WebView2Api.S_OK || refusedId != page.StartedId || refusedId != activeNavigationId)
+                return;
+            pageBeforeNavigation = null;
+            activeNavigationId = page.NavigationId;
+            haveActiveNavigation = page.HadNavigation;
+            documentFirstGeneration = page.FirstGeneration;
+            pageReady = true;
+            pageLoaded = page.PageLoaded;
+            OverlayHost.LogDiagnostic("the filter refused a redirect of the page's own navigation;"
+                + " the page it started from stays and is still the page.");
+            // No PageLoaded and no replay: the page never left, so it has
+            // everything it had - only what waited since the start is owed.
+            if (pageLoaded)
+                flushOutbox();
         }
 
         /// <summary>
@@ -2209,6 +2311,14 @@ namespace WebOverlay
             string actual = originOf(source);
             return expected != null && expected == actual;
         }
+
+        /// <summary>
+        /// Whether a generation belongs to the document now showing: the one
+        /// it began with, or a later one taken by a navigation that started
+        /// from it and was refused at a redirect.
+        /// </summary>
+        private bool isCurrentDocument(int generation) =>
+            generation >= documentFirstGeneration && generation <= documentGeneration;
 
         private static string readString(IntPtr comObject, int slot)
         {
@@ -2556,8 +2666,12 @@ namespace WebOverlay
                 {
                     // The page that asked is gone. Its promise went with it,
                     // and the document now showing is waiting for an answer of
-                    // its own.
-                    if (documentGeneration != asked)
+                    // its own. Only decided here while a page is up: during a
+                    // navigation the asking page may yet stay - the filter
+                    // can still refuse a redirect - so the answer waits in
+                    // the outbox with its generation, and the flush decides
+                    // once the outcome is known (rows 313-318).
+                    if (pageReady && !isCurrentDocument(asked))
                         return;
                     // The generation travels with it: an answer to a question
                     // asked from a parse-time script can still be waiting in
@@ -3332,7 +3446,7 @@ namespace WebOverlay
                 // Bound to a document that has since been replaced: a question
                 // whose asker is gone, or an answer to one. An ordinary send
                 // carries no generation and follows the mod's target as always.
-                if (item.Generation != 0 && item.Generation != documentGeneration)
+                if (item.Generation != 0 && !isCurrentDocument(item.Generation))
                 {
                     answer(item.Result, null);
                     continue;

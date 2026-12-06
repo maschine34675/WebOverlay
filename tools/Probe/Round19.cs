@@ -19,7 +19,10 @@ using WebOverlay;
 // PostOptions.Retain before the first page is named:
 //   V:  a page of a virtual host (https://probe.assets), shown with Navigate
 //   L:  a LoadHtml page
-//   H:  a page of a local HTTP server (http://127.0.0.1:47331), for redirects
+//   H:  a page of a local HTTP server (http://127.0.0.1:47331), for redirects:
+//       /redirect answers 302 to the foreign URL at once, /slow-redirect a
+//       second later, so the mod can send, run a script and answer the
+//       page's question while the redirect is still pending
 //   ctl the same page without any navigation attempt: the control
 //   F:  counterproofs - the mod's OWN first page refused, which must still be
 //       forgotten so the state set up before it reaches the page named next
@@ -38,6 +41,9 @@ internal static partial class NewApi
         public List<string> Warnings = new List<string>();
         public bool LoadedAfter;
         public string ExecAfter = "<not asked>", ExecAgain = "<not asked>", Reloaded = "<not asked>";
+        public string LoadedInWindow = "<not asked>";
+        public volatile string ExecWindow = "<not asked>";
+        public string ExecWindowAtRefusal = "<not asked>";
         public int PageLoadsAfterReload = -1;
 
         public void Add(JsonElement e) { lock (messages) messages.Add(e); }
@@ -59,6 +65,10 @@ internal static partial class NewApi
         public bool CfgAgain => Of("cfg").Any(Again);
         public bool PongFirst => Of("pong").Any(m => !Again(m));
         public bool PongAgain => Of("pong").Any(Again);
+        public bool PongAfter => Of("pong").Any(m => !Again(m) && str(m, "p") == "after");
+        public bool PongWindowFirst => Of("pong").Any(m => !Again(m) && str(m, "p") == "window");
+        public bool PongWindowAgain => Of("pong").Any(m => Again(m) && str(m, "p") == "window");
+        public string Answer => Has("ans") ? str(Of("ans").First(), "v") : "<no answer>";
         public bool ReloadSeen => Of("up").Any(Again);
         public int BeatsAfter => Of("beat").Count(m => !Again(m) && Ms(m) >= 1800);
         public string Page2Cfg => Has("p2") ? str(Of("p2").First(), "cfg") : "<no second page>";
@@ -82,7 +92,10 @@ internal static partial class NewApi
             + " pong=" + PongFirst + " beats>=1.8s=" + BeatsAfter + " (last first-page beat at " + LastFirstBeat + " ms)"
             + " | reload: seen=" + ReloadSeen + " PageLoaded x" + PageLoadsAfterReload + " cfg replayed=" + CfgAgain + " exec=" + ExecAgain
             + " document=" + Reloaded + " pong into it=" + PongAgain
-            + " | second page cfg=" + Page2Cfg + " | first page cfg=" + CfgFirst;
+            + " | second page cfg=" + Page2Cfg + " | first page cfg=" + CfgFirst
+            + (LoadedInWindow == "<not asked>" ? "" : " | while the redirect was pending: IsPageLoaded=" + LoadedInWindow
+                + " script=" + ExecWindowAtRefusal + " (in the end " + ExecWindow + ") pong 'window' first page=" + PongWindowFirst
+                + " reloaded page=" + PongWindowAgain + " | the page's question answered=" + Answer);
     }
 
     private const int PrPort = 47331;
@@ -94,13 +107,18 @@ internal static partial class NewApi
     /// channel, and - unless it is the control - the navigation at 1.5 s.
     /// window.name survives the page's own reload and says which run it is.
     /// </summary>
-    private static string prScript(string target, bool reload) =>
+    private static string prScript(string target, bool reload, bool ask = false) =>
         "var beats = 0, again = window.name === 'pr-again';"
         + " setInterval(function () { beats++; out({ t: 'beat', n: beats, again: again }); }, 200);"
         + " overlay.on('cfg', function (p) { out({ t: 'cfg', p: p, again: again }); });"
         + " overlay.on('ping', function (p) { out({ t: 'pong', p: p, again: again }); });"
         + " out({ t: 'up', again: again, href: location.href });"
         + " if (!again) {"
+        // Asked just before the page's own navigation; the mod answers half
+        // a second later, while the slow redirect is still pending. The
+        // deadline falls before the reload, so no answer reads as <null>.
+        + (ask ? " setTimeout(function () { overlay.request('ask', 'q', 2800).then(function (v) {"
+            + " out({ t: 'ans', v: v === null ? '<null>' : String(v) }); }); }, 1400);" : "")
         + (target == null ? "" : " setTimeout(function () { location.href = " + target + "; }, 1500);")
         + (reload ? " setTimeout(function () { window.name = 'pr-again'; location.reload(); }, 4500);" : "")
         + " }";
@@ -113,9 +131,13 @@ internal static partial class NewApi
     {
         "V:ctl", "V:foreign", "V:blank",
         "L:ctl", "L:foreign",
-        "H:ctl", "H:redirect", "H:mod-redirect",
+        "H:ctl", "H:redirect", "H:slow", "H:mod-redirect",
         "F:early", "F:late",
     };
+
+    // Set when the slow redirect's request arrives: the navigation has
+    // started, and the redirect stays pending for a second from here.
+    private static volatile bool PrSlowHit;
 
     private static HttpListener prServe(Dictionary<string, string> pages)
     {
@@ -128,36 +150,47 @@ internal static partial class NewApi
             {
                 HttpListenerContext ctx;
                 try { ctx = listener.GetContext(); } catch { break; }
-                try
-                {
-                    string path = ctx.Request.Url.AbsolutePath;
-                    if (path == "/redirect")
-                    {
-                        ctx.Response.StatusCode = 302;
-                        ctx.Response.RedirectLocation = PrForeign;
-                        ctx.Response.Close();
-                        continue;
-                    }
-                    string html;
-                    lock (pages) pages.TryGetValue(path, out html);
-                    if (html == null)
-                    {
-                        ctx.Response.StatusCode = 404;
-                        ctx.Response.Close();
-                        continue;
-                    }
-                    byte[] body = Encoding.UTF8.GetBytes(html);
-                    ctx.Response.ContentType = "text/html; charset=utf-8";
-                    ctx.Response.Headers["Cache-Control"] = "no-store";
-                    ctx.Response.OutputStream.Write(body, 0, body.Length);
-                    ctx.Response.Close();
-                }
-                catch
-                {
-                }
+                // Each on its own: the slow redirect must not hold up the rest.
+                ThreadPool.QueueUserWorkItem(_ => prAnswer(ctx, pages));
             }
         }) { IsBackground = true }.Start();
         return listener;
+    }
+
+    private static void prAnswer(HttpListenerContext ctx, Dictionary<string, string> pages)
+    {
+        try
+        {
+            string path = ctx.Request.Url.AbsolutePath;
+            if (path == "/redirect" || path == "/slow-redirect")
+            {
+                if (path == "/slow-redirect")
+                {
+                    PrSlowHit = true;
+                    Thread.Sleep(1000);
+                }
+                ctx.Response.StatusCode = 302;
+                ctx.Response.RedirectLocation = PrForeign;
+                ctx.Response.Close();
+                return;
+            }
+            string html;
+            lock (pages) pages.TryGetValue(path, out html);
+            if (html == null)
+            {
+                ctx.Response.StatusCode = 404;
+                ctx.Response.Close();
+                return;
+            }
+            byte[] body = Encoding.UTF8.GetBytes(html);
+            ctx.Response.ContentType = "text/html; charset=utf-8";
+            ctx.Response.Headers["Cache-Control"] = "no-store";
+            ctx.Response.OutputStream.Write(body, 0, body.Length);
+            ctx.Response.Close();
+        }
+        catch
+        {
+        }
     }
 
     private static string prExec(IWebOverlay overlay, string script, int timeoutMs)
@@ -213,6 +246,10 @@ internal static partial class NewApi
         };
         // Set up before any page is named: it belongs to the first page.
         run.Overlay.Post("cfg", "one", PostOptions.Retain);
+        // The page's question, answered half a second after it arrives.
+        run.Overlay.OnRequest("ask", (payload, reply) =>
+            new Thread(() => { Thread.Sleep(500); reply("answer-" + payload); }) { IsBackground = true }.Start());
+        PrSlowHit = false;
 
         if (kind == 'F')
         {
@@ -231,10 +268,22 @@ internal static partial class NewApi
             string target = name == "foreign" ? "'" + PrForeign + "'"
                 : name == "blank" ? "'about:blank'"
                 : name == "redirect" ? "'/redirect'"
+                : name == "slow" ? "'/slow-redirect'"
                 : null;
             bool reload = name != "mod-redirect";
-            prShow(run, kind, name, fbPage("", prScript(target, reload)), folder, served);
+            prShow(run, kind, name, fbPage("", prScript(target, reload, name == "slow")), folder, served);
             wait(() => run.Has("up") || run.Failed, 20000);
+            if (name == "slow")
+            {
+                // While the redirect is pending: what the overlay says, and a
+                // script and a send from the mod.
+                wait(() => PrSlowHit || run.Failed, 4000);
+                Thread.Sleep(300);
+                run.LoadedInWindow = run.Overlay.IsPageLoaded.ToString();
+                run.ExecWindow = "<pending>";
+                run.Overlay.ExecuteScript("location.href", res => run.ExecWindow = res ?? "<null>");
+                run.Overlay.Post("ping", "window");
+            }
             if (name == "mod-redirect")
             {
                 // The mod's own navigation, allowed, whose redirect is refused.
@@ -248,9 +297,10 @@ internal static partial class NewApi
             Thread.Sleep(name == "mod-redirect" ? 1500 : 300);
 
             run.LoadedAfter = run.Overlay.IsPageLoaded;
+            run.ExecWindowAtRefusal = run.ExecWindow;
             run.ExecAfter = prExec(run.Overlay, "location.href", 1200);
             run.Overlay.Post("ping", "after");
-            wait(() => run.PongFirst, 1200);
+            wait(() => run.PongAfter, 1200);
 
             if (reload)
             {
@@ -336,12 +386,35 @@ internal static partial class NewApi
                 p.Other(blocked).Count == 0, "other warnings=" + fmt(p.Other(blocked)));
         }
 
-        // ---- a redirect refused after the navigation had started ----
-        foreach (string id in new[] { "H:redirect", "H:mod-redirect" })
-            measured("PR8 [" + id + "] " + (id == "H:redirect"
-                    ? "the page goes to a URL of its own server that redirects to an origin nobody allowed"
-                    : "the mod's own Navigate to a URL that redirects to an origin nobody allowed"),
-                r[id].Facts);
+        // ---- the page's own navigation, allowed, refused at its redirect ----
+        foreach (string id in new[] { "H:redirect", "H:slow" })
+        {
+            PrRun p = r[id];
+            string own = PrH + "/" + id.Substring(2) + ".html";
+            check("PR10 [" + id + "] the redirect to " + PrForeign + " is refused, once, with the warning naming it, and nothing else is logged - no \"did not load\" about the page that stayed",
+                p.CfgFirst && p.Warnings.Count(w => w.StartsWith("blocked navigation to " + PrForeign)) == 1 && p.Other(PrForeign).Count == 0,
+                "warnings=" + p.WarningText);
+            check("PR11 [" + id + "] afterwards the page that stayed is the loaded target: IsPageLoaded true, ExecuteScript runs on it and answers its URL, a Post reaches it, its heartbeats keep reaching the mod",
+                p.LoadedAfter && p.ExecAfter == "\"" + own + "\"" && p.PongAfter && p.BeatsAfter >= 8,
+                "IsPageLoaded=" + p.LoadedAfter + " exec=" + p.ExecAfter + " pong=" + p.PongAfter + " heartbeats from 1.8 s to the reload=" + p.BeatsAfter);
+            check("PR12 [" + id + "] its own reload is a reload of the target - PageLoaded fires again (twice in all, none for the refusal), the retained value is replayed, a script runs - and the mod's next page does not hear that value",
+                p.PageLoadsAfterReload == 2 && p.ReloadSeen && p.CfgAgain && p.Reloaded.StartsWith("\"number")
+                && p.ExecAgain == "\"" + own + "\"" && p.Page2Cfg == "none",
+                "PageLoaded x" + p.PageLoadsAfterReload + " reload seen=" + p.ReloadSeen + " cfg replayed=" + p.CfgAgain
+                + " document=" + p.Reloaded + " exec=" + p.ExecAgain + " second page cfg=" + p.Page2Cfg);
+        }
+        PrRun slow = r["H:slow"];
+        check("PR13 [H:slow] a script and a Post the mod sends while the redirect is pending reach the page that stayed as soon as the redirect is refused - not its reload",
+            slow.ExecWindowAtRefusal == "\"" + PrH + "/slow.html\"" && slow.PongWindowFirst && !slow.PongWindowAgain,
+            "script answered by the refusal=" + slow.ExecWindowAtRefusal + " (in the end " + slow.ExecWindow + "), pong 'window' in the page that stayed="
+            + slow.PongWindowFirst + ", in its reload=" + slow.PongWindowAgain);
+        check("PR14 [H:slow] the page's question, asked just before its navigation and answered by the mod while the redirect is pending, gets its answer",
+            slow.Answer == "answer-q", "answer=" + slow.Answer);
+        measured("PR15 [H:slow] IsPageLoaded while the redirect is pending", "IsPageLoaded=" + slow.LoadedInWindow);
+
+        // ---- the mod's own navigation refused at its redirect: a page that did not load ----
+        measured("PR8 [H:mod-redirect] the mod's own Navigate to a URL that redirects to an origin nobody allowed",
+            r["H:mod-redirect"].Facts);
 
         // ---- counterproofs: the mod's own first page refused is still forgotten ----
         foreach (string id in new[] { "F:early", "F:late" })

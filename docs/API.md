@@ -1089,7 +1089,7 @@ replaces yours and is the target as long as it is on your origin (after
 refuses it, the navigation never starts: the page stays on screen and keeps
 running, the filter logs "blocked navigation to ..." once, and the page is
 still your target. Measured with the probe mode `page-refused` on a page of a virtual
-host, a `LoadHtml` page and a page of a local server (rows 300-312):
+host, a `LoadHtml` page and a page of a local server (rows 300-318):
 
 - **Everything still works afterwards.** `IsPageLoaded` stays true,
   `ExecuteScript` and `Post` reach the page, the page's own messages reach
@@ -1101,13 +1101,21 @@ host, a `LoadHtml` page and a page of a local server (rows 300-312):
   document. This is the same with or without a refused navigation. A page
   that has to survive its own reload (F5, `location.reload()`) belongs on a
   virtual host.
-- **A redirect the filter refuses** (your server answers a request with a
-  redirect to an origin nobody allowed) is refused after the navigation has
-  started, so the overlay has already stopped calling the old page loaded.
-  The old page stays on screen and keeps running, but `IsPageLoaded` is
-  false, sends and scripts wait in the outbox, and a warning says the page
-  did not load. This lasts until the next page loads: the page's own reload
-  or your next `Navigate` or `LoadHtml`.
+- **A redirect the filter refuses** (your server answers a request of the
+  page with a redirect to an origin nobody allowed) can only be refused after
+  the navigation has started. While the redirect is pending, `IsPageLoaded`
+  is false and sends and scripts wait in the outbox, because the overlay
+  cannot know yet that the page will stay. Once the filter refuses the
+  redirect, the page that stayed is your loaded target again: `IsPageLoaded`
+  is true, what waited is sent to it right away, and your answer to a
+  question the page asked before it navigated still reaches it. No
+  `PageLoaded` fires, because the page never left.
+- **Your own `Navigate` to a URL that redirects that way** is a page that
+  did not load, like any failed load: the warning "the page did not load
+  (...)" names the URL you asked for, `IsPageLoaded` stays false and sends
+  wait for a page that loads. The old page stays visible, but it is no
+  longer your target, and its `Retain` values were dropped when your
+  navigation started, as for every retarget.
 - **Up to 1.13.0** the overlay forgot its target when the filter refused a
   navigation the page started. The page stayed on screen and kept running,
   but `ExecuteScript` answered null and `Post` was dropped, both with "the
@@ -1115,7 +1123,9 @@ host, a `LoadHtml` page and a page of a local server (rows 300-312):
   were dropped as "dropped a message from about:blank.", and its reload was
   refused. A page of a virtual host lost `PageLoaded` and its `Retain`
   values on its next reload. Your next page was counted as a first page, so
-  it received the `Retain` values meant for the page before it.
+  it received the `Retain` values meant for the page before it. A refused
+  redirect of the page's own navigation also left `IsPageLoaded` false and
+  a warning that the page did not load.
 
 ## What pages share
 
