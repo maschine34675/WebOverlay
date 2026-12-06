@@ -31,6 +31,8 @@ using WebOverlay;
 // C2d 209, C2e 210, C3 211, C3b 212, C4 213, C4b 214, C5 215, C6 216, C6c 217,
 // C7 218, C8 219, M0 220, M1 221, M2 222, M3 223, M4 224, M5 225, M6 226,
 // C9 267.
+// The cert-iframe mode (Round17.cs) reuses CertServer below and adds pages and
+// request heads to it; rows 277 onward.
 //
 // The rows that matter for the browser's memory of an accepted certificate
 // (M rows) are order-dependent on purpose: each earlier scenario uses a
@@ -54,6 +56,13 @@ internal sealed class CertServer : IDisposable
     public int HandshakeFailures => Volatile.Read(ref handshakeFailures);
     public int RequestCount => requests.Count;
     public bool Saw(string path) => requests.Contains(path);
+    public int Count(string path) => requests.Count(r => r == path);
+
+    /// <summary>Extra pages (path to HTML) a mode adds, served before the built-in routes (cert-iframe).</summary>
+    public readonly ConcurrentDictionary<string, string> HtmlRoutes = new ConcurrentDictionary<string, string>();
+
+    /// <summary>The request head of the last request for each path, as the browser sent it (cert-iframe reads Sec-Fetch-Dest from it).</summary>
+    public readonly ConcurrentDictionary<string, string> Heads = new ConcurrentDictionary<string, string>();
 
     /// <summary>What a page of this server reports about it, as the JSON the page posts.</summary>
     public string CrossTarget;
@@ -152,6 +161,7 @@ internal sealed class CertServer : IDisposable
                         return;
                     string path = head.Split(' ')[1];
                     requests.Enqueue(path.Split('?')[0]);
+                    Heads[path.Split('?')[0]] = head;
                     respond(tls, path.Split('?')[0]);
                 }
             }
@@ -185,6 +195,11 @@ internal sealed class CertServer : IDisposable
     {
         string type = "text/html; charset=utf-8";
         byte[] body;
+        if (HtmlRoutes.TryGetValue(path, out string extra))
+        {
+            send(tls, "200 OK", type, Encoding.UTF8.GetBytes(extra));
+            return;
+        }
         switch (path)
         {
             case "/":

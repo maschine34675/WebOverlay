@@ -86,7 +86,7 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `downloads`, `flood`, `trypost`, `share`, `visibility-result`, `drag`,
 `bounds-early`, `keys`, `hud-focus`, `cursor-image`, `cursor-image-real`,
 `shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
-`channels-shim`, `user-scripts`, `cert-accept`, `hud-handback`,
+`channels-shim`, `user-scripts`, `cert-accept`, `cert-iframe`, `hud-handback`,
 `script-dialogs`, `page-facts`.
 Running the program with no mode, or with `normal`, takes the normal path:
 create, load, render, message back. A name that is not a mode prints `FAIL
@@ -178,6 +178,29 @@ reached the server. The memory rows (220-226) are order-dependent on purpose:
 each earlier scenario has a certificate of its own, so the browser has nothing
 cached when its row runs, and the second-browser rows come last because that
 browser then exists. The servers are stopped at the end. No input of any kind.
+
+`cert-iframe` (rows 277-287, `Round17.cs`) is the case of a mod that shows the
+self-signed server's own web page as a cross-origin iframe inside a page of its
+own: the `cert-accept` TLS server (one certificate per scenario, in memory, a
+page, a script, an image, a `fetch` resource and an `EventSource` stream, and
+the request heads) with a frame page added. Parents: a `LoadHtml` page (opaque
+origin), a page of a virtual host (`https://probe.assets`) and a transparent HUD
+with `Interactive = false`, run last because a HUD makes the next windowed
+overlay start a second browser. It checks that the frame loads when the
+authority is accepted and does not when it is only in `AllowedOrigins` (the
+second server has its own certificate, so the browser has nothing cached for
+it), the frame's script, image, `fetch` and `EventSource`, `UserScripts`
+(`Origins`, `TopFrameOnly`, `"null"`) in the frame and the opaque parent, and
+`postMessage` both ways with exact target origins and `e.origin`/`e.source`
+checks. Printed as measurements, because they are the browser's behaviour and
+not a promise of the library: whether the page shim exists in the frame and what
+`overlay.send` from it does, what `localStorage`, `sessionStorage` and a cookie
+do in the frame (after the parent reloads it and in a new overlay), and what
+the library logs. Every check that needs a certificate accepted also requires
+the library's own "accepted the certificate" line for that server, so a
+certificate the browser remembered cannot make it pass. A line starting
+`INCONCLUSIVE` says why a part could not be judged (for example no composed HUD)
+and is not a PASS. The mode exits non-zero on `FAIL`. No input of any kind.
 
 `shape-early` is `SetShape` before the window exists (rows 141-146), the way
 `bounds-early` is `SetBounds`: the overlay thread is held so the call really

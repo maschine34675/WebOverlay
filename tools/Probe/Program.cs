@@ -180,6 +180,7 @@ internal static class Program
             case "hud-clickthrough-real": NewApi.HudClickThroughReal(); return;
             case "user-scripts": NewApi.UserScriptsProbe(); return;
             case "cert-accept": NewApi.CertAccept(); return;
+            case "cert-iframe": NewApi.CertIframe(); return;
             case "hud-handback": NewApi.HudHandBack(); return;
             case "script-dialogs": NewApi.ScriptDialogs(); return;
             case "page-facts": NewApi.PageFacts(); return;

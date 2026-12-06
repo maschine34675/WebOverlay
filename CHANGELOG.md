@@ -17,6 +17,14 @@ double) stops compiling on every minor that adds a member to the interface.
 
 ## [Unreleased]
 
+- Documentation and probe only, no library change: a new probe mode
+  `cert-iframe` (rows 277-287) measures a cross-origin iframe of an accepted
+  self-signed server inside a `LoadHtml` page, a virtual-host page and a
+  transparent HUD; `docs/API.md` states what was measured (the frame loads, the
+  user scripts reach it, `localStorage` throws under a `LoadHtml` parent and
+  works under a virtual-host parent, `overlay.send` from inside the frame does
+  not reach the mod).
+
 ## [1.13.0]
 
 ### Forge version notes

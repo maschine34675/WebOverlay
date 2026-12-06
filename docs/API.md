@@ -480,6 +480,19 @@ new OverlayOptions
   with that frame's own `window`. `TopFrameOnly = true` limits it to the
   top-level document. Without a restriction a script - and `window.overlay`
   with it - also runs in third-party iframes the page embeds.
+  Measured for a cross-origin iframe of an accepted self-signed server
+  (`https://127.0.0.1:<port>`, see
+  [Accepting a self-signed certificate](#accepting-a-self-signed-certificate))
+  embedded in a `LoadHtml` page, in a page of a virtual host and in a
+  transparent HUD (rows 280 and 283): a script with `Origins` = that origin
+  runs in the frame before the frame's own inline script, after the
+  unrestricted script before it in the array; a `TopFrameOnly` script does not
+  run there; a script with `Origins` = `["null"]` runs in the opaque parent and
+  not in the frame. The page shim runs in that frame as well - `window.overlay`
+  and `window.chrome.webview` exist - but `overlay.send` and
+  `chrome.webview.postMessage` called from inside it did not reach the mod, and
+  the library logged nothing about it (row 281). The frame talks to the page
+  that embeds it with `postMessage`, and that page forwards with `overlay.send`.
 - **Origins.** `Origins` lists `scheme://host[:port]` entries (http or https;
   case, a trailing path and a default port are ignored, an internationalised
   host is compared as punycode, an IPv6 literal in brackets as `http://[::1]:8080` (written the way the browser writes it, whatever spelling the runtime's `Uri` gives),
@@ -588,6 +601,53 @@ new OverlayOptions
   logs one warning that the option has no effect. Gate on the runtime, not only
   on the library version, if the page cannot work without it.
 - **Copy.** The array and its entries are copied at `Create`.
+
+### A frame of an accepted server inside your own page
+
+A mod that shows the server's own web page inside a page of its own (an iframe
+instead of a proxy) was measured with a server of the probe's own, one
+certificate per scenario, rows 277-287 (`cert-iframe`):
+
+- **It loads.** A page loaded with `LoadHtml` (opaque origin), a page of a
+  `VirtualHosts` host and a transparent HUD with `Interactive = false` all
+  embedded `<iframe src="https://127.0.0.1:<port>/...">` when that authority is
+  in `AllowedOrigins` and `AcceptCertificates` with the right pin. The frame's
+  own script, image, `fetch` and `EventSource` worked, and the library logged
+  the pinned acceptance for it (rows 277, 279, 283, 284).
+- **Without the entry it does not.** A frame of a server in `AllowedOrigins`
+  but not in `AcceptCertificates` showed nothing: no request reached the server
+  and the page got no message from it. The parent's iframe `load` event still
+  fired once (the browser's error page), so do not take `load` as proof that the
+  server's page is there; have the frame announce itself (row 278).
+- **Storage depends on the parent.** Under a `LoadHtml` parent, reading
+  `window.localStorage` and `sessionStorage` in the cross-origin frame throws
+  `SecurityError` (a cookie set with `SameSite=None; Secure` could be read back
+  in the same document), so a page of the server that keeps its state in
+  `localStorage` loses it there. Under a parent served from `VirtualHosts`
+  (`https://<host>`) `localStorage` worked, and its value was still there after
+  the parent set the frame's `src` again and in the frame of a new overlay
+  (rows 282 and 285). If the frame needs storage, serve the parent from a
+  virtual host.
+- **Messages.** An opaque parent can only be addressed with the target origin
+  `'*'` (`postMessage(x, 'null')` throws `SyntaxError`); the frame checks the
+  parent with `e.source === parent` and `e.origin === 'null'`. The parent
+  addresses the frame with its exact origin and checks `e.origin` and
+  `e.source` of what it receives. A message sent with a wrong target origin was
+  not delivered in either direction, and a message the parent posted to
+  itself was rejected by such a check (rows 286 and 287). `overlay.send` called
+  inside the frame did not arrive at the mod (row 281); the probe did not
+  separate the library dropping it from the browser not delivering it.
+- **A virtual-host parent with an iframe logs a warning.** The library wrote
+  "blocked navigation to about:blank." once per frame build (row 284); the
+  frame loaded and worked. A `LoadHtml` parent and a virtual-host page without
+  any iframe logged nothing of the kind. The control has no iframe at all, so
+  it does not separate "an iframe on a virtual-host page" from "an iframe to
+  another origin"; the cause was not examined. The statement that setting
+  `src` again added no warning comes from reading the live console lines, not
+  from an asserted probe check.
+- As with any accepted certificate, the browser's memory of it is shared (next
+  section): a counter-proof for a frame needs a server whose certificate
+  nothing in the browser session accepted before.
 
 ### What the browser remembers - a security property
 
@@ -974,7 +1034,11 @@ and a probe row (rows 246-251, `page-facts`):
   `top.overlay.send(...)` from a same-origin frame arrives (row 249), or
   `parent.postMessage` to a listener the top document relays. A frame of
   another origin cannot reach `top.overlay` at all - the browser's own rule,
-  not measured here.
+  not measured here. What was measured for such a frame (the self-signed
+  server's page, rows 277-287): its own `window.overlay` exists, but its
+  `overlay.send` and `chrome.webview.postMessage` did not reach the mod and
+  nothing was logged (row 281), so it too talks through `postMessage` to
+  the top document, which forwards.
 - A page without frames needs none of this. (User scripts, see
   [User scripts](#user-scripts), run in each frame too unless `TopFrameOnly`
   says otherwise.)
