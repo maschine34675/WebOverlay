@@ -135,7 +135,7 @@ Requires the Anvil-WebOverlay library (install its zip first).
 In game: F10 toggles an interactive panel, F11 a transparent click-through
 HUD, F8 an interactive glass panel, F7 a Three.js WebGL cube following the
 player camera. The glass panel (1.13.0) has an image cursor on its buttons, lets
-the mouse through to the game while the game holds it, and F6 forces that
+the mouse through to the game while the game holds it, and F9 forces that
 click-through and releases it again.
 DemoPlugin.cs is the reference source for using the library from a mod;
 cube.html is the Three.js page (the DLL embeds it together with three.min.js,

@@ -198,7 +198,7 @@ above, **F11** a click-through transparent HUD, **F8** an interactive glass
 panel, and **F7** a Three.js WebGL cube that follows the player camera. The
 glass panel also shows what an interactive HUD can do: an image
 cursor on its buttons, the mouse passing through it while the game holds the
-mouse (`ClickThroughWhileGameHoldsMouse`), and **F6**, which forces that
+mouse (`ClickThroughWhileGameHoldsMouse`), and **F9**, which forces that
 click-through with `SetClickThrough` and releases it again. Its
 source, [`WebOverlay.Demo/DemoPlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo/DemoPlugin.cs),
 is the reference consumer - every pattern in it is there because something

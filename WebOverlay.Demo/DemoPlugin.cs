@@ -17,7 +17,7 @@ namespace WebOverlay.Demo
     /// the game pushes a live value back every second; the panel also shows
     /// how to read a value back out of the page. F11 toggles the
     /// click-through HUD, F8 the interactive glass panel (image cursor on its
-    /// buttons, the mouse passing through while the game holds it, F6 to force
+    /// buttons, the mouse passing through while the game holds it, F9 to force
     /// that), and F7 a Three.js WebGL cube that follows the player camera.
     /// </summary>
     [BepInPlugin("com.anvil.weboverlay.demo", "Anvil-WebOverlayDemo", Branding.PluginVersion)]
@@ -54,7 +54,7 @@ namespace WebOverlay.Demo
                 "Shows the interactive glass panel demo: real transparency AND clickable HTML.");
             cubeKey = this.Config.Bind("Demo", "Toggle 3D cube", new KeyboardShortcut(KeyCode.F7),
                 "Shows the Three.js demo: a WebGL compass cube following the player camera.");
-            glassThroughKey = this.Config.Bind("Demo", "Force glass click-through", new KeyboardShortcut(KeyCode.F6),
+            glassThroughKey = this.Config.Bind("Demo", "Force glass click-through", new KeyboardShortcut(KeyCode.F9),
                 "Flips IWebOverlay.SetClickThrough on the glass panel: forced, the mouse passes through it " +
                 "whatever the cursor does; released, the panel follows its automatic rule again.");
         }
@@ -216,7 +216,7 @@ namespace WebOverlay.Demo
                 Transparent = true,
                 Interactive = true,
                 Width = 400,
-                Height = 330,
+                Height = 360,
                 // Take the library palette, so this panel looks like the rest
                 // without repeating hex values.
                 InjectTheme = true,
@@ -548,7 +548,7 @@ namespace WebOverlay.Demo
   <div id='through'>click-through: only while the game holds the mouse</div>
   <p class='note'>The buttons show an image cursor. While you look around in a raid
   (cursor locked) the mouse goes through this panel to the game; with the cursor
-  free it clicks. The hotkey ""Force glass click-through"" (F6 by default) forces
+  free it clicks. The hotkey ""Force glass click-through"" (F9 by default) forces
   click-through whatever the cursor does - then the buttons cannot be clicked;
   press it again to release. Both need the composition view; without it this
   panel is not created.</p>

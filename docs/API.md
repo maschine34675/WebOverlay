@@ -127,7 +127,7 @@ hold the shared thread while it runs.
 | `DevTools` | false | Allow F12 developer tools and browser accelerator keys. |
 | `Opacity` | 1.0 | Whole-window fade, 0.15-1.0. |
 | `Transparent` | false | HUD: unpainted pixels show the game (see [RECIPES.md](RECIPES.md#translucency-and-huds)). |
-| `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). The keyboard and the foreground stay with the game; before 1.13.0 a click took them. A file input in the page is the exception, as are the other popups of the browser: see [Popups, file inputs and DevTools](#popups-file-inputs-and-devtools-in-an-interactive-hud). The cursor over it is the one the page asks for, CSS image cursors included since 1.13.0; `cursor: none` is not honoured (see [The mouse cursor](#the-mouse-cursor)). |
+| `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). The keyboard and the foreground stay with the game; before 1.13.0 a click took them. A file input in the page is the exception, as are the other popups of the browser: see [Popups, file inputs and DevTools](#popups-file-inputs-and-devtools-in-an-interactive-hud). The cursor over it is the one the page asks for, CSS image cursors included since 1.13.0; `cursor: none` and a fully transparent image cursor are not honoured: the cursor cannot be hidden over an interactive HUD (see [The mouse cursor](#the-mouse-cursor)). |
 | `AllowedOrigins` | null | Extra origins allowed for navigation and messages. |
 | `RememberBounds` | true | Reopen at the position and size the player left the window at, across sessions. |
 | `PersistenceKey` | assembly/title | Storage key for the remembered bounds. |
@@ -654,7 +654,7 @@ hosted:
 | Window | Who sets the cursor | What the page can ask for |
 |---|---|---|
 | A window (`Transparent` false) | The browser, from the child window it lives in. The library does nothing. | Whatever the browser does itself. |
-| An interactive HUD (`Transparent` and `Interactive`) | The library, on `WM_SETCURSOR`: a composed browser cannot set a cursor on its own. | System cursors (`pointer`, `text`, ...) and CSS image cursors - `cursor: url(...) x y` with their hotspot. `cursor: none` is not honoured: the arrow shows. A fully transparent image cursor may hide the cursor, unproven so far (see below). |
+| An interactive HUD (`Transparent` and `Interactive`) | The library, on `WM_SETCURSOR`: a composed browser cannot set a cursor on its own. | System cursors (`pointer`, `text`, ...) and CSS image cursors - `cursor: url(...) x y` with their hotspot. `cursor: none` is not honoured: the arrow shows. Neither is a fully transparent image cursor: the arrow shows. The cursor cannot be hidden over an interactive HUD (see below). |
 | A display-only HUD (`Transparent`, not `Interactive`) | Nobody: it is click-through, the mouse never reaches it, and the cursor is the game's. | - |
 
 Before 1.13.0 an interactive HUD showed only the system cursors; an image
@@ -677,18 +677,23 @@ What to expect from the page's side, measured on runtime 158 (rows 130-140):
   that hid the cursor for it left the player without a cursor over the whole
   page. Neither answer tells `none` from "the browser has not said
   anything yet", so the arrow is the only answer that is right in both cases.
-- **Hiding the cursor over an interactive HUD: a fully transparent image
-  cursor.** `cursor: url(data:image/png;base64,...) 0 0, auto` with a PNG
-  whose pixels are all transparent is an ordinary image cursor to the
-  browser, announced and withdrawn like any other, and what the player sees
-  is nothing. **Not measured yet:** the probe rows (`CI14`-`CI17`,
-  `CIR6`, `CIR7`, rows 269-274) were written for this and the posted-move ones
-  could not be judged on the machine they were written on, where no image
-  cursor was ever announced; the real-mouse ones have not run. Until they
-  have, treat it as the likely way to hide the cursor, not a proven one - and
-  note that `CIR7`, the way back to the plain page, is the check the `none`
-  hide failed. If it fails, hiding the cursor over an interactive HUD is not
-  possible.
+- **A fully transparent image cursor does not hide it either; the HUD shows the
+  arrow.** `cursor: url(data:image/png;base64,...) 0 0, auto` with a PNG
+  whose pixels are all transparent was the other candidate. Measured on runtime
+  158.0.4370.61 on a real desktop (rows 269-274, `CI14`-`CI16`, `CIR6`,
+  `CIR7`): the browser reports it exactly like `none`:
+  `get_Cursor` names no handle, system id 0. `CursorChanged` fires on entering
+  the element, but the way back to the plain page was not announced (`CI17`).
+  The library cannot tell the two apart from anything other than the page's
+  CSS, and answers both with the arrow; the player sees the arrow over the
+  element. Image cursors with
+  visible pixels work (`CIR1`, `CIR2`).
+- **The cursor cannot be hidden over an interactive HUD.** Neither `none` nor a
+  transparent image gets the browser to hand over something that means "show
+  nothing", and the way back from `none` is not reported at all (measured with
+  a real mouse, row 140, `CIR4`), so a hide would stay once the pointer had
+  left the element. A page that wants no cursor can only draw its own pointer
+  next to the arrow.
 - The browser announces a cursor change with some delay - about 350 ms here
   with posted mouse moves - and the HUD shows what it last announced. With
   posted moves the browser did not always announce the move from an image

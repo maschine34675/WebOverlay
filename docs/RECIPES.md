@@ -337,9 +337,10 @@ anything for a mod that does not use it.
   relying on the pin.
 - **Image cursors in an interactive HUD.** `cursor: url(...) x y` works there
   now. `cursor: none` is not honoured and shows the arrow (row 140, `CIR4`: the
-  browser never reports the way back from it). A fully transparent image cursor
-  may hide the cursor, but that is unproven until `CIR6` and `CIR7` have run
-  (rows 273-274); if they fail, hiding it is not possible. Measured limits: the
+  browser never reports the way back from it), and neither is a fully
+  transparent image cursor: the browser reports it like `none` and the arrow
+  shows (`CIR6`). The cursor cannot be hidden over an interactive HUD; image
+  cursors with visible pixels work (`CIR1`, `CIR2`). Measured limits: the
   browser announces a change after about 350 ms with posted mouse moves, and
   under fast movement it may name an image it has already freed (the HUD then
   shows the arrow). See [API.md](API.md).

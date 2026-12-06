@@ -24,18 +24,15 @@ double) stops compiling on every minor that adds a member to the interface.
 - Clicking a button on an interactive overlay in a raid no longer leaves you
   unable to move until you click back into the game.
 - Overlays show the mouse cursor their page asks for, including custom image
-  cursors.
+  cursors. Known limit: an interactive overlay cannot hide the mouse cursor.
+  A page that asks for a hidden cursor gets the arrow.
 - Overlays that mods leave floating over the game can now let the mouse
   through while you look around and take clicks while the cursor is free.
 - Closing or hiding an overlay no longer pulls the game to the front when the
   overlay was not in front itself, for example over another application.
-- Mods can start an overlay hidden, load a server with a self-signed
-  certificate without a proxy, and run their own scripts in a page. Mods that
-  worked around these can drop the workaround and require this version.
-- Errors in a mod's page scripts now show up in the page's error output
-  instead of vanishing. Behaviour change: a list sent from a page now reaches
-  its mod as JSON text instead of comma-separated text, so a mod that parsed
-  the old form has to be updated.
+- Mod authors get new options and clearer error messages from overlay pages.
+  One change to the messages a page sends to its mod may need a mod update;
+  the mod's author will know.
 - Known limit: a click on a file input in an overlay opens the system file
   dialog, which takes the keyboard from the game until it is closed.
 
@@ -65,7 +62,9 @@ behaviour from 1.12.0 code: it should require 1.13.0.
   sees the errors its handlers always threw.
 - Image cursors now take effect over an interactive HUD (see Fixed): a page
   that set one and relied on the arrow showing anyway now shows the image.
-  `cursor: none` does not: it still shows the arrow, as before 1.13.0.
+  `cursor: none` and a fully transparent image cursor do not: they show the
+  arrow, as before 1.13.0. The cursor cannot be hidden over an interactive
+  HUD.
 
 ### Added
 
@@ -162,10 +161,10 @@ behaviour from 1.12.0 code: it should require 1.13.0.
   cursor (a data: URL PNG with a hotspot and the `pointer` keyword as
   fallback); the panel is created with `ClickThroughWhileGameHoldsMouse`, so
   looking around in a raid works over it and it takes clicks while the cursor
-  is free; and a new hotkey, "Force glass click-through" (F6 by default), flips
-  `IWebOverlay.SetClickThrough` on it and tells the page. The switch is a
-  hotkey and not a button because a forced panel cannot be clicked. The panel
-  explains all of this in its own text. No library change; the demo needs
+  is free; and a new hotkey, "Force glass click-through" (F9 by default,
+  configurable), flips `IWebOverlay.SetClickThrough` on it and tells the page.
+  The switch is a hotkey and not a button because a forced panel cannot be
+  clicked. The panel explains all of this in its own text. No library change; the demo needs
   1.13.0 anyway, as its dependency names the library's exact version.
 
 ### Fixed
@@ -225,10 +224,11 @@ between and never published; its two entries are the first two here.)
   hid the cursor for it, and measured with a real mouse (row 140, `CIR4`,
   runtime 158.0.4370.61) the browser went on giving that answer after the
   pointer was back on the plain page, which left the player with no cursor
-  over the HUD. Whether a fully transparent image
-  cursor can hide it is not proven (rows 269-274, not yet judged; see
-  `docs/API.md`). A call that fails keeps
-  the old path.
+  over the HUD. A fully transparent image cursor does not hide it either:
+  measured on a real desktop (rows 269-274), the browser reports it like
+  `none` (no handle, system id 0) and the player sees the arrow. The cursor
+  cannot be hidden over an interactive HUD; see `docs/API.md`. A call that
+  fails keeps the old path.
   The window answers only over its client area now; elsewhere the system
   does. Only interactive HUDs are affected: a display-only HUD is
   click-through and never asked for a cursor, and a window with a frame
@@ -293,9 +293,12 @@ between and never published; its two entries are the first two here.)
   unchanged build, Windows' own rule hands an owned window's front to its owner
   when it goes, so the HUD rows (227, 230) pass there too: the explicit call
   makes that independent of what else is in the z-order, it is not what fixes a
-  failure that was seen. Rows 227-238 and 263-264 (237 needs real input and is
-  written, not run). The HUD half is a defensive change: no failing baseline exists for
-  it on this machine. A mod that guarded its own `Hide` against pulling the game
+  failure that was seen. Rows 227-238 and 263-264 (237 needs real input; it ran
+  on a second machine with a real desktop and passed in both passes). The HUD
+  half is a defensive change: no failing baseline exists for it, on either
+  machine. The panel's owned window (row 238, `HB11`) is the part that did
+  fail on a real desktop, against the first 1.13.0 build; it is fixed in this
+  release. A mod that guarded its own `Hide` against pulling the game
   to the front can drop that once it requires 1.13.0.
 
 - **Bounded log lines for what a page can trigger.** A certificate error of
@@ -340,10 +343,10 @@ between and never published; its two entries are the first two here.)
   it was created with. Only these two bits are written, only when what is
   wanted changes, and never again per frame. A mod that sets them itself on our
   window meanwhile is not corrected until the library's own wish changes, so
-  it should move to this API and stop. Whether the picture stays after the
-  switch was not judged on the machine these rows ran on (its desktop is not
-  composited); `hud-clickthrough` reports that row `INCONCLUSIVE` until it is
-  run on one.
+  it should move to this API and stop. The picture stays through the switch
+  and back: measured on a second machine with a composited desktop (row 158);
+  on a desktop that is not composited `hud-clickthrough` reports that row
+  `INCONCLUSIVE`.
 - Measured with `AcceptCertificates`: the browser remembers "always allow" for
   a host and a certificate for the rest of its session, and the memory is not
   the overlay's. A second overlay of the same browser loads the same server

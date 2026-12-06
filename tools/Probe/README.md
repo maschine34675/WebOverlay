@@ -139,10 +139,13 @@ with a CSS image cursor, a system cursor, `cursor: none` (answered with the
 arrow) and a fully transparent image cursor, driven by
 `WM_MOUSEMOVE` posted to the overlay window, and what `WM_SETCURSOR` then
 sets read on the overlay thread - no real input. `cursor-image-real` is the
-same page under the real mouse (`SetCursorPos`, rows 140 and 273-274) and is for a person
-at a desktop; do not start it from a script. On a VM whose desktop is not
-composited the image-cursor rows (`CI4`-`CI7`, `CI14`-`CI17`) can fail on the
-unchanged build too: no image cursor is announced there.
+same page under the real mouse (`SetCursorPos`, rows 140 and 273-274) and is
+for a person at a desktop; do not start it from a script. On a VM whose desktop is not
+composited the image-cursor rows (`CI4`-`CI7`, `CI11`, `CI12`) can fail on the
+unchanged build too: no image cursor is announced there, so that VM cannot judge
+them. The second machine (real desktop, runtime 158.0.4370.61) did: on
+2026-12-06 (build 03c4b2f) it passed every check of `cursor-image`
+including those, and all of `cursor-image-real` (`CIR1`-`CIR7`).
 
 `channels-shim` is the page shim, `window.overlay` (rows 169-179): delivery to
 handlers that remove themselves, errors thrown by handlers and responders

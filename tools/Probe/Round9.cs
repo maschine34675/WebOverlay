@@ -112,116 +112,6 @@ internal static partial class NewApi
                 return Convert.ToBase64String(stream.ToArray());
             }
         }
-
-        /// <summary>
-        /// Counts what a cursor would draw: pixels with a non-zero alpha and
-        /// pixels with a non-zero colour, in the colour bitmap of its ICONINFO
-        /// read as 32 bits per pixel. False when the bitmap cannot be read.
-        /// </summary>
-        private static bool pixelsOf(IntPtr cursor, out int width, out int height, out int alphaPixels, out int colourPixels)
-        {
-            width = height = alphaPixels = colourPixels = 0;
-            if (cursor == IntPtr.Zero || !GetIconInfo(cursor, out ICONINFO info))
-                return false;
-            try
-            {
-                if (info.hbmColor == IntPtr.Zero)
-                    return false;
-                var bm = new BITMAP();
-                if (GetObject(info.hbmColor, Marshal.SizeOf(typeof(BITMAP)), ref bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0)
-                    return false;
-                width = bm.bmWidth;
-                height = bm.bmHeight;
-                var header = new BITMAPINFOHEADER
-                {
-                    biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER)),
-                    biWidth = width,
-                    biHeight = -height,
-                    biPlanes = 1,
-                    biBitCount = 32,
-                };
-                var data = new byte[width * height * 4];
-                IntPtr dc = GetDC(IntPtr.Zero);
-                int lines;
-                try { lines = GetDIBits(dc, info.hbmColor, 0, (uint)height, data, ref header, 0); }
-                finally { ReleaseDC(IntPtr.Zero, dc); }
-                if (lines != height)
-                    return false;
-                for (int i = 0; i < data.Length; i += 4)
-                {
-                    if (data[i + 3] != 0) alphaPixels++;
-                    if (data[i] != 0 || data[i + 1] != 0 || data[i + 2] != 0) colourPixels++;
-                }
-                return true;
-            }
-            finally
-            {
-                if (info.hbmColor != IntPtr.Zero) DeleteObject(info.hbmColor);
-                if (info.hbmMask != IntPtr.Zero) DeleteObject(info.hbmMask);
-            }
-        }
-
-        /// <summary>
-        /// Draws the cursor with DrawIconEx onto a bitmap filled with a known
-        /// colour and counts the pixels that differ. This is what decides
-        /// whether a cursor is invisible: reading the colour bitmap alone is
-        /// not enough, because Windows treats a 32 bit cursor whose alpha is
-        /// all zero as having no alpha channel and falls back to the AND mask,
-        /// which can show as an opaque square. False when it cannot be drawn.
-        /// </summary>
-        private static bool drawnPixels(IntPtr cursor, out int width, out int height, out int changed)
-        {
-            width = height = changed = 0;
-            if (cursor == IntPtr.Zero)
-                return false;
-            width = GetSystemMetrics(SM_CXCURSOR);
-            height = GetSystemMetrics(SM_CYCURSOR);
-            if (width <= 0 || height <= 0)
-                return false;
-            IntPtr screen = GetDC(IntPtr.Zero);
-            IntPtr dc = CreateCompatibleDC(screen);
-            IntPtr bitmap = CreateCompatibleBitmap(screen, width, height);
-            ReleaseDC(IntPtr.Zero, screen);
-            IntPtr brush = CreateSolidBrush(0x00FF00FF);
-            try
-            {
-                if (dc == IntPtr.Zero || bitmap == IntPtr.Zero)
-                    return false;
-                IntPtr old = SelectObject(dc, bitmap);
-                var all = new RECT { left = 0, top = 0, right = width, bottom = height };
-                FillRect(dc, ref all, brush);
-                bool drawn = DrawIconEx(dc, 0, 0, cursor, width, height, 0, IntPtr.Zero, 3);
-                SelectObject(dc, old);
-                if (!drawn)
-                    return false;
-                var header = new BITMAPINFOHEADER
-                {
-                    biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER)),
-                    biWidth = width,
-                    biHeight = -height,
-                    biPlanes = 1,
-                    biBitCount = 32,
-                };
-                var data = new byte[width * height * 4];
-                IntPtr dc2 = GetDC(IntPtr.Zero);
-                int lines;
-                try { lines = GetDIBits(dc2, bitmap, 0, (uint)height, data, ref header, 0); }
-                finally { ReleaseDC(IntPtr.Zero, dc2); }
-                if (lines != height)
-                    return false;
-                for (int i = 0; i < data.Length; i += 4)
-                    if (data[i] != 0xFF || data[i + 1] != 0x00 || data[i + 2] != 0xFF)
-                        changed++;
-                return true;
-            }
-            finally
-            {
-                if (brush != IntPtr.Zero) DeleteObject(brush);
-                if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
-                if (dc != IntPtr.Zero) DeleteDC(dc);
-            }
-        }
-
         private static OverlayOptions options() => new OverlayOptions
         {
             Transparent = true,
@@ -503,27 +393,28 @@ internal static partial class NewApi
                 afterN.Result == 1 && afterN.Applied == arrow, show(afterN));
 
             // ---- a fully transparent image cursor -----------------------------
-            bool changedG = moveAndWait(Ghost, Want.Image, 0, 0);
-            Reading g = read(describe: true);
-            bool gotPixels = pixelsOf(g.Applied, out int gw, out int gh, out int gAlpha, out int gColour);
-            Console.WriteLine("   transparent image: " + show(g) + ", hotspot " + g.HotX + "," + g.HotY + ", bitmap " + gw + "x" + gh
-                + ", pixels with alpha " + gAlpha + ", with colour " + gColour);
-            check("CI14 a fully transparent image cursor reaches the window as a live handle (system id 0), which WM_SETCURSOR sets",
-                changedG && g.SlotHr == 0 && g.SlotAlive && g.SystemId == 0 && g.Result == 1
-                && g.Applied == g.SlotHandle && g.Applied != IntPtr.Zero && g.Applied != arrow,
-                "CursorChanged=" + changedG + ", " + show(g));
-            bool gDrawn = drawnPixels(g.Applied, out int dw, out int dh, out int gChanged);
-            check("CI15 what is set draws nothing: drawn onto a magenta bitmap with DrawIconEx not one pixel changes (the colour bitmap has no alpha or colour either), hotspot 0,0",
-                gDrawn && gotPixels && gw >= Size && gAlpha == 0 && gColour == 0 && gChanged == 0 && g.HasInfo && g.HotX == 0 && g.HotY == 0,
-                "drawable=" + gDrawn + ", " + dw + "x" + dh + ", changed pixels " + gChanged + ", readable=" + gotPixels + ", " + gw + "x" + gh
-                + ", alpha pixels " + gAlpha + ", colour pixels " + gColour + ", hotspot " + g.HotX + "," + g.HotY);
-            // Read the handle again a moment later: the first row of a plain
-            // image cursor showed the browser freeing a handle it had named.
+            // Measured on runtime 158.0.4370.61 (second machine): the browser
+            // reports a fully transparent image cursor exactly like `none` -
+            // it announces the move, but get_Cursor names no handle, system id 0 - so
+            // it is NOT a way to hide the cursor; the window answers with the
+            // arrow. Primed with the hand so that the arrow can only come from
+            // the library. (This VM cannot judge image cursors; the checks
+            // below hold on any runtime that answers like `none`.)
+            bool changedG = moveAndWait(Ghost, Want.None);
+            Reading g = read(primeId: IDC_HAND);
+            Console.WriteLine("   transparent image: " + show(g) + " (CursorChanged: " + changedG + ")");
+            check("CI14 a fully transparent image cursor is reported like `none`: no handle, system id 0 - and the window answers with the arrow, never a hidden cursor",
+                changedG && g.SlotHr == 0 && g.SlotHandle == IntPtr.Zero && g.SystemId == 0 && g.Result == 1
+                && g.Primed != IntPtr.Zero && g.Primed != arrow && g.Applied == arrow,
+                "reported as none=" + changedG + ", primed " + h(g.Primed) + ", system arrow " + h(arrow) + ", " + show(g));
+            // Read again a moment later: the answer must not turn into a
+            // handle or into a hidden cursor while the pointer stays there.
             Thread.Sleep(600);
-            Reading g2 = read();
-            check("CI16 the transparent cursor stays the answer and its handle stays alive (the page keeps hiding the cursor)",
-                g2.SlotAlive && g2.Applied == g2.SlotHandle && g2.Applied != arrow,
-                show(g2) + ", alive " + g2.SlotAlive);
+            Reading g2 = read(primeId: IDC_HAND);
+            check("CI15 it stays that way: a moment later still no handle, system id 0, and the arrow set",
+                g2.SlotHandle == IntPtr.Zero && g2.SystemId == 0 && g2.Result == 1 && g2.Applied == arrow, show(g2));
+            check("CI16 the library never leaves the thread without a cursor over it (the cursor cannot be hidden over an interactive HUD)",
+                g.Applied != IntPtr.Zero && g2.Applied != IntPtr.Zero, "first " + h(g.Applied) + ", later " + h(g2.Applied));
             bool backG = moveAndWait(Plain, Want.Arrow);
             Reading afterG = read();
             Console.WriteLine("   (back to the plain page after the transparent image: reported " + backG + ")");
@@ -646,8 +537,8 @@ internal static partial class NewApi
         /// `none` back to the plain page (rows CIR2 and CIR4) - posted moves
         /// did not get that answer - and whether the cursor the player sees
         /// is the one the library set (CIR1, CIR3, CIR5) - and whether a fully
-        /// transparent image cursor hides the cursor where `cursor: none`
-        /// could not be used (CIR6, CIR7).
+        /// transparent image cursor is shown as the arrow, like `none`, and
+        /// not as nothing (CIR6, CIR7).
         /// </summary>
         internal static void RunReal()
         {
@@ -684,13 +575,12 @@ internal static partial class NewApi
             check("CIR5 over a system cursor the system shows it, and not the arrow",
                 (hand.flags & 1) != 0 && hand.hCursor != IntPtr.Zero && hand.hCursor != arrow, "shown " + h(hand.hCursor));
             CURSORINFO ghost = realAt(at(Ghost), out int ghx, out int ghy);
-            bool seen = pixelsOf(ghost.hCursor, out int gw, out int gh, out int gAlpha, out int gColour);
-            bool gDrawn = drawnPixels(ghost.hCursor, out _, out _, out int gChanged);
-            check("CIR6 over the fully transparent image cursor the shown cursor is that image: not the arrow, hotspot 0,0, and drawn onto a magenta bitmap it changes no pixel",
-                (ghost.flags & 1) != 0 && ghost.hCursor != IntPtr.Zero && ghost.hCursor != arrow && ghx == 0 && ghy == 0
-                && seen && gAlpha == 0 && gColour == 0 && gDrawn && gChanged == 0,
-                "shown " + h(ghost.hCursor) + ", hotspot " + ghx + "," + ghy + ", " + gw + "x" + gh + ", readable=" + seen
-                + ", alpha pixels " + gAlpha + ", colour pixels " + gColour + ", drawn=" + gDrawn + " changed pixels " + gChanged + ", flags " + ghost.flags);
+            // Measured on runtime 158.0.4370.61: the browser reports a fully
+            // transparent image cursor like `none` (no handle, id 0), so the
+            // window answers with the arrow; the cursor cannot be hidden.
+            check("CIR6 over the fully transparent image cursor the player sees the arrow (CURSOR_SHOWING set): the cursor is not hidden",
+                (ghost.flags & 1) != 0 && ghost.hCursor == arrow,
+                "shown " + h(ghost.hCursor) + ", hotspot " + ghx + "," + ghy + ", flags " + ghost.flags);
             CURSORINFO backG = realAt(at(Plain), out _, out _);
             check("CIR7 leaving the transparent cursor for the plain page shows the arrow",
                 (backG.flags & 1) != 0 && backG.hCursor == arrow, "shown " + h(backG.hCursor) + ", flags " + backG.flags);

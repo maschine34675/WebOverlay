@@ -45,8 +45,9 @@ Read it, copy a template, stop reading documentation.
   self-signed HTTPS server (SPT's) with `AcceptCertificates` and a pin, its origin
   also in `AllowedOrigins`, instead of a loopback proxy; send objects and arrays
   over `overlay.send` as they are (they arrive as JSON text, before 1.13.0 as
-  `[object Object]`); `cursor: url(...)` and `cursor: none` work in an
-  interactive HUD.
+  `[object Object]`); `cursor: url(...)` works in an interactive HUD,
+  but `cursor: none` and a fully transparent image cursor show the arrow: the
+  cursor cannot be hidden there.
 - Poll hotkeys with `Input.GetKeyDown` plus your own modifier check.
   BepInEx's `KeyboardShortcut.IsDown` blocks while any unrelated key is
   held - walking included.

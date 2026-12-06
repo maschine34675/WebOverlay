@@ -44,7 +44,7 @@ overlay.Post("live value");                    // mod -> page
 
 ## Demo
 
-The optional demo plugin shows the modes in game: **F10** an interactive panel that reads a value back out of its page, **F11** a transparent click-through glass HUD with live values, **F8** an interactive glass panel whose buttons talk to the game over named channels and ask it for the current frame rate, **F7** a Three.js WebGL compass cube that follows the player camera, and **F6** forces that glass panel click-through and releases it again. The glass panel shows what an interactive overlay does with the mouse: an image cursor on its buttons, the mouse passing through it while you look around in a raid, and clicks while the cursor is free. Source included - it is the reference for how to use the library.
+The optional demo plugin shows the modes in game: **F10** an interactive panel that reads a value back out of its page, **F11** a transparent click-through glass HUD with live values, **F8** an interactive glass panel whose buttons talk to the game over named channels and ask it for the current frame rate, **F7** a Three.js WebGL compass cube that follows the player camera, and **F9** forces that glass panel click-through and releases it again (the keys are configurable; another mod may use the same one). The glass panel shows what an interactive overlay does with the mouse: an image cursor on its buttons, the mouse passing through it while you look around in a raid, and clicks while the cursor is free. Source included - it is the reference for how to use the library.
 
 Full API documentation and the technical write-up (why raw COM vtables, why a composed visual instead of a child window) are in the README on GitHub.
 
