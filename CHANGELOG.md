@@ -22,6 +22,8 @@ double) stops compiling on every minor that adds a member to the interface.
 - Overlay pages that build frames no longer write "blocked navigation to
   about:blank." to the log, and frames a page fills from its own markup
   (`srcdoc`) show their content.
+- An overlay whose page tried to open a link it is not allowed to open now
+  keeps working with its mod instead of going quiet.
 
 ### Fixed
 
@@ -50,6 +52,29 @@ double) stops compiling on every minor that adds a member to the interface.
   before. Measured with the probe mode `frame-blank` on 1.13.0 and on the
   change, with a build that allowed `about:blank` at the top level too as the
   counterproof for the top-level rule. Rows 288-299.
+
+- When the filter refused a navigation the page started itself (a link,
+  `location.href`), the overlay forgot its target. The refusal path was
+  written for navigations of the mod's own, where a refused first page leaves
+  nothing to come back to, and it could not tell them apart. The page stayed
+  on screen and kept running, but `ExecuteScript` answered null and `Post` was
+  dropped, both as "not the mod's target document"; on a `LoadHtml` page every
+  later message from the page was dropped as "dropped a message from
+  about:blank." and its own reload was refused; on any other page the next
+  reload of the page raised no `PageLoaded` and got no `Retain` values; and
+  the mod's next page was counted as a first page, so the `Retain` values of
+  the page it replaced ran into it. The target is now forgotten only when the
+  refused navigation is the mod's own and still waiting to start - `Navigate`
+  or `LoadHtml` with no page shown before, or the replay of a page named
+  before the browser existed - which is unchanged. A navigation the page
+  started, or a redirect of a navigation that had already started, leaves the
+  target as it was. A redirect refused after its navigation had started still
+  leaves the page on screen called not loaded, with a warning that it did not
+  load, until the next page loads (row 309); that is not changed here.
+  Measured with the probe mode `page-refused` on main before the change and on
+  the change, with two counterproof builds (one that never forgets on a
+  refusal, one that misses the replayed first page). Rows 300-312 (row 297
+  recorded the defect).
 
 ### Documentation and probe
 

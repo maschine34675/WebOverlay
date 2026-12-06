@@ -1080,6 +1080,43 @@ document. The top level keeps its own rule: `about:blank` only for the mod's
   frame stayed blank under every page. A mod that has to run on 1.13.0 can
   fill an empty frame with `document.write` instead of `srcdoc`.
 
+### When the page navigates by itself
+
+A link, a form or `location.href` in your page starts a top-level navigation
+that you did not ask for. If its destination is allowed, the new document
+replaces yours and is the target as long as it is on your origin (after
+`LoadHtml`, any `about:blank` document counts as yours). If the filter
+refuses it, the navigation never starts: the page stays on screen and keeps
+running, the filter logs "blocked navigation to ..." once, and the page is
+still your target. Measured with the probe mode `page-refused` on a page of a virtual
+host, a `LoadHtml` page and a page of a local server (rows 300-312):
+
+- **Everything still works afterwards.** `IsPageLoaded` stays true,
+  `ExecuteScript` and `Post` reach the page, the page's own messages reach
+  you, its own reload fires `PageLoaded` again with your `Retain` values
+  replayed, and your next `Navigate` or `LoadHtml` to another page is a
+  retarget, which drops those values as usual.
+- **A `LoadHtml` page that reloads itself comes back empty.** The browser
+  reloads `about:blank`, not your markup. `PageLoaded` fires for that empty
+  document. This is the same with or without a refused navigation. A page
+  that has to survive its own reload (F5, `location.reload()`) belongs on a
+  virtual host.
+- **A redirect the filter refuses** (your server answers a request with a
+  redirect to an origin nobody allowed) is refused after the navigation has
+  started, so the overlay has already stopped calling the old page loaded.
+  The old page stays on screen and keeps running, but `IsPageLoaded` is
+  false, sends and scripts wait in the outbox, and a warning says the page
+  did not load. This lasts until the next page loads: the page's own reload
+  or your next `Navigate` or `LoadHtml`.
+- **Up to 1.13.0** the overlay forgot its target when the filter refused a
+  navigation the page started. The page stayed on screen and kept running,
+  but `ExecuteScript` answered null and `Post` was dropped, both with "the
+  page is not the mod's target document". A `LoadHtml` page's own messages
+  were dropped as "dropped a message from about:blank.", and its reload was
+  refused. A page of a virtual host lost `PageLoaded` and its `Retain`
+  values on its next reload. Your next page was counted as a first page, so
+  it received the `Retain` values meant for the page before it.
+
 ## What pages share
 
 All overlays of the game use one browser profile, a folder the library

@@ -182,6 +182,7 @@ internal static class Program
             case "cert-accept": NewApi.CertAccept(); return;
             case "cert-iframe": NewApi.CertIframe(); return;
             case "frame-blank": NewApi.FrameBlank(args.Length > 1 ? args[1] : null); return;
+            case "page-refused": NewApi.PageRefused(args.Length > 1 ? args[1] : null); return;
             case "hud-handback": NewApi.HudHandBack(); return;
             case "script-dialogs": NewApi.ScriptDialogs(); return;
             case "page-facts": NewApi.PageFacts(); return;

@@ -87,7 +87,7 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `bounds-early`, `keys`, `hud-focus`, `cursor-image`, `cursor-image-real`,
 `shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
 `channels-shim`, `user-scripts`, `cert-accept`, `cert-iframe`, `frame-blank`,
-`hud-handback`, `script-dialogs`, `page-facts`.
+`page-refused`, `hud-handback`, `script-dialogs`, `page-facts`.
 Running the program with no mode, or with `normal`, takes the normal path:
 create, load, render, message back. A name that is not a mode prints `FAIL
 unknown mode` and exits 2, so a typo cannot end green. `cube` finds the
@@ -217,6 +217,22 @@ before and after). Six of the frame scenarios run again under a `LoadHtml`
 page as the reference. `frame-blank <prefix>` runs only the scenarios whose
 id starts with the prefix (`L:<prefix>` under a `LoadHtml` page) and judges
 nothing. No input, no pixels, no certificate.
+
+`page-refused` (rows 300-312, `Round19.cs`) is a top-level navigation that
+the page starts itself and the filter refuses, each scenario in an overlay of
+its own with a `Retain` value posted before the first page: on a page of a
+virtual host (to a foreign origin and to `about:blank`), on a `LoadHtml` page
+(to a foreign origin) and, for redirects, on a page of an HTTP server the
+probe runs on `127.0.0.1:47331` (the page's own navigation to a URL that
+redirects to a foreign origin, and the mod's own `Navigate` to it). After the
+refusal it asks `IsPageLoaded`, runs a script, posts a ping and counts the
+page's heartbeats; then the page reloads itself, and the mod names a second
+page that reports whether the `Retain` value reached it. A control without
+any navigation attempt runs for each kind of page. The counterproofs are the
+mod's own first page refused (a `file:` URI), named before the browser exists
+and after `Ready`, which must still be forgotten. `page-refused <prefix>`
+runs only the scenarios whose id starts with the prefix (`V:`, `L:`, `H:`,
+`F:`) and judges nothing. No input, no pixels, no certificate.
 
 `shape-early` is `SetShape` before the window exists (rows 141-146), the way
 `bounds-early` is `SetBounds`: the overlay thread is held so the call really

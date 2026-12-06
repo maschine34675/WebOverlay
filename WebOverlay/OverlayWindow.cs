@@ -1524,14 +1524,16 @@ namespace WebOverlay
         }
 
         /// <summary>
-        /// Back to "no page named". Only for a navigation the browser refused
-        /// on this internal path, which has no earlier target to fall back to:
-        /// a mod that asked for a page before the browser existed, or a reload
-        /// after a renderer crash. Leaving the refused page as the target
-        /// would point the overlay at something that can never load - every
-        /// send would buffer into nothing, IsPageLoaded would stay false for
-        /// good, and the mod's next LoadHtml would look like a retarget away
-        /// from it and throw out state that never belonged to any page.
+        /// Back to "no page named". Only for a navigation of the mod's own that
+        /// was refused and has no earlier target to fall back to: a mod that
+        /// asked for a page before the browser existed, a reload after a
+        /// renderer crash, or a first page the origin filter turns down. Never
+        /// for a navigation the page started: the page it started from stays
+        /// on screen and is still the target. Leaving the refused page as the
+        /// target would point the overlay at something that can never load -
+        /// every send would buffer into nothing, IsPageLoaded would stay false
+        /// for good, and the mod's next LoadHtml would look like a retarget
+        /// away from it and throw out state that never belonged to any page.
         /// </summary>
         private void forgetTarget()
         {
@@ -2102,6 +2104,12 @@ namespace WebOverlay
                 WebView2Api.Method<WebView2Api.PutBoolDelegate>(args, WebView2Api.NavArgs_PutCancel)(args, 1);
                 if (topLevel)
                 {
+                    // Read before the wait is ended below: whether the refused
+                    // navigation is the start the mod - or the replay of the
+                    // mod's first page - is still waiting for. Any other
+                    // top-level Starting is one the page made itself, or a
+                    // redirect of a navigation that had already started.
+                    bool modWasWaiting = awaitingNavigationStart;
                     // This navigation started and is over. The browser accepted
                     // the request - a URI with no origin to allow, or a host
                     // whose folder mapping failed - and only this filter turned
@@ -2121,11 +2129,21 @@ namespace WebOverlay
                     // first page rather than a retarget, so that buffer would
                     // then run into it. Only a first navigation has nothing to
                     // come back to.
+                    //
+                    // And only the mod's own. A navigation the page starts
+                    // itself - a link, location.href - or a redirect of one
+                    // already under way changed nothing the mod asked for: the
+                    // target stays what it was. Forgetting it there (up to
+                    // 1.13.0) left the page on screen and running while
+                    // ExecuteScript and Post were dropped as "not the mod's
+                    // target document", a LoadHtml page's own messages were
+                    // dropped as foreign, its reload was refused, and the next
+                    // retarget counted as a first page (rows 300-312).
                     TargetState? before = targetBeforeNavigation;
                     targetBeforeNavigation = null;
                     if (before.HasValue && before.Value.HandedOver)
                         restoreTarget(before.Value);
-                    else
+                    else if (before.HasValue || modWasWaiting)
                         forgetTarget();
                 }
                 return WebView2Api.S_OK;

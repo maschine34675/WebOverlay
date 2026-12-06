@@ -353,7 +353,7 @@ function done(f, extra) { var o = { t: 'done', s: f ? state(f) : null, inner: in
         foreach (string id in new[] { "top-blank", "top-srcdoc", "top-foreign" })
         {
             var hb = v[id].Of("beat");
-            measured("FB10d [" + id + "] after the refused top-level navigation (not this mode's subject, the same before the change)",
+            measured("FB10d [" + id + "] after the refused top-level navigation (not this mode's subject; page-refused, rows 300-312, judges it)",
                 "heartbeats " + hb.Count + (hb.Count > 0 ? ", the last at " + str(hb.Last(), "ms") + " ms" : "") + " (the attempt was at 1500 ms); done "
                 + (v[id].Has("done") ? "arrived" : "never arrived") + "; ExecuteScript('location.href') before " + v[id].Before + ", after " + v[id].Where
                 + "; the library also logged: " + fmt(v[id].Warnings.Where(w => !w.StartsWith("blocked navigation"))));
