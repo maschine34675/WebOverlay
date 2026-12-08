@@ -726,7 +726,7 @@ hosted:
 | Window | Who sets the cursor | What the page can ask for |
 |---|---|---|
 | A window (`Transparent` false) | The browser, from the child window it lives in. The library does nothing. | Whatever the browser does itself. |
-| An interactive HUD (`Transparent` and `Interactive`) | The library, on `WM_SETCURSOR`: a composed browser cannot set a cursor on its own. | System cursors (`pointer`, `text`, ...) and CSS image cursors - `cursor: url(...) x y` with their hotspot. `cursor: none` is not honoured: the arrow shows. Neither is a fully transparent image cursor: the arrow shows. The cursor cannot be hidden over an interactive HUD (see below). |
+| An interactive HUD (`Transparent` and `Interactive`) | The library, on `WM_SETCURSOR` and when the browser announces a change while the pointer is on the HUD: a composed browser cannot set a cursor on its own. | System cursors (`pointer`, `text`, ...) and CSS image cursors - `cursor: url(...) x y` with their hotspot. `cursor: none` is not honoured: the arrow shows. Neither is a fully transparent image cursor: the arrow shows. The cursor cannot be hidden over an interactive HUD (see below). |
 | A display-only HUD (`Transparent`, not `Interactive`) | Nobody: it is click-through, the mouse never reaches it, and the cursor is the game's. | - |
 
 Before 1.13.0 an interactive HUD showed only the system cursors; an image
@@ -734,14 +734,48 @@ cursor and `none` both came out as the arrow, so a page that wanted one had
 to reach into the library's window for the cursor handle. That is not needed
 and not supported: the HUD answers for the browser by itself.
 
-What to expect from the page's side, measured on runtime 158 (rows 130-140):
+What to expect from the page's side, measured on runtime 158 (rows 130-140 and
+340-370):
 
-- The handle for an image cursor belongs to the browser and is used the moment
-  it is read. Nothing is kept or destroyed by the library, and a few hundred
-  changes leave no GDI or USER object behind.
-- A cursor the browser has already freed is never turned into a hidden one:
-  the HUD shows the system cursor the browser names, or the arrow. The
-  library never hides the cursor itself.
+- **The cursor on screen is the one the browser last announced.** The HUD sets
+  the browser's own handle whenever that handle is alive, and it does so when
+  the system asks (`WM_SETCURSOR`) and also the moment the browser announces a
+  change while the pointer is on the HUD (and the HUD is visible, or holds the
+  mouse capture). A pointer that rests therefore gets the cursor the page has
+  changed to - a hover state, a state change that swaps `cursor` under the
+  mouse - without waiting for the next mouse move, which it did not in 1.13.0. Not while the pointer is somewhere else: the window
+  does not set a cursor after the system reported the pointer gone, while
+  click-through is on or while the window is hidden, because the cursor then
+  belongs to the input queue the game's window shares. One case is not
+  covered: when click-through is switched off while the pointer rests over the
+  HUD, the cursor stays what the window underneath had set until the pointer
+  moves.
+- **A handle the browser has freed changes nothing.** The browser frees the
+  handle it announced when it announces the next one, and it can go on naming
+  a freed one for a while (why it does that is not known; in a 180 s random walk on a VM with posted
+  moves, rows 350-351: 7 to 11 answers in 11,250 with this change, and 762
+  to 1,584 with 1.13.0, where it also went on for seconds). A freed handle is not a new announcement:
+  if it is still the cursor on screen it stays, and if the HUD has shown
+  something else since, the HUD shows its own copy of that image, made when the
+  browser announced it. A freed handle that comes with a system cursor id gets
+  that system cursor. The arrow is shown only when there is nothing else the
+  browser has announced: no copy of that image either. A page's image cursor
+  therefore no longer turns into the arrow for seconds.
+- The handles belong to the browser and are set as they are: the HUD does not
+  show a copy while the browser's handle is alive (measured, the browser then
+  announces the next image cursor about 0.8 s late). The one private copy is
+  of the last image cursor announced, is replaced by the next and destroyed
+  when the overlay is disposed, and a few hundred changes leave no GDI or USER
+  object behind.
+- **Nothing hides the cursor.** The HUD never sets a NULL cursor, not even for
+  an instant (that is a fact of the code; a display shows it only with a real
+  pointer, and this build has not been run with one). 1.13.0 cleared the cursor before setting a handle that was
+  already the thread's cursor, to find out whether it was alive, and on a real
+  display the pointer was missing for single frames (281-289 samples of one
+  millisecond without a cursor in 150 s of random movement over image
+  cursors, measured with `GetCursorInfo` on a second machine with an
+  experimental build, not yet measured with this one). Whether a handle is alive is told
+  by `SetCursor` itself.
 - **`cursor: none` is not honoured; the HUD shows the arrow.** The browser
   answers `none` with no handle and system id 0, and measured with a real
   mouse (runtime 158.0.4370.61, row 140, `CIR4`) it went on giving that same
@@ -770,12 +804,16 @@ What to expect from the page's side, measured on runtime 158 (rows 130-140):
   with posted mouse moves - and the HUD shows what it last announced. With
   posted moves the browser did not always announce the move from an image
   cursor back onto an area with the default cursor, so the HUD kept the
-  earlier cursor there (an image cursor whose handle was already freed
-  shows as the arrow). Under a real mouse the way back from an image cursor
+  earlier cursor there. Under a real mouse the way back from an image cursor
   was announced (row 140, `CIR2`); the way back from `none` was not.
-- Under fast mouse movement the browser may name a handle it has already
-  freed. The HUD then shows the arrow (or the system cursor the browser
-  names) instead of the image, so an image cursor can be intermittent.
+
+What is measured and what is not: the rows of the probe mode `cursor-churn`
+(340-362 and 370) run without a pointer and judge what the thread's cursor is after
+each answer, with the freed handle staged and with the old sequence of 1.13.0
+as a provocation; that nothing is ever without a cursor on the display, and
+that the pointer follows a page under a real pointer, needs a real display and
+is `cursor-churn-real` (rows 363-369), run by a person on a second machine and
+not yet run with this build. Nothing here has been run in the game.
 
 ## Popups, file inputs and DevTools in an interactive HUD
 

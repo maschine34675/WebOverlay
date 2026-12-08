@@ -28,6 +28,12 @@ double) stops compiling on every minor that adds a member to the interface.
   an overlay window was the window in front while a second overlay existed.
   The library no longer waits for the game on the way out. Found and measured
   with a stand-in game window; the check in the real game is still to come.
+- A HUD whose page uses image cursors (`cursor: url(...)`) no longer shows the
+  arrow for seconds at a time, and the cursor now follows the page while the
+  pointer rests. Measured with posted window messages. The library also never
+  sets a NULL cursor any more, which is what made the pointer vanish for single
+  frames; that is a fact of the code, and its check with a real pointer and the
+  real game is still to come.
 
 ### Fixed
 
@@ -169,6 +175,39 @@ double) stops compiling on every minor that adds a member to the interface.
   the in-game test. A call that has passed its check when the quit arrives
   cannot be stopped. Rows 327-339.
 
+- An image cursor of an interactive HUD turned into the arrow for seconds. The
+  browser can go on naming a cursor handle (`get_Cursor`) after it freed it,
+  until it announces the next change; the library found that handle dead and
+  fell back to the arrow for as long as the browser named it. The library now
+  tells a live handle from a freed one without changing anything on screen
+  (`SetCursor` on the handle that is already the thread's cursor returns that
+  handle while it lives and NULL once it is freed), and keeps its own copy of
+  the browser's image (`CopyIcon`, destroyed when the next one replaces it and
+  when the overlay closes) to show when the handle is freed and no longer on
+  screen. A freed handle that is still on screen is left alone, a freed name
+  that comes with a system cursor id gets that system cursor, and only a
+  freed name the library never saw alive ends at the arrow. `cursor: none` and
+  a fully transparent image still show the arrow, as documented. The library
+  counts both cases privately and logs one diagnostic line the first time a
+  copy is shown for a handle. Rows 340-344, 352-361, 370.
+
+- The pointer vanished for single frames over a HUD with image cursors: the
+  library cleared the thread's cursor (`SetCursor(NULL)`) before setting the
+  browser's handle again. It never sets NULL now; an answer to `WM_SETCURSOR`
+  either sets a cursor or leaves the current one. A display shows this only
+  with a real pointer, so the probe checks that no answer leaves the thread
+  without a cursor, and the real-pointer mode reads the cursor 1 ms apart.
+  Rows 346, 350, 363-369.
+
+- The cursor did not follow the page under a resting pointer: the library set
+  the browser's cursor only when Windows asked (`WM_SETCURSOR`, which needs a
+  mouse move), so a page whose cursor changed under a still pointer (a hover
+  effect, an element that appeared) kept the old one until the next move. The
+  library now also applies the browser's announcement at once while the
+  pointer is over the HUD (or the HUD holds the mouse capture), and does
+  nothing when the pointer is elsewhere, the window is hidden or click-through
+  is on. Rows 348-349.
+
 ### Changed
 
 - The shutdown silence (the library accepts every call and delivers nothing,
@@ -186,6 +225,20 @@ double) stops compiling on every minor that adds a member to the interface.
   measured (the frame loads, the user scripts reach it, `localStorage` throws
   under a `LoadHtml` parent and works under a virtual-host parent,
   `overlay.send` from inside the frame does not reach the mod).
+
+- New probe mode `cursor-churn` (rows 340-362 and 370): the Win32 facts the
+  cursor code relies on, and the cursor of an interactive HUD under churn, at
+  once, on a staged freed handle, in a random walk and on close, with posted
+  window messages only. A row that could not be judged counts in the exit code.
+
+- New probe mode `cursor-churn-real` (rows 363-369): the same page under the
+  real pointer. It needs real input and refuses to run without
+  `--yes-real-input`; it moves the pointer only after checking that the window
+  under the target belongs to the probe.
+
+- Changed probe mode `cursor-image`: it filters the system's own
+  `WM_MOUSELEAVE` after posted moves, which made it fail rows at random, its
+  `CI11` checks what it set out to check.
 
 ## [1.13.0]
 

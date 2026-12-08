@@ -111,6 +111,47 @@ cursor from three places per frame while it is open, the game writes it back,
 and the two alternate. That happens in a vanilla installation with no overlay
 anywhere - close the menu and it stops.
 
+## The pointer over a HUD shows the arrow instead of the page's image cursor, or is gone for a moment
+
+This is about an interactive HUD, where the library sets the cursor for the
+browser (see [API.md](API.md#the-mouse-cursor)); a window's cursor is the
+browser's own. In 1.13.0 a CSS image cursor (`cursor: url(...)`) could turn
+into the arrow for seconds, stuck, also across hiding and showing the HUD
+again, and the pointer could be missing for single frames. Both were the
+library's, and both are fixed after 1.13.0: update before looking further.
+
+What is left is the browser's, and the library cannot change it:
+
+- **The page's cursor arrives late.** The browser announces a change about
+  350 ms after the pointer reaches the element (measured with posted moves).
+  Over a resting pointer the HUD now follows the page
+  the moment the browser says so.
+- **A stale image can stay for seconds.** While the browser itself goes on
+  naming a handle it has freed, the image it announced last stays on screen
+  until the browser announces the next one; a mouse move alone does not
+  replace it. With the change this state did not come up by itself (no episode
+  in three random walks of 180 s). It was measured only when the probe ran the
+  old 1.13.0 sequence on top of the library as a provocation, for up to about
+  13 s. That is the browser not announcing, not the arrow bug.
+- **`cursor: none` and a fully transparent image show the arrow.** The cursor
+  cannot be hidden over an interactive HUD, see the API chapter for why.
+- **The cursor is the game's, not the page's, while click-through is on, the
+  window is hidden, or the pointer has left it.** That is deliberate. When
+  click-through is switched off with the pointer resting over the HUD, the
+  cursor stays what the window underneath had set until the pointer moves.
+
+To see what the library does, switch **Diagnostics / Log cursor state** on (not
+*Log page problems*): the first time the
+library shows its own copy of an image cursor because the browser still names
+one it has already freed, it writes one line, "the browser named a cursor it
+had already freed; showing the library's own copy of it", for that handle. One
+such line now and then is the library working as designed; a stream of them
+is worth a report (with the line, what the page was doing, and for how long
+the wrong cursor stayed). A mod author
+can read two private counters of the window object by reflection (the number
+of answers that found a freed handle named, and of those that showed the
+copy), the way the probe does.
+
 ## Fonts look wrong
 
 A page rendering in a fallback face means a `@font-face` was refused, and web

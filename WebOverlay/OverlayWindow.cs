@@ -314,6 +314,27 @@ namespace WebOverlay
         // applyCursor. The count is for the probe, which waits on it.
         private IntPtr currentCursor;
         private int cursorChanges;
+        // The library's own copy of the image cursor the browser last
+        // announced, and the browser's handle it was made from. Overlay thread
+        // only. Shown only when the browser goes on naming a handle it has
+        // freed and the handle is no longer on screen (see applyCursor).
+        private IntPtr cursorCopy;
+        private IntPtr cursorCopySource;
+        private IntPtr cursorCopyReported;
+        // Always counted, for the in-game test and for diagnostics: answers
+        // that found the browser naming a freed handle, and answers that showed
+        // the copy.
+        private int cursorFreedNames;
+        private int cursorCopiesShown;
+        // True from a mouse message with a point inside the client area that
+        // reached this window while it was visible (moves and button messages:
+        // the system routes those by position, or to the window that holds the
+        // capture), or from the system's WM_SETCURSOR for the client area,
+        // until the system reports the pointer gone (WM_MOUSELEAVE), a message
+        // reports a point outside, the window stops taking the mouse
+        // (click-through) or is hidden. It answers "is the pointer over this window" without
+        // asking a window of another thread. Overlay thread only.
+        private bool pointerOver;
         private bool trackingMouseLeave;
         private int mouseButtonsDown;
         private ComCallback controllerCallback;
@@ -678,6 +699,7 @@ namespace WebOverlay
             if (GetCapture() == window)
                 ReleaseCapture();
             mouseButtonsDown = 0;
+            pointerOver = false;
             // The system's own leave notification may or may not still come;
             // either way the next move arms tracking again.
             trackingMouseLeave = false;
@@ -811,6 +833,8 @@ namespace WebOverlay
                 // Not hidden for real while the game quits: hiding the active
                 // window waits for the game's thread to answer, which may no
                 // longer happen. The window goes with the thread anyway.
+                pointerOver = false;
+                trackingMouseLeave = false;
                 if (!OverlayHost.Stopping)
                     ShowWindow(window, SW_HIDE);
                 setVisible(false, !OverlayHost.Stopping);
@@ -3712,6 +3736,11 @@ namespace WebOverlay
             // is wherever Windows put it, and this window no longer shows it.
             bool held = holdsForegroundOnExit(OverlayHost.ForegroundWindow(), window);
             setControllerVisible(false);
+            // Not over the window any more, and the leave the system may or
+            // may not still post for it is not waited for: the first move after
+            // Show arms the tracking again.
+            pointerOver = false;
+            trackingMouseLeave = false;
             ShowWindow(window, SW_HIDE);
             bool changed = setVisible(false);
             // Hand the keyboard back to the game, not to whatever sits behind.
@@ -3776,7 +3805,16 @@ namespace WebOverlay
                 x = point.x;
                 y = point.y;
             }
-            else if (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP)
+            else
+            {
+                // Moves and buttons are routed by position (or to the capture,
+                // and then the point may be outside: a button released after a
+                // drag out of the window); the wheel goes to the focus window,
+                // which says nothing about where the pointer is. A message that
+                // is still dispatched after Hide does not count either.
+                pointerOver = isVisible && pointInClient(x, y);
+            }
+            if (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP)
             {
                 // Which X button lives in the high word.
                 mouseData = (uint)(((long)wParam >> 16) & 0xFFFF);
@@ -3801,23 +3839,34 @@ namespace WebOverlay
                         ReleaseCapture();
                     break;
                 case WM_MOUSEMOVE:
-                    if (!trackingMouseLeave)
-                    {
-                        // Without this the browser never learns the cursor
-                        // left, and hover states stick.
-                        var track = new TRACKMOUSEEVENT
-                        {
-                            cbSize = Marshal.SizeOf(typeof(TRACKMOUSEEVENT)),
-                            dwFlags = TME_LEAVE,
-                            hwndTrack = window,
-                        };
-                        trackingMouseLeave = TrackMouseEvent(ref track);
-                    }
+                    armMouseLeave();
                     break;
             }
 
             sendMouse((int)message, virtualKeys, mouseData, x, y);
         }
+
+        /// <summary>
+        /// Asks the system for WM_MOUSELEAVE once. Without it the browser never
+        /// learns the cursor left, hover states stick, and the flag that says
+        /// the pointer is over this window is never cleared.
+        /// </summary>
+        private void armMouseLeave()
+        {
+            if (trackingMouseLeave)
+                return;
+            var track = new TRACKMOUSEEVENT
+            {
+                cbSize = Marshal.SizeOf(typeof(TRACKMOUSEEVENT)),
+                dwFlags = TME_LEAVE,
+                hwndTrack = window,
+            };
+            trackingMouseLeave = TrackMouseEvent(ref track);
+        }
+
+        private bool pointInClient(int x, int y) =>
+            GetClientRect(window, out WebView2Api.RECT client)
+            && x >= client.left && x < client.right && y >= client.top && y < client.bottom;
 
         private void sendMouse(int eventKind, int virtualKeys, uint mouseData, int x, int y)
         {
@@ -3990,6 +4039,13 @@ namespace WebOverlay
                 callback.Dispose();
             compositionCompleted?.Dispose();
             cursorChangedCallback?.Dispose();
+            // On the overlay thread, where it was made. DestroyIcon does not
+            // wait for any other thread, so this is also safe while the game
+            // quits.
+            IntPtr lastCopy = cursorCopy;
+            cursorCopy = IntPtr.Zero;
+            cursorCopySource = IntPtr.Zero;
+            destroyCursorCopy(lastCopy, true);
             // The controller is closed above, so a completion still owed to a
             // caller will never arrive: hand the memory back and answer every
             // waiting script with "no result" instead of leaving it hanging.
@@ -4335,9 +4391,12 @@ namespace WebOverlay
 
         /// <summary>
         /// In visual hosting the browser cannot set the mouse cursor itself;
-        /// it announces what it wants and the window applies it on WM_SETCURSOR
-        /// (see <see cref="applyCursor"/>). Only interactive windows listen:
-        /// a display-only one is click-through and never asked for a cursor.
+        /// it announces what it wants and the window applies it (see
+        /// <see cref="applyCursor"/>): on WM_SETCURSOR, and straight from here
+        /// while the pointer is on this window, so that a pointer that rests
+        /// still gets the cursor the page has changed to - without that it
+        /// waited for the next mouse move. Only interactive windows listen: a
+        /// display-only one is click-through and never asked for a cursor.
         /// </summary>
         private void subscribeToCursor()
         {
@@ -4345,10 +4404,47 @@ namespace WebOverlay
                 return;
             cursorChangedCallback = new ComCallback(WebView2Api.IID_CursorChanged, (IntPtr sender, IntPtr args) =>
             {
+                // Nothing to read from a window that is closed: the controller
+                // is gone, and a straggler of the browser may still call.
+                if (closed || compositionController == IntPtr.Zero)
+                    return WebView2Api.S_OK;
+                // The handle first: it is alive here - the browser frees it when
+                // it announces the next one - and the order matters, reading the
+                // system id before it broke two rows of cursor-image.
+                IntPtr handle = IntPtr.Zero;
+                int hr = WebView2Api.Method<WebView2Api.GetPointerDelegate>(
+                    compositionController, WebView2Api.Composition_GetCursor)(compositionController, out handle);
                 WebView2Api.Method<WebView2Api.GetUIntDelegate>(
                     compositionController, WebView2Api.Composition_GetSystemCursorId)(compositionController, out uint cursorId);
                 currentCursor = LoadCursor(IntPtr.Zero, (IntPtr)cursorId);
                 cursorChanges++;
+                // An image of the page (a handle, system id 0): keep a copy of
+                // it, made now while the handle is alive, for the case that the
+                // browser goes on naming it after it has freed it. Anything else
+                // drops the copy. A failed CopyIcon just means there is none.
+                IntPtr previousCopy = cursorCopy;
+                if (hr == WebView2Api.S_OK && handle != IntPtr.Zero && cursorId == 0)
+                {
+                    IntPtr copy = CopyIcon(handle);
+                    cursorCopy = copy;
+                    cursorCopySource = copy != IntPtr.Zero ? handle : IntPtr.Zero;
+                }
+                else
+                {
+                    cursorCopy = IntPtr.Zero;
+                    cursorCopySource = IntPtr.Zero;
+                }
+                // The new cursor is shown at once when the pointer is on this
+                // window and it is visible, or the window holds the capture. Not
+                // otherwise: the cursor belongs to the input queue the game's
+                // window shares, and the pointer may be over the game.
+                if ((pointerOver && isVisible) || GetCapture() == window)
+                    applyCursor();
+                // After the new cursor is set: a copy that is still the
+                // thread's cursor when it is destroyed stays that cursor, as a
+                // destroyed object that is kept alive, until another one
+                // replaces it.
+                destroyCursorCopy(previousCopy, false);
                 return WebView2Api.S_OK;
             });
             WebView2Api.Method<WebView2Api.AddEventDelegate>(
@@ -4357,80 +4453,137 @@ namespace WebOverlay
         }
 
         /// <summary>
-        /// Sets the cursor the page asks for, on the overlay thread, while
-        /// answering WM_SETCURSOR. Read here and nowhere earlier: the header
-        /// says the HCURSOR "can be freed" by the browser, so it is the
-        /// browser's, is used the moment it is read, and is never kept or
-        /// destroyed. A copy kept from CursorChanged would be a handle the
-        /// browser may already have freed by the time the mouse moves.
+        /// Destroys a copy. One that is the thread's cursor stays selected and
+        /// alive as a zombie until another SetCursor on this thread, which is
+        /// one object and ends by itself while overlays are answering; when the
+        /// window closes it is replaced by the arrow first, so no object is
+        /// left behind by a closed overlay.
+        /// </summary>
+        private void destroyCursorCopy(IntPtr copy, bool closing)
+        {
+            if (copy == IntPtr.Zero)
+                return;
+            if (closing && GetCursor() == copy)
+                SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
+            DestroyIcon(copy);
+        }
+
+        /// <summary>
+        /// Sets the cursor the page asks for, on the overlay thread: when the
+        /// system asks (WM_SETCURSOR over the client area) and from
+        /// CursorChanged while the pointer is on this window. Read here and
+        /// not earlier: the header says the HCURSOR "can be freed" by the
+        /// browser, so it is the browser's and is used the moment it is read.
         /// Neither getter works off this thread (UI_E_WRONG_THREAD).
         ///
+        /// The rule: the cursor on screen is the one the browser last
+        /// announced. The browser's own handle is set whenever it is alive,
+        /// not a copy of it (measured: with copies set in its place the browser
+        /// announced the next image cursor about 0.8 s late and let its handle
+        /// go meanwhile). A handle the browser has freed is not a new
+        /// announcement, so it never changes what is shown: if it is still on
+        /// screen it stays, and if it is gone the library shows its own copy
+        /// of that image, made when the browser announced it (the handle is
+        /// alive when CursorChanged is delivered and freed when the next one
+        /// is; the browser can go on naming it for a while, and with it
+        /// cleared to NULL first - as 1.13.0 did - for seconds). Nothing
+        /// ever sets a NULL cursor: that clear turned a freed image into the
+        /// arrow and, on a real display, left the pointer without a cursor
+        /// for single frames.
+        ///
+        /// Whether a handle is alive is told by SetCursor itself, which never
+        /// replaces a live cursor with a dead one (FAULT-TESTS rows 340-344).
+        /// For a handle that is already the thread's cursor it returns that
+        /// handle when it is alive and NULL when it has been destroyed, and
+        /// changes nothing either way - a cursor destroyed while it is the
+        /// thread's cursor stays that cursor, and stays on screen, until
+        /// another one replaces it, so GetCursor() == handle says nothing
+        /// about life. For any other handle SetCursor replaces the cursor when
+        /// the handle is alive and fails (ERROR_INVALID_CURSOR_HANDLE) without
+        /// changing anything when it is not, so GetCursor() afterwards tells
+        /// which. The last error is not used.
+        ///
         /// The browser answers three ways: a handle (a system cursor and a
-        /// CSS image cursor alike), no handle and system id 0 for
-        /// `cursor: none` (answered with the arrow, see below), and a failed
-        /// call. The handle it names is not
-        /// always alive - measured, the getter went on returning one the
-        /// browser had already freed (SetCursor fails with
-        /// ERROR_INVALID_CURSOR_HANDLE) - so the cursor is checked after it is
-        /// set, and a dead handle is told apart from `none`: it gets the
-        /// system cursor the browser names, or failing that the arrow, never
-        /// a hidden cursor. `none` gets the arrow too: the browser's answer
-        /// for it does not change when the pointer returns to a plain page.
-        /// The one transient NULL is the clear below, set right before the
-        /// handle itself; if that fails the dead-handle path sets a cursor in
-        /// the same call. A failed call falls back to the system cursor
-        /// CursorChanged last reported, the only path before get_Cursor was
-        /// bound, and ends at the arrow.
+        /// CSS image cursor alike, the latter with system id 0), no handle and
+        /// system id 0 for `cursor: none` and for a fully transparent image
+        /// (answered with the arrow, see below), and a failed call. The handle
+        /// is read first and the system id only when it is needed: a freed
+        /// handle with a system id gets that system cursor (the id is fresh);
+        /// a freed handle without one leaves what is on screen, or shows the
+        /// copy if that handle's image is gone from the thread, or the arrow
+        /// if there is no copy of it. `none` gets the arrow too: the browser's
+        /// answer for it does not change when the pointer returns to a plain
+        /// page (FAULT-TESTS row 140), so hiding the cursor left the player
+        /// without one over the whole page. A failed call falls back to the
+        /// system cursor CursorChanged last reported, the only path before
+        /// get_Cursor was bound, and ends at the arrow.
+        ///
+        /// Two counters are always kept (cursorFreedNames, cursorCopiesShown),
+        /// and one diagnostic line is written the first time the copy is shown
+        /// for a handle.
         /// </summary>
         private void applyCursor()
         {
-            bool deadHandle = false;
+            IntPtr handle = IntPtr.Zero;
+            int hr = -1;
+            bool freedName = false, onThread = false;
             if (compositionController != IntPtr.Zero)
             {
-                IntPtr handle = IntPtr.Zero;
-                int hr = WebView2Api.Method<WebView2Api.GetPointerDelegate>(
+                hr = WebView2Api.Method<WebView2Api.GetPointerDelegate>(
                     compositionController, WebView2Api.Composition_GetCursor)(compositionController, out handle);
                 if (hr == WebView2Api.S_OK && handle != IntPtr.Zero)
                 {
-                    // SetCursor reports the previous cursor, not success, so a
-                    // dead handle that is already the thread's cursor would pass
-                    // the check below. Clearing first only in that one case keeps
-                    // the common path free of a flicker.
-                    if (GetCursor() == handle)
-                        SetCursor(IntPtr.Zero);
-                    SetCursor(handle);
-                    if (GetCursor() == handle)
+                    onThread = GetCursor() == handle;
+                    IntPtr previous = SetCursor(handle);
+                    if (onThread ? previous == handle : GetCursor() == handle)
                         return;
-                    deadHandle = true;
+                    freedName = true;
+                    cursorFreedNames++;
                 }
 
                 uint systemId = 0;
                 int hrId = WebView2Api.Method<WebView2Api.GetUIntDelegate>(
                     compositionController, WebView2Api.Composition_GetSystemCursorId)(compositionController, out systemId);
-                if (hrId == WebView2Api.S_OK)
+                if (hrId == WebView2Api.S_OK && systemId != 0)
                 {
-                    if (systemId != 0)
+                    IntPtr system = LoadCursor(IntPtr.Zero, (IntPtr)systemId);
+                    SetCursor(system != IntPtr.Zero ? system : LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
+                    return;
+                }
+                if (freedName)
+                {
+                    // Still on screen: it stays.
+                    if (onThread)
+                        return;
+                    if (cursorCopy != IntPtr.Zero && cursorCopySource == handle)
                     {
-                        IntPtr system = LoadCursor(IntPtr.Zero, (IntPtr)systemId);
-                        SetCursor(system != IntPtr.Zero ? system : LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
+                        SetCursor(cursorCopy);
+                        cursorCopiesShown++;
+                        if (cursorCopyReported != handle)
+                        {
+                            cursorCopyReported = handle;
+                            OverlayHost.LogDiagnostic("overlay '" + title + "': the browser named a cursor it had already freed; showing the library's own copy of it.");
+                        }
                         return;
                     }
-                    if (hr == WebView2Api.S_OK && !deadHandle)
-                    {
-                        // No handle and system id 0 from two calls that both
-                        // worked: `cursor: none`. Not honoured. Measured with
-                        // a real mouse (FAULT-TESTS row 140, CIR4, runtime
-                        // 158.0.4370.61), the browser goes on answering this
-                        // way after the pointer has left the element for the
-                        // plain page, so hiding the cursor left the player
-                        // without one over the whole page. The arrow is the
-                        // one answer that is right in both cases.
-                        SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
-                        return;
-                    }
+                    SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
+                    return;
+                }
+                if (hrId == WebView2Api.S_OK && hr == WebView2Api.S_OK)
+                {
+                    // No handle and system id 0 from two calls that both
+                    // worked: `cursor: none`, or a fully transparent image.
+                    // Not honoured. Measured with a real mouse (FAULT-TESTS
+                    // row 140, CIR4, runtime 158.0.4370.61), the browser goes
+                    // on answering this way after the pointer has left the
+                    // element for the plain page, so hiding the cursor left the
+                    // player without one over the whole page. The arrow is the
+                    // one answer that is right in both cases.
+                    SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
+                    return;
                 }
             }
-            SetCursor(!deadHandle && currentCursor != IntPtr.Zero ? currentCursor : LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
+            SetCursor(currentCursor != IntPtr.Zero ? currentCursor : LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW));
         }
 
         private void releaseDComp()
@@ -4573,6 +4726,7 @@ namespace WebOverlay
                         if (usesComposition && options.Interactive)
                         {
                             trackingMouseLeave = false;
+                            pointerOver = false;
                             sendMouse(WebView2Api.MouseEventLeave, 0, 0, 0, 0);
                             return IntPtr.Zero;
                         }
@@ -4597,6 +4751,18 @@ namespace WebOverlay
                         if (usesComposition && options.Interactive
                             && ((int)(lParam.ToInt64() & 0xFFFF)) == HTCLIENT)
                         {
+                            // The system asks only the window the pointer is
+                            // over, and nobody while a capture is held, so
+                            // this is also the answer to "is it over this
+                            // window" for a pointer that rests under a window
+                            // that was just shown: no mouse message comes
+                            // until it moves. The leave is asked for here so
+                            // the flag does not outlive the pointer.
+                            if (isVisible)
+                            {
+                                pointerOver = true;
+                                armMouseLeave();
+                            }
                             applyCursor();
                             return (IntPtr)1;
                         }
@@ -4891,6 +5057,12 @@ namespace WebOverlay
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetCursor();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CopyIcon(IntPtr icon);
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr icon);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadCursor(IntPtr instance, IntPtr cursorName);

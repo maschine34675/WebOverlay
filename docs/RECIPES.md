@@ -343,8 +343,9 @@ anything for a mod that does not use it.
   shows (`CIR6`). The cursor cannot be hidden over an interactive HUD; image
   cursors with visible pixels work (`CIR1`, `CIR2`). Measured limits: the
   browser announces a change after about 350 ms with posted mouse moves, and
-  under fast movement it may name an image it has already freed (the HUD then
-  shows the arrow). See [API.md](API.md).
+  it can go on naming an image it has already freed for a while (the HUD then
+  leaves the image that is on screen, or shows its own copy of it; it does not
+  fall back to the arrow). See [API.md](API.md#the-mouse-cursor).
 - **Objects over the bridge.** `overlay.send('state', { hp: 80 })` arrives at the
   mod as `{"hp":80}`, and arrays as JSON; before, `[object Object]`, and
   `1,2,3`. The mod parses it; the page's `overlay.request` payload and a

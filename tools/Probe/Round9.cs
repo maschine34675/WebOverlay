@@ -242,6 +242,38 @@ internal static partial class NewApi
             return false;
         }
 
+        // The real pointer is not over the probe's window, so the system's own mouse tracking (the library arms
+        // TrackMouseEvent on every move) posts a WM_MOUSELEAVE right after each posted move, and the library forwards
+        // it to the browser as a leave: a move and a leave on every step, which no pointer produces. The browser then
+        // announced the move into an image element late or not at all, and the checks that waited for it (CI4-CI7,
+        // CI12) failed from run to run on a VM, with the library unchanged (FAULT-TESTS rows 130-139, 340 and up). The
+        // probe swallows the system's leaves on the overlay thread and lets through only those it posts itself.
+        private const long OwnLeave = 0x22;
+        private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+        private static WndProcDelegate leaveFilter;
+        private static IntPtr leaveOld;
+
+        private static void installLeaveFilter()
+        {
+            onOverlayThread(() =>
+            {
+                leaveOld = GetWindowLongPtr(window, -4);
+                leaveFilter = (hwnd, msg, wp, lpar) =>
+                    msg == 0x02A3 && lpar.ToInt64() != OwnLeave ? IntPtr.Zero : CallWindowProc(leaveOld, hwnd, msg, wp, lpar);
+                SetWindowLongPtr(window, -4, Marshal.GetFunctionPointerForDelegate(leaveFilter));
+            });
+            Console.WriteLine("   (the system's own WM_MOUSELEAVE is swallowed on the overlay thread: the real pointer is elsewhere, so the system would post one after every posted move)");
+        }
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
+
+        [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
+        private static extern IntPtr CallWindowProc(IntPtr proc, IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
         private static bool onOverlayThread(Action action)
         {
             var done = new ManualResetEventSlim(false);
@@ -332,6 +364,7 @@ internal static partial class NewApi
         {
             if (!bringUp("CursorImageProbe", out IWebOverlay overlay))
                 finish();
+            installLeaveFilter();
             IntPtr arrow = IntPtr.Zero, hand = IntPtr.Zero;
             onOverlayThread(() =>
             {
@@ -454,10 +487,14 @@ internal static partial class NewApi
                 "CursorChanged=" + changedB + ", hotspot " + b.HotX + "," + b.HotY + ", " + show(b) + ", first image " + h(a.SlotHandle));
 
             // ---- the client-area rule --------------------------------------
-            Reading caption = read(HTCAPTION);
+            // The browser has to be naming an image handle for this to say anything, and the thread is primed with the
+            // hand: with the browser naming the arrow (as it does when the step before did not arrive) and the thread
+            // primed with the arrow, "not the page's cursor" held whatever the library did.
+            bool naming = moveAndWait(ImageB, Want.Image, HotBX, HotBY, 2500);
+            Reading caption = read(HTCAPTION, primeId: IDC_HAND);
             check("CI11 WM_SETCURSOR over anything but the client area is left to the system, not answered with the page's cursor",
-                caption.Result == 0 && caption.Applied != caption.SlotHandle,
-                "message answered " + caption.Result + ", " + show(caption));
+                naming && caption.SlotAlive && caption.SystemId == 0 && caption.Result == 0 && caption.Applied != caption.SlotHandle,
+                "browser naming an image: " + naming + ", message answered " + caption.Result + ", " + show(caption));
 
             // ---- no handle leak over a few hundred changes -------------------
             churn();

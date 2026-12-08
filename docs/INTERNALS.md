@@ -122,6 +122,42 @@ similar.
   procedure (no `WM_DESTROY`, no `WM_NCDESTROY`), so the managed thunk of the
   class procedure is not entered at the thread exit; this was not measured
   under Mono.
+- **A HUD's cursor is the browser's own handle, set by the library, and never
+  NULL.** In visual hosting the browser cannot set the cursor: it raises
+  `CursorChanged`, and the library reads the handle (`get_Cursor`, slot 7) and
+  sets it. The handle is the browser's and is alive when `CursorChanged` is
+  delivered; the browser frees it when it delivers the next one, and can go on
+  naming it for a while after that, which the header warns about ("the HCURSOR
+  can be freed", so keep a copy if you do more than set it at once). The rule the
+  code follows is that the cursor on screen is the one the browser last
+  announced: the browser's own handle is set whenever it is alive (copies set in
+  its place made the browser announce the next image cursor 0.8 s late), a
+  freed handle is not a new announcement and so changes nothing - what is on
+  screen stays, or the library's own copy of that image, made when it was
+  announced, is shown if it is gone - and nothing ever sets a NULL cursor.
+  Liveness is told by `SetCursor` itself, which never replaces a live cursor with
+  a dead one: for the handle that already is the thread's cursor it returns that
+  handle when it is alive and NULL when it was destroyed (a cursor destroyed
+  while it is current stays current, and on screen, until another replaces it, so
+  `GetCursor() == handle` proves nothing); for any other handle it replaces the
+  cursor when the handle is alive and fails, changing nothing, when it is not
+  (rows 340-344). 1.13.0 found out by clearing the cursor to NULL first and
+  setting the handle again: that clear turned a freed image into the arrow
+  and left the pointer missing for single frames on a real display (rows
+  363-369 are the real-pointer rows), and the browser then went on naming freed
+  handles for seconds (why is not known; it stopped when the clear was removed,
+  measured). The cursor is also applied from `CursorChanged` itself while the
+  pointer is on the window (the window knows that from a private flag set by
+  a mouse message with a point inside the client area while the window is
+  visible, or by the system's own `WM_SETCURSOR` for the client area - which
+  also arms `TrackMouseEvent`, so the flag does not outlive the pointer - and
+  cleared by `WM_MOUSELEAVE`, a message with a point outside (a button released
+  after a drag out of the window), click-through and `Hide`, because the cursor belongs to the input queue the game's window
+  shares and the pointer may be over the game), so a pointer that rests gets
+  the page's new cursor without waiting for a move. It is an overlay-thread
+  call that waits for nobody: `SetCursor`, `GetCursor`, `CopyIcon` and
+  `DestroyIcon` do not wait for the game's thread, which is what the quit rule
+  above asks of everything the overlay thread does while the host is stopping.
 - **Owned popup windows, not child windows.** Unity presents through a
   flip-model swapchain, which does not composite child windows.
 - **A frameless window moves under a capture of its own, not the system's

@@ -88,7 +88,7 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
 `channels-shim`, `user-scripts`, `cert-accept`, `cert-iframe`, `frame-blank`,
 `page-refused`, `page-replaced`, `hud-handback`, `script-dialogs`,
-`page-facts`, `shutdown-owner-blocked`.
+`page-facts`, `shutdown-owner-blocked`, `cursor-churn`, `cursor-churn-real`.
 Running the program with no mode, or with `normal`, takes the normal path:
 create, load, render, message back. A name that is not a mode prints `FAIL
 unknown mode` and exits 2, so a typo cannot end green. `cube` finds the
@@ -142,11 +142,18 @@ arrow) and a fully transparent image cursor, driven by
 sets read on the overlay thread - no real input. `cursor-image-real` is the
 same page under the real mouse (`SetCursorPos`, rows 140 and 273-274) and is
 for a person at a desktop; do not start it from a script. On a VM whose desktop is not
-composited the image-cursor rows (`CI4`-`CI7`, `CI11`, `CI12`) can fail on the
-unchanged build too: no image cursor is announced there, so that VM cannot judge
-them. The second machine (real desktop, runtime 158.0.4370.61) did: on
-2026-12-06 (build 03c4b2f) it passed every check of `cursor-image`
-including those, and all of `cursor-image-real` (`CIR1`-`CIR7`).
+composited the image-cursor rows (`CI4`-`CI7`, `CI11`, `CI12`) failed at random,
+on the unchanged build as well. The explanation that fits what followed: the
+system, whose real pointer is elsewhere, posts `WM_MOUSELEAVE` to the window
+after every posted move, and a browser that saw the pointer leave announces
+nothing for the next move. The mode now swallows those leaves in a
+window-procedure subclass (and lets through its own, marked `lParam` 0x22), and
+after that the rows passed five runs in a row on both builds. `CI11` is primed
+with the hand and requires the browser to name the image before it judges, so
+it no longer passes on an arrow that was never replaced. On the second machine
+(real desktop, runtime 158.0.4370.61, build 03c4b2f, before these changes) every
+check of `cursor-image` passed, and all of `cursor-image-real`
+(`CIR1`-`CIR7`).
 
 `channels-shim` is the page shim, `window.overlay` (rows 169-179): delivery to
 handlers that remove themselves, errors thrown by handlers and responders
@@ -288,6 +295,86 @@ input of any kind is sent, and every child ends itself (60 s watchdog) even
 when the overlay thread hangs. It does not and cannot run the plugin's
 `Application.quitting` handler (no Unity in the probe) or the
 `ThreadAbortException` path (CoreCLR has no `Thread.Abort`).
+
+`cursor-churn` (rows 340-362 and 370, `Round22.cs`) is the cursor of an
+interactive HUD while the page changes its CSS image cursor faster than the
+browser keeps the handles it names alive: the browser frees the handle it
+announced when it announces the next one, and can go on naming a freed one for a
+while. A page with two image-cursor elements (A and B, told apart by their
+hotspots), a pointer, a `none` and a fully transparent image element is driven
+by `WM_MOUSEMOVE` posted to the overlay window; what `WM_SETCURSOR` then sets is
+read on the overlay thread (`SendMessage` from there runs the window procedure
+directly), and what the thread has without anyone asking is read passively. No
+input of any kind is sent. A wrapper of the window procedure, installed by the
+probe, swallows the system's own `WM_MOUSELEAVE` (the real pointer is
+elsewhere, so the system would post one after every posted move) and, for the
+provocation row, runs the sequence 1.13.0 ran itself before the library answers.
+Run without a sub-mode it runs every row that needs no real input, prints one
+line per row with a stable id and `PASS`, `FAIL`, `INCONCLUSIVE` or
+`MEASUREMENT` plus the numbers, and exits with the number of rows that failed
+or could not be judged (a provocation that provoked nothing is not a pass); a
+watchdog ends the process after 15 minutes. The rows:
+
+- `CC1`-`CC5`: the Win32 facts the library's liveness test rests on, measured
+  with cursors the probe creates itself (what `SetCursor` returns for a live and
+  for a destroyed handle that is, or is not, the thread's cursor; `CopyIcon`;
+  the USER object count). `CC6` is the set-up.
+- `CC7`, `CC8`: a churn with no answer left without a cursor, and no leak.
+- `CC9`: the page changes the cursor under a pointer that does not move (the
+  plain page entered from an image is reported, not judged, with whether the
+  browser announced it). `CC10`: the pointer is not over the window (leave,
+  click-through, hidden, a button released outside after the leave, a move that
+  reaches the hidden window), the library's own `CursorChanged` handler is run
+  with the hand on the thread, and the hand must stay; two controls (the pointer
+  over the window, and a window shown again under a resting pointer that the
+  system has asked for its cursor) must show the announced image.
+- `CC11`: a 60 s random walk judged for stuck episodes; `CCW` the same walk as a
+  measurement, which also counts how many freed names were the image announced
+  last.
+- `CC12` (measurement): the probe cannot destroy the browser's own handle
+  (`DestroyCursor` fails with error 1435), so `CC13`-`CC16` stage the freed
+  handle with a stand-in for the composition controller that names a cursor the
+  probe made, announce it through the library's own `CursorChanged` callback, and
+  destroy it: `CC13` freed and still on screen (left alone), `CC14` freed and
+  gone (the library's copy, checked by hotspot, size and first pixel), `CC15` with
+  a system id (the system cursor), `CC16` the two counters and the one
+  diagnostic line per handle.
+- `CC17`-`CC21`: what must not have changed (pointer, `none`, a transparent
+  image, the plain page, a hit-test other than the client area).
+- `CC22`, `CC23`: the natural provocation, the old 1.13.0 sequence in a wrapper
+  in a random walk with the pointer frozen while a freed name is met, and the
+  counters over it. How often the browser provokes it is up to the browser:
+  fewer than five freed names make `CC22` `INCONCLUSIVE`, so `CC13` and `CC14`
+  are the proof of the freed handle and `CC22` a second, rarer one.
+- `CC24` (row 370): closing the overlay while the library's copy is the thread's
+  cursor destroys the copy and leaves no destroyed cursor selected on the shared
+  overlay thread.
+
+Sub-modes: `win32` (`CC1`-`CC5` alone), `freed` (`CC12`-`CC16`) and
+`walk [--seconds 180] [--seed 31] [--no-freeze]` (the random walk for as long as
+you like, one line of numbers). The mode reaches the library by reflection only
+and tolerates members an older build does not have (the counters, the copy), so
+the same probe runs against a build from before the change with only the DLL
+swapped; the rows that ask for the change then fail, which is the
+counterproof. **On this VM** (no real pointer, no real foreground) the mode has
+been run against both builds; the rows that can only be judged with a real
+display are in `cursor-churn-real`.
+
+`cursor-churn-real` (rows 363-369) is the same page under the real pointer
+(`SetCursorPos`, `GetCursorInfo` sampled every millisecond from a second
+thread) and is for a person at a desktop that nobody else is using; do not
+start it from a script. It refuses to run without `--yes-real-input`
+(exit 3), and before every move of the pointer it checks that the window under
+the target belongs to the probe, and stops (exit 4) if not. `--harvest N` is a random walk of N seconds (default 150): the
+sampler counts the samples in which the system shows no cursor at all (`CCR1`),
+the walk judges stuck episodes (`CCR2`) and the share of reads in which the
+thread's cursor is the page's (`CCR3`), and the window procedure is spied on
+the way a consumer's diagnostic does it (`CCR4`). `--lifecycle N` runs N cycles
+of what a HUD goes through in a game: hidden and shown again, the pointer
+leaving to another window of the same input queue and coming back,
+click-through on and off. A backdrop window of the probe on the overlay thread
+lies under and beside the HUD, so the pointer only ever moves over windows of the
+probe (`CCR5`-`CCR7`).
 
 `shape-early` is `SetShape` before the window exists (rows 141-146), the way
 `bounds-early` is `SetBounds`: the overlay thread is held so the call really

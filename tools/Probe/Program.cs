@@ -188,6 +188,8 @@ internal static class Program
             case "script-dialogs": NewApi.ScriptDialogs(); return;
             case "page-facts": NewApi.PageFacts(); return;
             case "shutdown-owner-blocked": NewApi.ShutdownOwnerBlocked(args); return;
+            case "cursor-churn": NewApi.CursorChurn(args.Length > 1 ? args[1..] : new string[0]); return;
+            case "cursor-churn-real": NewApi.CursorChurnReal(args.Length > 1 ? args[1..] : new string[0]); return;
 
             // Not a fault-matrix row: the mode for looking at your own page.
             case "preview":
