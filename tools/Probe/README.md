@@ -283,14 +283,21 @@ interactive HUD that the stand-in made active with `SetForegroundWindow`, two
 HUDs with nothing active, a panel in the middle of three, a panel alone; then
 the windows left after the thread ended and the activation messages that
 reached the stand-in (a pending sent message is watched for while it is
-blocked, `InSendMessage` counts what it receives afterwards), a healthy
+blocked and counts against the row only while the overlay thread still lives,
+`InSendMessage` counts what it receives afterwards, and a `WH_CALLWNDPROC`
+hook names what other programs sent it - on a real desktop the new foreground
+window is asked for its text and its accessibility object, which is reported
+and not judged), a healthy
 teardown with a dispatching stand-in, `Dispose()` of the active panel while
 not stopping, and `SetBounds`, `SetShape` and `SetClickThrough` on the active
 panel against a blocked owner. The mode reaches the host by reflection and
 tolerates members an older build does not have, so the same probe runs against
 a build from before the change with only the DLL swapped. The VM it was
 written on has no foreground window; the rows judge the active window of the
-input state the two threads share, which is what the hang depends on. No
+input state the two threads share, which is what the hang depends on. On a
+second machine with a real desktop the active overlay window also was the
+foreground window, and the verdicts were the same (11 rows and 0 failed with
+the change in four runs, 5 failed before it in two). No
 input of any kind is sent, and every child ends itself (60 s watchdog) even
 when the overlay thread hangs. It does not and cannot run the plugin's
 `Application.quitting` handler (no Unity in the probe) or the

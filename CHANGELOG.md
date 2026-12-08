@@ -169,7 +169,10 @@ double) stops compiling on every minor that adds a member to the interface.
   window that calls `Shutdown()` and then waits for the overlay thread without
   dispatching: the overlay thread now ends in 9-35 ms in the layouts that held
   it for the whole 3 s wait before, and the layouts that never hung still end
-  in time. Not proven by the probe, which has no Unity and runs on CoreCLR: the
+  in time. On a second machine with a real desktop, where the active overlay
+  window also is the foreground window, the same layouts end in 5-15 ms with
+  the change and are held for the whole wait without it. Not proven by the
+  probe, which has no Unity and runs on CoreCLR: the
   `Application.quitting` handler (and its order against a mod's own
   `OnApplicationQuit` and `OnDestroy`) and the thread-abort line; both await
   the in-game test. A call that has passed its check when the quit arrives

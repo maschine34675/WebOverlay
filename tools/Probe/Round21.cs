@@ -119,7 +119,20 @@ internal static partial class NewApi
         private static string endedWhile = "never";
         private static int windowsAfter150 = -1, windowsAfter400 = -1;
         private static bool sentSeen;
+        // A sent message that is pending while the overlay thread still lives is one
+        // its teardown may be waiting on. One that appears after the thread ended is
+        // not: on a desktop with a real foreground window other processes ask the
+        // stand-in things once the foreground window has gone with its thread.
+        private static bool sentSeenWhileAlive;
+        private static long sentSeenAt = -1;
         private static int sentActivation, postedActivation;
+        // Every message another thread or process sent to a window of the stand-in's
+        // thread, read by a hook of that thread as the message is delivered.
+        private static int foreignSent;
+        private static readonly List<string> foreignSentOrder = new List<string>();
+        private static readonly Dictionary<string, int> foreignSentCount = new Dictionary<string, int>();
+        private static readonly HookProc callWndHook = onCallWnd;
+        private static IntPtr callWndHookHandle;
         private static readonly List<string> ownerLog = new List<string>();
         private static readonly Dictionary<string, string> facts = new Dictionary<string, string>();
 
@@ -223,12 +236,18 @@ internal static partial class NewApi
                 {
                     ChildResult r = res(id);
                     if (!r.Valid) { bad.Add(id + " invalid"); continue; }
-                    seen.Add(id + " sent-flag=" + r.Get("sentSeen") + " sent=" + r.Get("sentActivation"));
-                    if (r.Get("sentSeen") != "False" || r.Num("sentActivation") != 0)
-                        bad.Add(id + " a sent message reached or waited for the stand-in (" + r.Get("activationLog") + ")");
+                    // Judged: nothing was pending while the overlay thread lived, and none of
+                    // the activation messages was delivered. Reported, not judged: what other
+                    // senders left pending after the thread had ended.
+                    string later = r.Get("sentSeen") == "True" && r.Get("sentSeenWhileAlive") == "False"
+                        ? ", pending only after the thread ended (from " + r.Get("sentSeenAtMs") + " ms): " + r.Get("foreignSentLog")
+                        : "";
+                    seen.Add(id + " sent-flag while the overlay thread lived=" + r.Get("sentSeenWhileAlive") + " sent=" + r.Get("sentActivation") + later);
+                    if (r.Get("sentSeenWhileAlive") != "False" || r.Num("sentActivation") != 0)
+                        bad.Add(id + " a sent message reached or waited for the stand-in (" + r.Get("activationLog") + "; all sent by others: " + r.Get("foreignSentLog") + ")");
                 }
                 rows.Add(("SOB6", bad.Count == 0 ? "PASS" : "FAIL",
-                    "no sent activation message waited for the blocked stand-in and none was delivered afterwards ("
+                    "no sent message waited for the blocked stand-in while the overlay thread lived, and no activation message was delivered afterwards ("
                     + string.Join("; ", seen) + ")" + (bad.Count == 0 ? "" : " - " + string.Join("; ", bad))));
             }
 
@@ -590,12 +609,24 @@ internal static partial class NewApi
             facts["windowsAfter150"] = windowsAfter150.ToString(CultureInfo.InvariantCulture);
             facts["windowsAfter400"] = windowsAfter400.ToString(CultureInfo.InvariantCulture);
             facts["sentSeen"] = sentSeen.ToString();
+            facts["sentSeenWhileAlive"] = sentSeenWhileAlive.ToString();
+            facts["sentSeenAtMs"] = sentSeenAt.ToString(CultureInfo.InvariantCulture);
             facts["sentActivation"] = sentActivation.ToString(CultureInfo.InvariantCulture);
             facts["postedActivation"] = postedActivation.ToString(CultureInfo.InvariantCulture);
+            facts["foreignSent"] = foreignSent.ToString(CultureInfo.InvariantCulture);
+            lock (foreignSentCount)
+            {
+                var parts = new List<string>();
+                foreach (string what in foreignSentOrder)
+                    parts.Add(what + " x" + foreignSentCount[what].ToString(CultureInfo.InvariantCulture));
+                facts["foreignSentLog"] = parts.Count == 0 ? "none" : string.Join(", ", parts);
+            }
             lock (ownerLog)
                 facts["activationLog"] = ownerLog.Count == 0 ? "none" : string.Join(",", ownerLog);
             Say("RESULT endedWhile=" + endedWhile + " endedMs=" + facts["endedMs"] + " windowsAfter150/400=" + windowsAfter150 + "/" + windowsAfter400
-                + " sentSeen=" + sentSeen + " sentActivation=" + sentActivation + " postedActivation=" + postedActivation + " log=" + facts["activationLog"]);
+                + " sentSeen=" + sentSeen + " (while the overlay thread lived=" + sentSeenWhileAlive + ", first at " + sentSeenAt + " ms)"
+                + " sentActivation=" + sentActivation + " postedActivation=" + postedActivation + " log=" + facts["activationLog"]
+                + " sent by others=" + foreignSent + " [" + facts["foreignSentLog"] + "]");
             Finish("OK", "");
         }
 
@@ -749,6 +780,11 @@ internal static partial class NewApi
                 case 0x0281: return "WM_IME_SETCONTEXT";
                 case 0x0282: return "WM_IME_NOTIFY";
                 case 0x0007: return "WM_SETFOCUS";
+                case 0x0000: return "WM_NULL";
+                case 0x000D: return "WM_GETTEXT";
+                case 0x000E: return "WM_GETTEXTLENGTH";
+                case 0x003D: return "WM_GETOBJECT";
+                case 0x007F: return "WM_GETICON";
                 default: return "0x" + m.ToString("X4");
             }
         }
@@ -790,8 +826,54 @@ internal static partial class NewApi
 
         private static void sampleQueue()
         {
-            if (((GetQueueStatus(QS_SENDMESSAGE) >> 16) & QS_SENDMESSAGE) != 0)
-                sentSeen = true;
+            // Read first: a thread that ends between the two reads counts as alive,
+            // which is the stricter reading.
+            bool alive = overlayThread != null && overlayThread.IsAlive;
+            if (((GetQueueStatus(QS_SENDMESSAGE) >> 16) & QS_SENDMESSAGE) == 0)
+                return;
+            if (!sentSeen && shutdownAt >= 0)
+                sentSeenAt = Clock.ElapsedMilliseconds - shutdownAt;
+            sentSeen = true;
+            if (alive)
+                sentSeenWhileAlive = true;
+        }
+
+        // WH_CALLWNDPROC on the stand-in's thread: wParam is zero for a message that
+        // another thread sent. lParam points at a CWPSTRUCT (lParam, wParam, message,
+        // hwnd). Posted messages do not pass here.
+        private static IntPtr onCallWnd(int code, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                if (code >= 0 && counting && wParam == IntPtr.Zero && lParam != IntPtr.Zero)
+                {
+                    uint message = (uint)Marshal.ReadInt32(lParam, 2 * IntPtr.Size);
+                    IntPtr target = Marshal.ReadIntPtr(lParam, 3 * IntPtr.Size);
+                    foreignSent++;
+                    string to = "the game window";
+                    if (target != gameWindow)
+                    {
+                        var cls = new StringBuilder(64);
+                        GetClassName(target, cls, 64);
+                        to = "a '" + cls + "' window";
+                    }
+                    string what = messageName(message) + " to " + to;
+                    lock (foreignSentCount)
+                    {
+                        if (foreignSentCount.TryGetValue(what, out int n))
+                            foreignSentCount[what] = n + 1;
+                        else if (foreignSentOrder.Count < 16)
+                        {
+                            foreignSentOrder.Add(what);
+                            foreignSentCount[what] = 1;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return CallNextHookEx(callWndHookHandle, code, wParam, lParam);
         }
 
         private static void shutdownHost()
@@ -804,6 +886,7 @@ internal static partial class NewApi
         private static void ownerSequence()
         {
             Scenario s = scenario;
+            callWndHookHandle = SetWindowsHookEx(WH_CALLWNDPROC, callWndHook, IntPtr.Zero, GetCurrentThreadId());
             counting = true;
             if (s.Owner == "dispose-first" || s.Owner == "dispose-late")
             {
@@ -969,6 +1052,10 @@ internal static partial class NewApi
         [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO info);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+        private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+        private const int WH_CALLWNDPROC = 4;
+        [DllImport("user32.dll")] private static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint threadId);
+        [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string n);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(uint c);
     }
