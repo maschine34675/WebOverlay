@@ -4041,7 +4041,8 @@ namespace WebOverlay
             cursorChangedCallback?.Dispose();
             // On the overlay thread, where it was made. DestroyIcon does not
             // wait for any other thread, so this is also safe while the game
-            // quits.
+            // quits (measured against a game thread that does not dispatch:
+            // probe rows SOB14 and SOB15).
             IntPtr lastCopy = cursorCopy;
             cursorCopy = IntPtr.Zero;
             cursorCopySource = IntPtr.Zero;
@@ -4455,9 +4456,12 @@ namespace WebOverlay
         /// <summary>
         /// Destroys a copy. One that is the thread's cursor stays selected and
         /// alive as a zombie until another SetCursor on this thread, which is
-        /// one object and ends by itself while overlays are answering; when the
-        /// window closes it is replaced by the arrow first, so no object is
-        /// left behind by a closed overlay.
+        /// one object and ends by itself while overlays are answering. When the
+        /// window closes, the newest copy is swapped for the arrow first. An
+        /// older copy that was destroyed while it was the thread's cursor (the
+        /// pointer had left the window and nothing set a cursor since) stays
+        /// selected, one object and the old picture, until the next SetCursor
+        /// on this thread.
         /// </summary>
         private void destroyCursorCopy(IntPtr copy, bool closing)
         {
@@ -4478,9 +4482,10 @@ namespace WebOverlay
         ///
         /// The rule: the cursor on screen is the one the browser last
         /// announced. The browser's own handle is set whenever it is alive,
-        /// not a copy of it (measured: with copies set in its place the browser
-        /// announced the next image cursor about 0.8 s late and let its handle
-        /// go meanwhile). A handle the browser has freed is not a new
+        /// not a copy of it: that handle is what the browser itself would set,
+        /// and the copy exists only for the one case in which that handle
+        /// cannot be shown. A handle
+        /// the browser has freed is not a new
         /// announcement, so it never changes what is shown: if it is still on
         /// screen it stays, and if it is gone the library shows its own copy
         /// of that image, made when the browser announced it (the handle is
@@ -4752,8 +4757,11 @@ namespace WebOverlay
                             && ((int)(lParam.ToInt64() & 0xFFFF)) == HTCLIENT)
                         {
                             // The system asks only the window the pointer is
-                            // over, and nobody while a capture is held, so
-                            // this is also the answer to "is it over this
+                            // over; while a capture is held it is documented
+                            // to ask nobody (not measured here), which is why
+                            // the CursorChanged handler applies the cursor
+                            // itself for the window that holds the capture.
+                            // So this is also the answer to "is it over this
                             // window" for a pointer that rests under a window
                             // that was just shown: no mouse message comes
                             // until it moves. The leave is asked for here so

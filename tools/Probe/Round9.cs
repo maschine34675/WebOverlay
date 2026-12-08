@@ -20,7 +20,7 @@ using WebOverlay;
 // directly, and GetCursor() afterwards is the cursor that thread has. The
 // cursor is primed with the arrow first, so a result can only come from the
 // library. cursor-image-real is the same page under the real mouse and sends
-// real input; it is written to be run by a person, never by an agent.
+// real input; it is written to be run by a person, never by a script.
 internal static partial class NewApi
 {
     private static class CursorImageProbe
@@ -563,7 +563,7 @@ internal static partial class NewApi
 
         /// <summary>
         /// NEEDS REAL INPUT - written, to be run by a person at a desktop, never
-        /// by an agent. Puts the real pointer over the page's elements with
+        /// by a script. Puts the real pointer over the page's elements with
         /// SetCursorPos and reads the system's own answer (GetCursorInfo): the
         /// cursor actually shown, and whether there is one at all. Touch the
         /// mouse during the run and the rows fail. The HUD sits where the

@@ -672,6 +672,87 @@ namespace WebOverlay
             return text.Length == 0 ? "none" : text.ToString();
         }
 
+        /// <summary>Handle, class name and owner, enough to tell windows apart; "none" for zero.</summary>
+        internal static string DescribeWindow(IntPtr window)
+        {
+            if (window == IntPtr.Zero)
+                return "none";
+            var name = new System.Text.StringBuilder(64);
+            GetClassName(window, name, name.Capacity);
+            IntPtr owner = GetWindow(window, 4 /* GW_OWNER */);
+            GetWindowThreadProcessId(window, out uint process);
+            return window.ToString("X") + "(" + name + ",owner=" + owner.ToString("X")
+                + ",pid=" + process + ")";
+        }
+
+        /// <summary>
+        /// What the calling thread's input state says in this moment, as text
+        /// that continues a log line: the foreground window with its kind, and
+        /// the active, focus and capture window of the calling thread, the
+        /// game window and the overlay windows. Whether a quit can hang is
+        /// decided by exactly this (an overlay window that is the active
+        /// window while the game's thread no longer dispatches), and the
+        /// per-change cursor line is rate limited and may not have printed the
+        /// last state. It runs on the game's main thread in the middle of the
+        /// quit, so it may only read: every call here reads state and sends no
+        /// window message, and a call that sent one to an overlay window would
+        /// wait for the overlay thread. It never throws.
+        /// </summary>
+        internal static string DescribeInputState()
+        {
+            try
+            {
+                IntPtr foreground = GetForegroundWindow();
+                string kind = foreground == IntPtr.Zero ? "none"
+                    : foreground == GameWindow ? "game"
+                    : ForegroundIsOverlay(foreground) ? "overlay" : "other";
+                var info = new GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)) };
+                IntPtr active = IntPtr.Zero, focus = IntPtr.Zero, capture = IntPtr.Zero;
+                if (GetGUIThreadInfo(GetCurrentThreadId(), ref info))
+                {
+                    active = info.hwndActive;
+                    focus = info.hwndFocus;
+                    capture = info.hwndCapture;
+                }
+                return "; fg=" + DescribeWindow(foreground) + "(" + kind + ")"
+                    + " active=" + DescribeWindow(active)
+                    + " focus=" + DescribeWindow(focus)
+                    + " capture=" + DescribeWindow(capture)
+                    + " game=" + GameWindow.ToString("X")
+                    + " mine=" + DescribeOverlayWindows();
+            }
+            catch (Exception ex)
+            {
+                return "; input state unavailable (" + ex.GetType().Name + ")";
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize;
+            public uint flags;
+            public IntPtr hwndActive;
+            public IntPtr hwndFocus;
+            public IntPtr hwndCapture;
+            public IntPtr hwndMenuOwner;
+            public IntPtr hwndMoveSize;
+            public IntPtr hwndCaret;
+            public int caretLeft, caretTop, caretRight, caretBottom;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder className, int maxCount);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
         /// <summary>
         /// Whether the foreground window belongs to an overlay of ours. A
         /// handle comparison and nothing else: this answers "which window is

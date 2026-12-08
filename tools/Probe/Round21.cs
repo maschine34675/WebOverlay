@@ -79,6 +79,14 @@ internal static partial class NewApi
                 Title = "a HUD, a shown panel (active) in the middle, a second HUD" },
             new Scenario { Id = "SOB13", Layout = "panel+hud", Active = "panel", Owner = "ops-blocked",
                 Title = "SetBounds, SetShape and SetClickThrough on the active panel while the owner is blocked (not stopping)" },
+            new Scenario { Id = "SOB14", Layout = "ihud+hud", Active = "ihud", Owner = "calls-blocked",
+                Title = "cursor and capture calls on the overlay thread while the owner is blocked (not stopping), an interactive HUD active and a second HUD (this measures the Win32 premise; the library's own use of these calls while stopping is judged by SOB15 and SOB16)" },
+            new Scenario { Id = "SOB15", Layout = "ihud+hud", Active = "ihud", Owner = "blocked",
+                Title = "the interactive HUD's own cursor copy is the thread's cursor when Shutdown() arrives, and a second HUD" },
+            new Scenario { Id = "SOB16", Layout = "ihud+hud", Active = "ihud", Owner = "blocked",
+                Title = "the interactive HUD holds the mouse capture when Shutdown() arrives, and a second HUD" },
+            new Scenario { Id = "SOB17", Layout = "ihud+hud", Active = "ihud", Owner = "describe",
+                Title = "OverlayHost.DescribeInputState() called on the game's thread, an interactive HUD active (not blocked, not stopping)" },
             new Scenario { Id = "SOB10", Layout = "panel+hud", Active = "panel", Owner = "dispose-first", Judged = false,
                 Title = "the consumer disposes the active panel, Shutdown follows at once" },
             new Scenario { Id = "SOB11", Layout = "panel+hud", Active = "panel", Owner = "dispose-late", Judged = false,
@@ -254,6 +262,10 @@ internal static partial class NewApi
             rows.Add(HealthyRow(res("SOB7")));
             rows.Add(NormalDisposeRow(res("SOB8")));
             rows.Add(OpsRow(res("SOB13")));
+            rows.Add(CallsRow(res("SOB14")));
+            rows.Add(CopyRow(res("SOB15")));
+            rows.Add(CaptureRow(res("SOB16")));
+            rows.Add(DescribeRow(res("SOB17")));
 
             Console.WriteLine();
             int failed = 0;
@@ -262,6 +274,11 @@ internal static partial class NewApi
                 if (row.verdict != "PASS")
                     failed++;
                 Console.WriteLine(row.id + " " + row.verdict + " " + row.text);
+            }
+            {
+                ChildResult r = res("SOB14");
+                Console.WriteLine("SOB14b MEASUREMENT calls that touch the capture and the mouse tracking against a blocked owner, not judged (the library does not call SetCapture while stopping; these numbers only record what the calls do): "
+                    + (r.Valid ? r.Get("measuredTimes") : "invalid (" + r.Get("reason") + ")"));
             }
             foreach (string id in new[] { "SOB10", "SOB11" })
             {
@@ -323,6 +340,76 @@ internal static partial class NewApi
             return (r.S.Id, pass ? "PASS" : "FAIL", head + " (active=" + r.Get("activeIs") + "): the panel's window was gone after "
                 + r.Get("destroyedMs") + " ms, overlay thread alive=" + r.Get("threadAlive") + ", the HUD's window exists=" + r.Get("secondExists")
                 + " and answers a script=" + r.Get("secondAnswers") + ", host stopping=" + r.Get("stopping"));
+        }
+
+        private static (string id, string verdict, string text) NoResult(ChildResult r)
+        {
+            string head = r.S.Title;
+            if (r.F.Count > 0 && r.Get("status") == "INCONCLUSIVE")
+                return (r.S.Id, "INCONCLUSIVE", head + ": " + r.Get("reason"));
+            return (r.S.Id, "INVALID", head + ": " + (r.NoResult ? "no result (" + (r.TimedOut ? "timed out" : "child ended early") + ")" : r.Get("reason")));
+        }
+
+        private static (string id, string verdict, string text) CallsRow(ChildResult r)
+        {
+            if (!r.Valid)
+                return NoResult(r);
+            string head = r.S.Title + " (active=" + r.Get("activeIs") + ")";
+            string times = "GetCursor, both SetCursor, CopyIcon and both DestroyIcon: " + r.Get("judgedTimes");
+            string controls = "control, a sent WM_NULL to the stand-in with a 300 ms limit from the overlay thread, before: " + r.Get("controlBefore") + ", after: " + r.Get("controlAfter");
+            if (r.Get("failure").Length > 0)
+                return (r.S.Id, "INCONCLUSIVE", head + ": the work on the overlay thread failed (" + r.Get("failure") + ")");
+            if (r.Get("controlsTimedOut") != "True")
+                return (r.S.Id, "INCONCLUSIVE", head + ": the stand-in did not stay blocked, a control did not time out; " + controls + "; " + times);
+            bool pass = r.Get("judgedCount") == "6" && double.Parse(r.Get("worstMs"), CultureInfo.InvariantCulture) < 100.0;
+            return (r.S.Id, pass ? "PASS" : "FAIL", head + ": each of the six calls returned within 100 ms while the owner did not dispatch (slowest " + r.Get("worstMs") + " ms); " + times + "; " + controls);
+        }
+
+        private static (string id, string verdict, string text) CopyRow(ChildResult r)
+        {
+            if (!r.Valid)
+                return NoResult(r);
+            string head = r.S.Title + ", the owner blocked (active=" + r.Get("activeIs") + ", " + r.Get("windows") + " window(s); " + r.Get("precondition") + ")";
+            string ended = r.Get("endedWhile") == "blocked"
+                ? "the overlay thread ended " + r.Num("endedMs") + " ms after Shutdown() while the owner did not dispatch"
+                : r.Get("endedWhile") == "never" ? "the overlay thread never ended"
+                : "the overlay thread was held for " + r.Num("endedMs") + " ms and only ended after the owner dispatched";
+            bool pass = r.Get("endedWhile") == "blocked" && r.Num("endedMs") <= WithinMs && r.Get("copyAlive") == "False";
+            return (r.S.Id, pass ? "PASS" : "FAIL", head + ": " + ended + ", and the copy " + r.Get("copy") + " is " + (r.Get("copyAlive") == "False" ? "destroyed" : "still alive") + " afterwards");
+        }
+
+        private static (string id, string verdict, string text) CaptureRow(ChildResult r)
+        {
+            if (!r.Valid)
+                return NoResult(r);
+            string head = r.S.Title + ", the owner blocked (active=" + r.Get("activeIs") + ", " + r.Get("windows") + " window(s), capture on the overlay thread " + r.Get("captureBefore") + ")";
+            string ended = r.Get("endedWhile") == "blocked"
+                ? "the overlay thread ended " + r.Num("endedMs") + " ms after Shutdown() while the owner did not dispatch"
+                : r.Get("endedWhile") == "never" ? "the overlay thread never ended"
+                : "the overlay thread was held for " + r.Num("endedMs") + " ms and only ended after the owner dispatched";
+            bool pass = r.Get("endedWhile") == "blocked" && r.Num("endedMs") <= WithinMs;
+            return (r.S.Id, pass ? "PASS" : "FAIL", head + ": " + ended + "; the stand-in's thread names " + r.Get("captureBeforeSeenByStandIn") + " as capture window before and "
+                + r.Get("captureAfterEnd") + " right after the overlay thread ended and " + r.Get("captureAfter400") + " 400 ms later");
+        }
+
+        private static (string id, string verdict, string text) DescribeRow(ChildResult r)
+        {
+            if (!r.Valid)
+                return NoResult(r);
+            string head = r.S.Title;
+            double idle = double.Parse(r.Get("firstMs"), CultureInfo.InvariantCulture), busy = double.Parse(r.Get("busyMs"), CultureInfo.InvariantCulture);
+            double control = double.Parse(r.Get("controlBusyMs"), CultureInfo.InvariantCulture), controlIdle = double.Parse(r.Get("controlIdleMs"), CultureInfo.InvariantCulture);
+            string detail = "text: " + r.Get("text") + "; idle call " + F1(idle) + " ms; while the overlay thread slept 1500 ms: " + F1(busy) + " ms; control, GetWindowText on the HUD's window from the same thread "
+                + "while the overlay thread slept: " + F1(control) + " ms (idle: " + F1(controlIdle) + " ms)";
+            if (r.Get("error").Length > 0 || r.Get("text").Length == 0)
+                return (r.S.Id, "FAIL", head + ": the call failed (" + r.Get("error") + "); " + detail);
+            if (busy >= 200)
+                return (r.S.Id, "FAIL", head + ": the call waited for the busy overlay thread (" + F1(busy) + " ms), so it sends a message to an overlay window; " + detail);
+            if (control < 500)
+                return (r.S.Id, "INCONCLUSIVE", head + ": the control, a call that sends to an overlay window, was not held up by the busy overlay thread, so the method of proof does not show; " + detail);
+            bool pass = r.Get("namesHudActive") == "True" && r.Get("namesGame") == "True" && idle < 200 && busy < 200;
+            return (r.S.Id, pass ? "PASS" : "FAIL", head + ": names the HUD as active=" + r.Get("namesHudActive") + " and the game window=" + r.Get("namesGame")
+                + ", returns within 200 ms when idle and while the overlay thread is busy (the call sends no message to an overlay window); " + detail);
         }
 
         private static ChildResult RunChild(Scenario s)
@@ -509,6 +596,20 @@ internal static partial class NewApi
                 runOps();
                 return;
             }
+            if (s.Owner == "calls-blocked")
+            {
+                runCalls();
+                return;
+            }
+            if (s.Owner == "describe")
+            {
+                runDescribe();
+                return;
+            }
+            if (s.Id == "SOB15")
+                prepareCopy();
+            else if (s.Id == "SOB16")
+                prepareCapture();
             runShutdown(s);
         }
 
@@ -623,6 +724,8 @@ internal static partial class NewApi
             }
             lock (ownerLog)
                 facts["activationLog"] = ownerLog.Count == 0 ? "none" : string.Join(",", ownerLog);
+            if (stagedCopy != IntPtr.Zero)
+                facts["copyAlive"] = CursorChurnProbe.IconAlive(stagedCopy).ToString();
             Say("RESULT endedWhile=" + endedWhile + " endedMs=" + facts["endedMs"] + " windowsAfter150/400=" + windowsAfter150 + "/" + windowsAfter400
                 + " sentSeen=" + sentSeen + " (while the overlay thread lived=" + sentSeenWhileAlive + ", first at " + sentSeenAt + " ms)"
                 + " sentActivation=" + sentActivation + " postedActivation=" + postedActivation + " log=" + facts["activationLog"]
@@ -632,7 +735,7 @@ internal static partial class NewApi
 
         private static volatile bool opsDone;
 
-        // The calls the audit finds reachable at shutdown that change a window
+        // The calls reachable at shutdown that change a window
         // without activating it, made on the active panel while the stand-in
         // does not dispatch and the host is NOT stopping: none of them may
         // wait for the game's thread, so each must show on the window.
@@ -695,6 +798,280 @@ internal static partial class NewApi
             facts["stopping"] = stoppingGetter == null ? "False" : ((bool)stoppingGetter.Invoke(null, null)).ToString();
             Say("RESULT panel window gone after " + facts["destroyedMs"] + " ms, overlay thread alive=" + facts["threadAlive"]
                 + ", second window exists=" + facts["secondExists"] + ", second answers=" + facts["secondAnswers"] + " (" + answer + "), stopping=" + facts["stopping"]);
+            Finish("OK", "");
+        }
+
+        // ------------------------------------------------------------------
+        // SOB14-SOB17: the cursor and capture calls, a cursor copy that is the thread's cursor,
+        // a held capture, and the host's own description of the input state
+        // ------------------------------------------------------------------
+
+        private const int ErrorTimeout = 1460;
+        private static IntPtr stagedCopy;
+
+        private static string F1(double ms) => ms.ToString("0.0", CultureInfo.InvariantCulture);
+
+        private static double MsOf(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+
+        // Runs work on the host's overlay thread (OverlayHost.Post) and waits for it.
+        private static void onOverlay(Action work)
+        {
+            var done = new ManualResetEventSlim(false);
+            Exception failure = null;
+            MethodInfo post = hostType.GetMethod("Post", BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(Action) }, null);
+            post.Invoke(null, new object[]
+            {
+                (Action)(() =>
+                {
+                    try { work(); }
+                    catch (Exception ex) { failure = ex; }
+                    finally { done.Set(); }
+                }),
+            });
+            if (!done.Wait(8000))
+                throw new InvalidOperationException("the overlay thread did not run the probe's work within eight seconds");
+            if (failure != null)
+                throw new InvalidOperationException("work on the overlay thread failed", failure);
+        }
+
+        private static IntPtr CaptureWindow(uint threadId)
+        {
+            var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+            return GetGUIThreadInfo(threadId, ref info) ? info.hwndCapture : IntPtr.Zero;
+        }
+
+        private static string CaptureName(IntPtr w)
+        {
+            if (w == IntPtr.Zero) return "none";
+            string kind = w == gameWindow ? "game" : overlayWindows.Contains(w) ? "overlay" : "other";
+            return "0x" + w.ToString("X") + "(" + kind + (IsWindow(w) ? "" : ", destroyed") + ")";
+        }
+
+        private static T Timed<T>(List<KeyValuePair<string, double>> log, string name, Func<T> call)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            T result = call();
+            long t1 = Stopwatch.GetTimestamp();
+            if (log != null)
+                log.Add(new KeyValuePair<string, double>(name, MsOf(t1 - t0)));
+            return result;
+        }
+
+        // One sent message to the stand-in game window from the calling thread, with a limit. While the stand-in
+        // does not dispatch it must run out; while it does, it returns at once.
+        private static void Control(out double ms, out bool timedOut, out int error)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            Marshal.SetLastPInvokeError(0);
+            IntPtr result = SendMessageTimeout(gameWindow, 0 /* WM_NULL */, IntPtr.Zero, IntPtr.Zero, 0 /* SMTO_NORMAL */, 300, out _);
+            error = Marshal.GetLastPInvokeError();
+            ms = MsOf(Stopwatch.GetTimestamp() - t0);
+            timedOut = result == IntPtr.Zero && error == ErrorTimeout;
+        }
+
+        // The calls of the overlay thread that touch the cursor and the capture, each timed. Run once untimed first
+        // (the first call of a P/Invoke costs JIT time), then timed while the stand-in does not dispatch.
+        private static void callSequence(List<KeyValuePair<string, double>> log, IntPtr hud, IntPtr image)
+        {
+            IntPtr arrow = LoadCursor(IntPtr.Zero, (IntPtr)32512);
+            Timed(log, "GetCursor", () => GetCursor());
+            Timed(log, "SetCursor(arrow)", () => SetCursor(arrow));
+            Timed(log, "SetCursor(image)", () => SetCursor(image));
+            IntPtr notCurrent = Timed(log, "CopyIcon(image)", () => CopyIcon(image));
+            Timed(log, "DestroyIcon(copy, not the thread's cursor)", () => DestroyIcon(notCurrent));
+            IntPtr current = CopyIcon(image);
+            SetCursor(current);
+            Timed(log, "DestroyIcon(copy, the thread's cursor)", () => DestroyIcon(current));
+            // The destroyed one is still selected until another one replaces it.
+            SetCursor(arrow);
+            var track = new TRACKMOUSEEVENT { cbSize = Marshal.SizeOf<TRACKMOUSEEVENT>(), dwFlags = 2 /* TME_LEAVE */, hwndTrack = hud };
+            Timed(log, "TrackMouseEvent(TME_LEAVE)", () => TrackMouseEvent(ref track));
+            Timed(log, "GetCapture", () => GetCapture());
+            Timed(log, "SetCapture(HUD)", () => SetCapture(hud));
+            Timed(log, "ReleaseCapture", () => ReleaseCapture());
+            DestroyIcon(image);
+        }
+
+        private static void runCalls()
+        {
+            IntPtr hud = WindowByTitle("SOB ihud");
+            // Warm-up while the stand-in still dispatches: every call and every control once.
+            onOverlay(() =>
+            {
+                callSequence(null, hud, CursorChurnProbe.makeCursor(2, 2, 90));
+                Control(out _, out _, out _);
+            });
+            PostMessage(gameWindow, WM_APP + 1, IntPtr.Zero, IntPtr.Zero);
+            Thread.Sleep(300);
+            if (phase != "blocked")
+                Invalid("the stand-in did not block");
+            var log = new List<KeyValuePair<string, double>>();
+            double beforeMs = -1, afterMs = -1;
+            bool beforeTimedOut = false, afterTimedOut = false;
+            int beforeError = 0, afterError = 0;
+            string failure = null;
+            try
+            {
+                onOverlay(() =>
+                {
+                    IntPtr image = CursorChurnProbe.makeCursor(2, 2, 90);
+                    Control(out beforeMs, out beforeTimedOut, out beforeError);
+                    callSequence(log, hud, image);
+                    Control(out afterMs, out afterTimedOut, out afterError);
+                });
+            }
+            catch (Exception ex)
+            {
+                failure = ex.Message;
+            }
+            opsDone = true;
+            long start = Clock.ElapsedMilliseconds;
+            while (!ownerDone && Clock.ElapsedMilliseconds - start < 8000)
+                Thread.Sleep(5);
+            var judged = new List<string>();
+            var measured = new List<string>();
+            double worst = 0;
+            foreach (var entry in log)
+            {
+                bool isJudged = entry.Key.StartsWith("GetCursor", StringComparison.Ordinal) || entry.Key.StartsWith("SetCursor", StringComparison.Ordinal)
+                    || entry.Key.StartsWith("CopyIcon", StringComparison.Ordinal) || entry.Key.StartsWith("DestroyIcon", StringComparison.Ordinal);
+                (isJudged ? judged : measured).Add(entry.Key + " " + F1(entry.Value) + " ms");
+                if (isJudged && entry.Value > worst)
+                    worst = entry.Value;
+            }
+            facts["failure"] = failure ?? "";
+            facts["judgedTimes"] = string.Join("; ", judged);
+            facts["measuredTimes"] = string.Join("; ", measured);
+            facts["worstMs"] = F1(worst);
+            facts["judgedCount"] = judged.Count.ToString(CultureInfo.InvariantCulture);
+            facts["controlBefore"] = F1(beforeMs) + " ms, timed out=" + beforeTimedOut + ", error " + beforeError;
+            facts["controlAfter"] = F1(afterMs) + " ms, timed out=" + afterTimedOut + ", error " + afterError;
+            facts["controlsTimedOut"] = (beforeTimedOut && afterTimedOut).ToString();
+            Say("RESULT judged: " + facts["judgedTimes"]);
+            Say("RESULT measured: " + facts["measuredTimes"]);
+            Say("RESULT control before: " + facts["controlBefore"] + "; after: " + facts["controlAfter"]);
+            Finish("OK", "");
+        }
+
+        // SOB15: stage the library's own copy of a cursor image as the thread's cursor, the way rows CC14 and CC24 do.
+        private static void prepareCopy()
+        {
+            IWebOverlay hud = overlays[titles.FindIndex(t => t.StartsWith("SOB ihud", StringComparison.Ordinal))];
+            if (!CursorChurnProbe.StageCopy(hud, out IntPtr copy, out string detail))
+                Inconclusive("the copy could not be staged (" + detail + ")");
+            stagedCopy = copy;
+            facts["copy"] = "0x" + copy.ToString("X");
+            Say("staged: " + detail);
+            // Right before the stand-in blocks and Shutdown() is called: read again.
+            CursorChurnProbe.ReadCopyState(out IntPtr again, out IntPtr cursor);
+            Say("precondition: cursorCopy=0x" + again.ToString("X") + " GetCursor()=0x" + cursor.ToString("X"));
+            facts["precondition"] = "cursorCopy 0x" + again.ToString("X") + ", GetCursor() 0x" + cursor.ToString("X");
+            if (again == IntPtr.Zero || cursor != again || again != copy)
+                Inconclusive("the HUD's cursor copy is not the overlay thread's cursor (" + facts["precondition"] + ")");
+        }
+
+        // SOB16: a posted left button press inside the HUD's client area makes the library take the capture.
+        private static void prepareCapture()
+        {
+            IntPtr hud = WindowByTitle("SOB ihud");
+            PostMessage(hud, 0x0201 /* WM_LBUTTONDOWN */, (IntPtr)1 /* MK_LBUTTON */, (IntPtr)((60 << 16) | 60));
+            Thread.Sleep(300);
+            IntPtr capture = IntPtr.Zero;
+            onOverlay(() => capture = GetCapture());
+            facts["captureBefore"] = CaptureName(capture);
+            facts["captureBeforeSeenByStandIn"] = CaptureName(CaptureWindow(gameThreadId));
+            Say("precondition: GetCapture() on the overlay thread = " + facts["captureBefore"] + ", the stand-in's thread names " + facts["captureBeforeSeenByStandIn"]
+                + " as capture window; the HUD's window is 0x" + hud.ToString("X"));
+            if (hud == IntPtr.Zero || capture != hud)
+                Inconclusive("the HUD does not hold the capture after the posted press (" + facts["captureBefore"] + ")");
+        }
+
+        private static void Inconclusive(string reason)
+        {
+            Say("INCONCLUSIVE " + reason);
+            Finish("INCONCLUSIVE", reason);
+        }
+
+        // SOB17: the host's description of the input state, called through reflection on the stand-in's thread.
+        private static void runDescribe()
+        {
+            MethodInfo describe = hostType.GetMethod("DescribeInputState", BindingFlags.NonPublic | BindingFlags.Static, null, Type.EmptyTypes, null);
+            if (describe == null)
+                Inconclusive("this build has no OverlayHost.DescribeInputState");
+            IntPtr hud = WindowByTitle("SOB ihud");
+            string text = null;
+            string error = null;
+            double firstMs = -1, busyMs = -1, controlIdleMs = -1, controlBusyMs = -1;
+            // Warm-up on the stand-in's thread: the call itself, and the call the control makes.
+            onOwner(() =>
+            {
+                try { describe.Invoke(null, null); } catch (Exception ex) { error = ex.GetBaseException().Message; }
+                var warm = new StringBuilder(128);
+                GetWindowText(hud, warm, 128);
+            });
+            onOwner(() =>
+            {
+                try
+                {
+                    long t0 = Stopwatch.GetTimestamp();
+                    text = (string)describe.Invoke(null, null);
+                    firstMs = MsOf(Stopwatch.GetTimestamp() - t0);
+                }
+                catch (Exception ex) { error = ex.GetBaseException().Message; }
+            });
+            Say("DescribeInputState() on the stand-in's thread, " + F1(firstMs) + " ms: " + text);
+            // The overlay thread is busy for 1.5 s: a call that sent a message to one of its windows would wait.
+            string busyText = null;
+            string controlText = null;
+            onOverlay(() => { }); // the queue is empty before the sleep is posted
+            MethodInfo post = hostType.GetMethod("Post", BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(Action) }, null);
+            post.Invoke(null, new object[] { (Action)(() => Thread.Sleep(1500)) });
+            Thread.Sleep(150);
+            onOwner(() =>
+            {
+                try
+                {
+                    long t0 = Stopwatch.GetTimestamp();
+                    busyText = (string)describe.Invoke(null, null);
+                    busyMs = MsOf(Stopwatch.GetTimestamp() - t0);
+                }
+                catch (Exception ex) { error = ex.GetBaseException().Message; }
+            });
+            Thread.Sleep(1700);
+            // The control in a busy period of its own: a call that DOES send to an overlay window (WM_GETTEXT).
+            onOverlay(() => { });
+            post.Invoke(null, new object[] { (Action)(() => Thread.Sleep(1500)) });
+            Thread.Sleep(150);
+            onOwner(() =>
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                var sink = new StringBuilder(128);
+                GetWindowText(hud, sink, 128);
+                controlBusyMs = MsOf(Stopwatch.GetTimestamp() - t0);
+                controlText = sink.ToString();
+            });
+            Thread.Sleep(1700);
+            // The same control with the overlay thread idle, to show what the call costs when nothing is held up.
+            onOwner(() =>
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                var sink = new StringBuilder(128);
+                GetWindowText(hud, sink, 128);
+                controlIdleMs = MsOf(Stopwatch.GetTimestamp() - t0);
+            });
+            string hudHex = hud.ToString("X"), gameHex = gameWindow.ToString("X");
+            facts["text"] = text ?? "";
+            facts["busyText"] = busyText ?? "";
+            facts["error"] = error ?? "";
+            facts["firstMs"] = F1(firstMs);
+            facts["busyMs"] = F1(busyMs);
+            facts["controlBusyMs"] = F1(controlBusyMs);
+            facts["controlIdleMs"] = F1(controlIdleMs);
+            facts["namesHudActive"] = (text != null && text.Contains("active=" + hudHex + "(")).ToString();
+            facts["namesGame"] = (text != null && text.Contains("game=" + gameHex)).ToString();
+            facts["controlText"] = controlText ?? "";
+            Say("RESULT idle call " + F1(firstMs) + " ms, call during the busy period " + F1(busyMs) + " ms, control (GetWindowText) idle " + F1(controlIdleMs)
+                + " ms and during the busy period " + F1(controlBusyMs) + " ms; names the HUD (0x" + hudHex + ") as active=" + facts["namesHudActive"] + ", names the game window (0x" + gameHex + ")=" + facts["namesGame"]);
             Finish("OK", "");
         }
 
@@ -904,7 +1281,7 @@ internal static partial class NewApi
                     }
                 }
             }
-            if (s.Owner == "ops-blocked")
+            if (s.Owner == "ops-blocked" || s.Owner == "calls-blocked")
             {
                 // No quit here: the stand-in only stops dispatching, while the test thread makes calls.
                 phase = "blocked";
@@ -962,6 +1339,9 @@ internal static partial class NewApi
                 endedAt = Clock.ElapsedMilliseconds;
                 endedWhile = "blocked";
                 Say("overlay thread ended " + (endedAt - shutdownAt) + " ms after Shutdown(), stand-in still blocked");
+                // What the input state of this thread names as capture window now that the overlay thread is gone.
+                facts["captureAfterEnd"] = CaptureName(CaptureWindow(GetCurrentThreadId()));
+                Say("capture window of the stand-in's thread after the overlay thread ended: " + facts["captureAfterEnd"]);
                 // Still blocked: what is left of the windows, bounded time later.
                 while (Clock.ElapsedMilliseconds - endedAt < 400)
                 {
@@ -971,6 +1351,7 @@ internal static partial class NewApi
                     Thread.Sleep(1);
                 }
                 windowsAfter400 = countWindows();
+                facts["captureAfter400"] = CaptureName(CaptureWindow(GetCurrentThreadId()));
                 sampleQueue();
             }
             else
@@ -1058,5 +1439,19 @@ internal static partial class NewApi
         [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string n);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(uint c);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TRACKMOUSEEVENT { public int cbSize; public uint dwFlags; public IntPtr hwndTrack; public uint dwHoverTime; }
+
+        [DllImport("user32.dll")] private static extern IntPtr GetCursor();
+        [DllImport("user32.dll")] private static extern IntPtr SetCursor(IntPtr c);
+        [DllImport("user32.dll", EntryPoint = "LoadCursorW")] private static extern IntPtr LoadCursor(IntPtr i, IntPtr n);
+        [DllImport("user32.dll")] private static extern IntPtr CopyIcon(IntPtr icon);
+        [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr icon);
+        [DllImport("user32.dll")] private static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT e);
+        [DllImport("user32.dll")] private static extern IntPtr GetCapture();
+        [DllImport("user32.dll")] private static extern IntPtr SetCapture(IntPtr h);
+        [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
+        private static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
     }
 }

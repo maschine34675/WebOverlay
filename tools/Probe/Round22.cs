@@ -25,6 +25,7 @@ using WebOverlay;
 //   Probe.exe cursor-churn win32         rows CC1-CC5, the Win32 facts the library's liveness test
 //                                        rests on, with cursors the probe creates itself
 //   Probe.exe cursor-churn freed         rows CC12-CC16, a freed handle the browser still names, alone
+//   Probe.exe cursor-churn capture       rows CC25 and CC26, the cursor while the mouse capture is held and the pointer is outside
 //   Probe.exe cursor-churn walk [--seconds 180] [--seed 31] [--no-freeze]
 //                                        the random walk of row CC15, longer, one line of numbers
 //
@@ -41,7 +42,10 @@ using WebOverlay;
 // --yes-real-input and is written for a person at a desktop; do not start it
 // from a script:
 //
-//   Probe.exe cursor-churn-real --yes-real-input [--harvest 150] [--lifecycle 15]
+//   Probe.exe cursor-churn-real --yes-real-input [--harvest 150] [--lifecycle 15] [--capture 10]
+//
+// --capture N is the captured drag of rows CCR8 and CCR9: it presses and releases the real left button (SendInput), N
+// times, and given alone it is the only part that runs.
 //
 // The mode reaches the library by reflection only and tolerates members that
 // an older build does not have (the counters and the copy of the change), so
@@ -383,6 +387,63 @@ internal static partial class NewApi
             }
         }
 
+        // ---- shared with the shutdown rows of Round21 ---------------------------------------------------------
+
+        // Whether a cursor handle still exists (GetIconInfo succeeds on it).
+        internal static bool IconAlive(IntPtr cursor) => info(cursor).Alive;
+
+        // Points this class at an interactive HUD of another mode and stages the library's own copy of a freed
+        // cursor image as the overlay thread's cursor (the staging of rows CC14 and CC24). False, with the reason in
+        // detail, when the HUD or the build does not allow it or the copy is not the thread's cursor afterwards.
+        internal static bool StageCopy(IWebOverlay hud, out IntPtr copy, out string detail)
+        {
+            copy = IntPtr.Zero;
+            overlay = hud;
+            windowObject = hud.GetType().GetField("window", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(hud);
+            if (windowObject == null)
+            {
+                detail = "the HUD has no window object";
+                return false;
+            }
+            FieldInfo windowField = windowObject.GetType().GetField("window", BindingFlags.NonPublic | BindingFlags.Instance);
+            FieldInfo controllerField = windowObject.GetType().GetField("compositionController", BindingFlags.NonPublic | BindingFlags.Instance);
+            window = windowField == null ? IntPtr.Zero : (IntPtr)windowField.GetValue(windowObject);
+            composition = controllerField == null ? IntPtr.Zero : (IntPtr)controllerField.GetValue(windowObject);
+            if (window == IntPtr.Zero || composition == IntPtr.Zero)
+            {
+                detail = "no window or no composition controller";
+                return false;
+            }
+            onOverlayThread(() =>
+            {
+                arrowH = LoadCursor(IntPtr.Zero, (IntPtr)IDC_ARROW);
+                handH = LoadCursor(IntPtr.Zero, (IntPtr)IDC_HAND);
+            });
+            Staged st = stage(false);
+            if (!st.Ran)
+            {
+                detail = "the staging did not run (this build has no cursorChangedCallback)";
+                return false;
+            }
+            ReadCopyState(out copy, out IntPtr cursor);
+            detail = "staged handle " + h(st.Handle) + " announced, destroyed; cursorCopy " + h(copy) + ", the overlay thread's cursor " + h(cursor);
+            return copy != IntPtr.Zero && cursor == copy;
+        }
+
+        // The HUD's private cursorCopy and the overlay thread's cursor, read on the overlay thread in one piece of work.
+        internal static void ReadCopyState(out IntPtr copy, out IntPtr cursor)
+        {
+            IntPtr c = IntPtr.Zero, t = IntPtr.Zero;
+            FieldInfo copyField = windowObject?.GetType().GetField("cursorCopy", BindingFlags.NonPublic | BindingFlags.Instance);
+            onOverlayThread(() =>
+            {
+                c = copyField == null ? IntPtr.Zero : (IntPtr)copyField.GetValue(windowObject);
+                t = GetCursor();
+            });
+            copy = c;
+            cursor = t;
+        }
+
         // ---- one read --------------------------------------------------------
 
         private struct Info { public bool Alive, FIcon; public int Hx, Hy, W, H, Blue; }
@@ -677,6 +738,7 @@ internal static partial class NewApi
             var t = new Thread(() =>
             {
                 Thread.Sleep(seconds * 1000);
+                releaseButton();
                 Console.WriteLine("WATCHDOG: the mode ran longer than " + seconds + " s; ending the process");
                 Environment.Exit(9);
             }) { IsBackground = true, Name = "watchdog" };
@@ -685,7 +747,7 @@ internal static partial class NewApi
 
         // ---- CC1-CC5: the Win32 facts the library's liveness test rests on --------------------------------
 
-        private static IntPtr makeCursor(int hx, int hy, byte shade, int size = 32)
+        internal static IntPtr makeCursor(int hx, int hy, byte shade, int size = 32)
         {
             byte[] color = new byte[size * size * 4];
             for (int i = 0; i < color.Length; i += 4) { color[i] = shade; color[i + 1] = 40; color[i + 2] = 200; color[i + 3] = 255; }
@@ -911,7 +973,7 @@ internal static partial class NewApi
                 "apply at once: one posted move into an image element, then nothing - no more moves, no WM_SETCURSOR from the probe - and 700 ms later the thread's own cursor (GetCursor, read passively) is the page's image",
                 "image cases announced by the browser and shown " + imgRight + " of " + imgTotal + " (cases in which the browser announced nothing, not judged: " + imgSilent + " of 20; fewer than 14 announced makes the row INCONCLUSIVE)" + (wrong.Count > 0 ? ", wrong: " + string.Join(" ", wrong.GroupBy(w => w).Select(g => g.Key + "x" + g.Count())) : "")
                 + "; the plain page entered from the hand (not judged): shown " + arrowRight + " of " + arrowTotal + ", the browser announced the way back " + arrowAnnounced + " times and the arrow was shown after " + arrowAnnouncedRight + " of them (an announcement that is not shown would be the library's; no announcement is the browser's)"
-                + "; scratch measurement before the change, counting all 30 with an arrow-primed thread: 10 of 30");
+                + "; measured before the change, counting all 30 with an arrow-primed thread: 10 of 30");
 
             awayRows();
         }
@@ -1023,6 +1085,183 @@ internal static partial class NewApi
                 "hand kept: " + string.Join("; ", parts) + " (controls showing the announced image " + controlsOk + " of " + controls + ")");
         }
 
+        // The lParam of a posted mouse message at the same place moveIn would use in the box.
+        private static IntPtr lpIn(int[] box, int n)
+        {
+            int x = (int)Math.Round((box[0] + box[2] / 2.0 + (n % 5) * 3 - 6) * scale);
+            int y = (int)Math.Round((box[1] + box[3] / 2.0 + (n % 3) * 2 - 2) * scale);
+            return lp(x, y);
+        }
+
+        // A point far outside the client area of the HUD.
+        private static readonly IntPtr OutsideClient = lp(1500, 900);
+
+        private static bool holdsCapture()
+        {
+            IntPtr c = IntPtr.Zero;
+            onOverlayThread(() => c = GetCapture());
+            return c == window;
+        }
+
+        private static bool libraryPointerOver()
+        {
+            FieldInfo f = windowObject?.GetType().GetField("pointerOver", BindingFlags.NonPublic | BindingFlags.Instance);
+            return f != null && (bool)f.GetValue(windowObject);
+        }
+
+        // CC25: the window that holds the mouse capture gets the page's cursor from CursorChanged at once although the
+        // pointer is not over it (the system is documented to ask nobody for a cursor while a capture is held). All with posted messages:
+        // the press inside the client area makes the library take the capture, a move outside makes pointerOver false,
+        // the hand is put on the thread as "the game's" cursor, and the library's own CursorChanged handler runs with an
+        // announced live image (the stand-in of the staged rows). The control does the same without the press: the hand
+        // must stay, or the row would also pass on a library that always applies. After a release outside there is no
+        // capture any more.
+        private static void captureRow()
+        {
+            int n = 5;
+            int pressedShown = 0, pressedReady = 0, controlKept = 0, controlReady = 0, released = 0, handlerRan = 0;
+            var parts = new List<string>();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                bool press = pass == 0;
+                for (int i = 0; i < n; i++)
+                {
+                    park(500);
+                    if (press)
+                    {
+                        PostMessage(window, WM_LBUTTONDOWN, (IntPtr)1, lpIn(BoxP, i));
+                        Thread.Sleep(150);
+                    }
+                    PostMessage(window, WM_MOUSEMOVE, press ? (IntPtr)1 : IntPtr.Zero, OutsideClient);
+                    Thread.Sleep(150);
+                    bool held = holdsCapture();
+                    bool over = libraryPointerOver();
+                    onOverlayThread(() => SetCursor(handH));
+                    announceAndRead(out IntPtr after, out bool ran);
+                    if (ran) handlerRan++;
+                    bool shownImage = after != handH && after != IntPtr.Zero;
+                    bool ready = ran && over == false && held == press;
+                    if (press)
+                    {
+                        if (ready) { pressedReady++; if (shownImage) pressedShown++; }
+                        PostMessage(window, WM_LBUTTONUP, IntPtr.Zero, OutsideClient);
+                        Thread.Sleep(150);
+                        bool gone = !holdsCapture();
+                        if (gone) released++;
+                        parts.Add("press " + (i + 1) + ": capture held " + held + ", pointerOver " + over + ", thread cursor " + (shownImage ? "the announced image" : after == handH ? "the hand" : h(after)) + ", released outside: no capture " + gone);
+                    }
+                    else
+                    {
+                        if (ready) { controlReady++; if (after == handH) controlKept++; }
+                        parts.Add("control " + (i + 1) + ": capture held " + held + ", pointerOver " + over + ", thread cursor " + (shownImage ? "the announced image" : after == handH ? "the hand" : h(after)));
+                    }
+                }
+            }
+            string detail = "with the press: " + pressedShown + " of " + n + " show the announced image (ready " + pressedReady + " of " + n + "), the button released outside ends the capture " + released + " of " + n
+                + "; control without the press: the hand stays " + controlKept + " of " + n + " (ready " + controlReady + " of " + n + "); the handler ran " + handlerRan + " of " + 2 * n + "; " + string.Join("; ", parts);
+            string verdict;
+            string why = "";
+            if (handlerRan < 2 * n)
+            {
+                verdict = "INCONCLUSIVE";
+                why = " (the library's CursorChanged handler could not be run in every trial: this build has no handler to run)";
+            }
+            else if (pressedReady < n || controlReady < n)
+            {
+                verdict = "INCONCLUSIVE";
+                why = " (a precondition did not hold: no capture after the press, a capture without it, or pointerOver not false)";
+            }
+            else if (controlKept < n)
+            {
+                verdict = "INCONCLUSIVE";
+                why = " (the control shows the announced image too, so the row cannot tell a library that applies for the capture from one that always applies)";
+            }
+            else
+                verdict = pressedShown == n && released == n ? "PASS" : "FAIL";
+            row("CC25", verdict,
+                "the window that holds the mouse capture shows the page's new cursor at once although the pointer is not over it: a posted press inside the client area (the library takes the capture), a posted move outside (pointerOver is false), the hand on the thread as \"the game's\", then the library's own CursorChanged handler with an announced live image: the thread's cursor is the announced image; without the press the hand stays; a posted release outside ends the capture",
+                detail + why);
+        }
+
+        private static string kindText(Rd r) =>
+            r.Named == IntPtr.Zero ? "nothing (NULL handle)" : r.NamedKind == Kind.A ? "A's image" : r.NamedKind == Kind.B ? "B's image" : r.NamedKind == Kind.Arrow ? "the arrow"
+            : r.NamedKind == Kind.Hand ? "the hand" : r.NamedKind == Kind.Dead ? "a freed handle" : "another cursor";
+
+        // CC26 (measurement): what the real browser does while the capture is held and the pointer is outside the HUD.
+        // Part 1: press on A (posted), moves outside (posted): does CursorChanged fire, what do get_Cursor and
+        // get_SystemCursorId name. Part 2: the same, then the page changes A's cursor by script, then one more move
+        // outside: does CursorChanged fire.
+        private static void realBrowserCaptureRow()
+        {
+            int reps = 10;
+            var named1 = new Dictionary<string, int>();
+            var named2 = new Dictionary<string, int>();
+            int skipped = 0, fired1 = 0, firedAfterScript = 0, firedAfterMove = 0, held1 = 0, held2 = 0, ran1 = 0, ran2 = 0;
+            string script = "(function(){var e=document.getElementById('imga');if(window.__c===undefined){window.__c=e.style.cursor;}e.style.cursor='pointer';return 1;})()";
+            string restore = "(function(){var e=document.getElementById('imga');if(window.__c!==undefined){e.style.cursor=window.__c;}return 1;})()";
+            void count(Dictionary<string, int> d, string key) { d.TryGetValue(key, out int c); d[key] = c + 1; }
+            void runScript(string code)
+            {
+                bool done = false;
+                overlay.ExecuteScript(code, v => done = true);
+                wait(() => done, 3000);
+            }
+            for (int part = 1; part <= 2; part++)
+            {
+                for (int i = 0; i < reps; i++)
+                {
+                    park(500);
+                    if (!settleOn(Kind.A, out _))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    PostMessage(window, WM_LBUTTONDOWN, (IntPtr)1, lpIn(BoxA, 0));
+                    Thread.Sleep(200);
+                    bool held = holdsCapture();
+                    int c0 = changes();
+                    for (int k = 0; k < 3; k++)
+                    {
+                        PostMessage(window, WM_MOUSEMOVE, (IntPtr)1, lp(1500 + 10 * k, 900));
+                        Thread.Sleep(100);
+                    }
+                    Thread.Sleep(300);
+                    int c1 = changes();
+                    Rd r1 = peek();
+                    if (part == 1)
+                    {
+                        if (held) held1++;
+                        if (c1 > c0) fired1++;
+                        count(named1, kindText(r1) + (r1.Sys != 0 ? ", system id " + r1.Sys : ", system id 0"));
+                    }
+                    else
+                    {
+                        if (held) held2++;
+                        runScript(script);
+                        Thread.Sleep(300);
+                        int c2 = changes();
+                        if (c2 > c1) firedAfterScript++;
+                        PostMessage(window, WM_MOUSEMOVE, (IntPtr)1, lp(1520, 910));
+                        Thread.Sleep(400);
+                        int c3 = changes();
+                        if (c3 > c2) firedAfterMove++;
+                        Rd r2 = peek();
+                        count(named2, kindText(r2) + (r2.Sys != 0 ? ", system id " + r2.Sys : ", system id 0"));
+                        runScript(restore);
+                    }
+                    PostMessage(window, WM_LBUTTONUP, IntPtr.Zero, OutsideClient);
+                    Thread.Sleep(200);
+                    if (part == 1) ran1++; else ran2++;
+                }
+            }
+            string hist(Dictionary<string, int> d) => d.Count == 0 ? "none" : string.Join(", ", d.Select(kv => kv.Key + " x" + kv.Value));
+            row("CC26", "MEASUREMENT",
+                "the real browser while the capture is held and the pointer is outside the HUD (posted press on A, posted moves outside): does CursorChanged fire, what do get_Cursor and get_SystemCursorId name, and after the page changes the pressed element's cursor by script and one more posted move outside, does CursorChanged fire (" + reps + " repetitions each)",
+                "press and moves outside: " + ran1 + " of " + reps + " repetitions ran (capture held in " + held1 + "), CursorChanged fired in " + fired1 + "; named afterwards: " + hist(named1)
+                + "; with the script change: " + ran2 + " of " + reps + " ran (capture held in " + held2 + "), CursorChanged fired right after the script in " + firedAfterScript + " and after the one more move in " + firedAfterMove
+                + "; named afterwards: " + hist(named2) + "; skipped because the browser did not name A's image: " + skipped);
+        }
+
         // CC11: the random walk. The stuck state of the browser (a freed handle named for seconds) is what it is about.
         private static void walkRow(int seconds)
         {
@@ -1031,7 +1270,7 @@ internal static partial class NewApi
             Stat s = stat(rs);
             Thread.Sleep(500);
             row("CC11", s.StuckEpisodes == 0 && s.NullAfter == 0 && 100.0 * s.CorrectShown / Math.Max(1, s.Reads) >= 80 && s.LongestWrongMs <= 2000,
-                "random walk over A, B and the plain page (a new region every 20-400 ms, a read every 16 ms, the pointer frozen while the browser names a freed handle): no stuck episode (the same freed handle named for 500 ms or more), no answer without a cursor, the shown cursor is the page's in at least 80% of the reads and no wrong stretch lasts longer than 2 s. Measured on the unchanged library in the scratch clone: 8-9 stuck episodes per 180 s and 58-73% right",
+                "random walk over A, B and the plain page (a new region every 20-400 ms, a read every 16 ms, the pointer frozen while the browser names a freed handle): no stuck episode (the same freed handle named for 500 ms or more), no answer without a cursor, the shown cursor is the page's in at least 80% of the reads and no wrong stretch lasts longer than 2 s. Measured on the unchanged library: 8-9 stuck episodes per 180 s and 58-73% right",
                 line(s) + "; GDI " + gdi0 + " -> " + GetGuiResources(GetCurrentProcess(), 0) + ", USER " + user0 + " -> " + GetGuiResources(GetCurrentProcess(), 1));
         }
 
@@ -1345,8 +1584,9 @@ internal static partial class NewApi
             }
             finally { oldSequence = false; }
             Stat s = stat(rs);
-            row("CC22", freed < 5 ? "INCONCLUSIVE" : nulls == 0 && arrowForImage == 0 && mismatch == 0 ? "PASS" : "FAIL",
-                "the way 1.13.0 provoked it: the probe's wrapper runs the old sequence (SetCursor(NULL) when the thread's cursor is the named handle, then SetCursor(named)) before the library answers WM_SETCURSOR, in the random walk, the pointer frozen while a freed handle is named. After every answer the thread's cursor is never NULL, never the arrow while the browser named an image, and is an image of the kind the browser named (a freed one still on screen counts, by the kind it had when it was seen alive). Needs at least 5 answers that found a freed handle named, or it provoked nothing and the row is INCONCLUSIVE",
+            long clears = Interlocked.Read(ref oldClears);
+            row("CC22", clears < 1000 || imagesNamed < 1000 ? "INCONCLUSIVE" : nulls == 0 && arrowForImage == 0 && mismatch == 0 ? "PASS" : "FAIL",
+                "the way 1.13.0 provoked it: the probe's wrapper runs the old sequence (SetCursor(NULL) when the thread's cursor is the named handle, then SetCursor(named)) before the library answers WM_SETCURSOR, in the random walk, the pointer frozen while a freed handle is named. After every answer the thread's cursor is never NULL, never the arrow while the browser named an image, and is an image of the kind the browser named (a freed one still on screen counts, by the kind it had when it was seen alive). Judged when the wrapper ran the old sequence (cleared the thread's cursor) at least 1,000 times and at least 1,000 answers named an image, otherwise it provoked too little and the row is INCONCLUSIVE; the freed handle itself is judged by the staged rows CC13-CC16",
                 rounds + " rounds of the walk; answers naming a freed handle " + freed + " of " + imagesNamed + " naming an image; the wrapper cleared the thread cursor " + Interlocked.Read(ref oldClears) + " times; after the answer: NULL " + nulls
                 + ", arrow for an image " + arrowForImage + ", wrong kind " + mismatch + (notes.Count > 0 ? "; first: " + string.Join("; ", notes) : "") + "; " + line(s));
             int freed1 = privateInt("cursorFreedNames"), copies1 = privateInt("cursorCopiesShown");
@@ -1360,9 +1600,9 @@ internal static partial class NewApi
         internal static void Run(string[] args)
         {
             string sub = args.Length > 0 && !args[0].StartsWith("--") ? args[0] : "all";
-            if (sub != "all" && sub != "win32" && sub != "walk" && sub != "freed" && sub != "away" && sub != "close")
+            if (sub != "all" && sub != "win32" && sub != "walk" && sub != "freed" && sub != "away" && sub != "close" && sub != "capture")
             {
-                Console.WriteLine("FAIL unknown cursor-churn sub-mode '" + sub + "' (none, win32, walk, freed, away, close)");
+                Console.WriteLine("FAIL unknown cursor-churn sub-mode '" + sub + "' (none, win32, walk, freed, away, close, capture)");
                 Environment.Exit(2);
             }
             watchdog(int.Parse(arg(args, "--watchdog", sub == "all" ? "900" : "600")));
@@ -1384,6 +1624,14 @@ internal static partial class NewApi
                 if (!bringUp("CursorChurnAway"))
                     Environment.Exit(1);
                 awayRows();
+                tearDown();
+            }
+            else if (sub == "capture")
+            {
+                if (!bringUp("CursorChurnCapture"))
+                    Environment.Exit(1);
+                captureRow();
+                realBrowserCaptureRow();
                 tearDown();
             }
             else if (sub == "close")
@@ -1417,6 +1665,8 @@ internal static partial class NewApi
                     + ", freed-name counter " + privateInt("cursorFreedNames") + ", copy counter " + privateInt("cursorCopiesShown") + " (-1: this build has none)");
                 churnRows();
                 applyAtOnceRows();
+                captureRow();
+                realBrowserCaptureRow();
                 walkRow(int.Parse(arg(args, "--walk-seconds", "60")));
                 destroyabilityRow();
                 freedRows();
@@ -1437,7 +1687,7 @@ internal static partial class NewApi
             Environment.Exit(Math.Min(failedRows + inconclusiveRows, 100));
         }
 
-        // ---- the real-input variant: NOT for agents --------------------------------------------------------
+        // ---- the real-input variant: for a person at a desktop --------------------------------------------------------
 
         private static volatile bool samplerRun;
         private static readonly List<(long T, IntPtr H, int Flags)> shownChanges = new List<(long, IntPtr, int)>();
@@ -1481,6 +1731,8 @@ internal static partial class NewApi
                 spyOld = GetWindowLongPtr(window, -4);
                 spy = (hwnd, msg, wp, lpar) =>
                 {
+                    if (msg == WM_SETCURSOR)
+                        spyHits.AddOrUpdate((int)(lpar.ToInt64() & 0xFFFF), 1, (k, v) => v + 1);
                     if (msg == WM_SETCURSOR && (lpar.ToInt64() & 0xFFFF) == HTCLIENT)
                     {
                         IntPtr before = GetCursor();
@@ -1505,6 +1757,8 @@ internal static partial class NewApi
             Interlocked.Exchange(ref spySameBefore, 0);
             Interlocked.Exchange(ref spyFreedNamed, 0);
             Interlocked.Exchange(ref spyNullAfter, 0);
+            spyHits.Clear();
+            backdropHits.Clear();
             lock (shownChanges) shownChanges.Clear();
         }
 
@@ -1517,15 +1771,58 @@ internal static partial class NewApi
             return !alive && isImage(k) ? k + "(freed)" : k.ToString();
         }
 
+        // The real left button, for the captured drag of --capture. buttonHeld says that this probe pressed it and has not
+        // let it go; releaseButton is safe to call at any time and from any thread (an extra button-up with nothing held
+        // does nothing), and is called in every place the probe can leave while the button is down.
+        private static volatile bool buttonHeld;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT { public uint type; public MOUSEINPUT mi; }
+
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, ref INPUT input, int size);
+
+        private static bool sendLeftButton(bool down)
+        {
+            var input = new INPUT { type = 0 /* INPUT_MOUSE */, mi = new MOUSEINPUT { dwFlags = down ? 0x0002u : 0x0004u } };
+            return SendInput(1, ref input, Marshal.SizeOf(typeof(INPUT))) == 1;
+        }
+
+        private static readonly object buttonLock = new object();
+
+        private static void releaseButton()
+        {
+            lock (buttonLock)
+            {
+                if (!buttonHeld)
+                    return;
+                bool sent = sendLeftButton(false);
+                buttonHeld = false;
+                Console.WriteLine("the left button was let go" + (sent ? "" : " (SendInput failed, release it by hand)"));
+            }
+        }
+
+        // Whether the window under a screen point belongs to this process (the HUD or the backdrop).
+        private static bool ownWindowAt(int x, int y, out IntPtr root, out uint pid)
+        {
+            IntPtr under = WindowFromPoint(new Point(x, y));
+            root = under == IntPtr.Zero ? IntPtr.Zero : GetAncestor(under, 2);
+            pid = 0;
+            if (root != IntPtr.Zero)
+                GetWindowThreadProcessId(root, out pid);
+            return root != IntPtr.Zero && pid == (uint)Process.GetCurrentProcess().Id;
+        }
+
         // The one place that moves the real pointer. The window under the target must belong to this process (the HUD or
         // the backdrop), or the probe stops before the move: nothing else is ever sent a pointer it did not ask for.
         private static void moveReal(int x, int y)
         {
-            IntPtr under = WindowFromPoint(new Point(x, y));
-            IntPtr root = under == IntPtr.Zero ? IntPtr.Zero : GetAncestor(under, 2);
-            GetWindowThreadProcessId(root, out uint pid);
-            if (root == IntPtr.Zero || pid != (uint)Process.GetCurrentProcess().Id)
+            if (!ownWindowAt(x, y, out IntPtr root, out uint pid))
             {
+                // A button the probe holds is let go before the process ends: a failed run never leaves it down.
+                releaseButton();
                 samplerRun = false;
                 Console.WriteLine("STOP: the window under " + x + "," + y + " is " + h(root) + (root == IntPtr.Zero ? "" : " of process " + pid) + ", not a window of the probe. The pointer was not moved. Close what covers the probe's windows (or move them) and run again.");
                 Environment.Exit(4);
@@ -1537,16 +1834,22 @@ internal static partial class NewApi
         {
             if (!flag(args, "--yes-real-input"))
             {
-                Console.WriteLine("cursor-churn-real drives the REAL pointer with SetCursorPos, for minutes. It is written for a person at a desktop that nobody else is using, and is not run by scripts or agents.");
-                Console.WriteLine("Run it again with --yes-real-input to confirm. Before every move the probe checks that the window under the target point belongs to its own process, and stops if it does not.");
+                Console.WriteLine("cursor-churn-real drives the REAL pointer with SetCursorPos, for minutes. With --capture N it also presses and releases the REAL left button with SendInput (N cycles of a drag that starts on the HUD and ends on a window beside it). It is written for a person at a desktop that nobody else is using, and is not run by scripts.");
+                Console.WriteLine("Switches: --harvest S (random walk, seconds), --lifecycle N (cycles of the HUD's life), --capture N (cycles of a captured drag; given alone, only that part runs).");
+                Console.WriteLine("Run it again with --yes-real-input to confirm. Before every move, and before every button press, the probe checks that the window under the target point belongs to its own process, and stops if it does not. A button the probe holds is let go again on every way out.");
                 Environment.Exit(3);
             }
             realMode = true;
             int harvestSeconds = int.Parse(arg(args, "--harvest", "0"));
             int lifecycleCycles = int.Parse(arg(args, "--lifecycle", "0"));
-            if (harvestSeconds == 0 && lifecycleCycles == 0)
+            int captureCycles = int.Parse(arg(args, "--capture", "0"));
+            if (harvestSeconds == 0 && lifecycleCycles == 0 && captureCycles == 0)
                 harvestSeconds = 150;
-            watchdog(int.Parse(arg(args, "--watchdog", (harvestSeconds + lifecycleCycles * 30 + 120).ToString())));
+            watchdog(int.Parse(arg(args, "--watchdog", (harvestSeconds + lifecycleCycles * 30 + captureCycles * 40 + 120).ToString())));
+            // Every way out of the process lets the button go (Environment.Exit runs this; a crash is caught below).
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => releaseButton();
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => releaseButton();
+            Console.CancelKeyPress += (s, e) => releaseButton();
             timeBeginPeriod(1);
             if (!bringUp("CursorChurnRealProbe"))
                 Environment.Exit(1);
@@ -1561,6 +1864,9 @@ internal static partial class NewApi
                 realHarvest(harvestSeconds, at);
             if (lifecycleCycles > 0)
                 realLifecycle(lifecycleCycles, rect, at);
+            if (captureCycles > 0)
+                realCapture(captureCycles, rect, at);
+            releaseButton();
             samplerRun = false;
             Thread.Sleep(50);
             tearDown();
@@ -1612,17 +1918,60 @@ internal static partial class NewApi
             Stat s = stat(rs);
             double share = 100.0 * s.CorrectShown / Math.Max(1, s.Reads);
             row("CCR1", nulls == 0,
-                "real pointer, random walk of " + seconds + " s: the system never shows the HUD without a cursor - no 1 ms sample of GetCursorInfo has hCursor 0 or CURSOR_SHOWING clear (1.13.0: 281-289 such samples in 150 s on the second machine, the NULL clear)",
+                "real pointer, random walk of " + seconds + " s: the system never shows the HUD without a cursor - no 1 ms sample of GetCursorInfo has hCursor 0 or CURSOR_SHOWING clear (1.13.0: 167-289 such samples in 150 s on the second machine, the NULL clear)",
                 nulls + " samples of " + shown.Count + " changes of the shown cursor; thread cursor NULL after " + Interlocked.Read(ref spyNullAfter) + " of " + Interlocked.Read(ref spyAnswers) + " system answers");
             row("CCR2", s.StuckEpisodes == 0,
                 "real pointer, random walk: no stuck episode (the browser naming the same freed handle for 500 ms or more)",
                 "stuck episodes " + s.StuckEpisodes + ", reads naming a freed handle " + s.NamedDead + " of " + s.Reads + ", longest run " + f(s.LongestDeadRunMs) + " ms");
             row("CCR3", share >= 90,
-                "real pointer, random walk: the cursor on the thread is the page's in at least 90% of the reads taken 8 ms after a move (the rest is the browser's own answer time; 95.7-95.9% on the second machine with an experimental build)",
+                "real pointer, random walk: the cursor on the thread is the page's in at least 90% of the reads taken 8 ms after a move (the rest is the browser's own answer time; 96.1-96.2% on the second machine, 88.9% there with 1.13.0)",
                 f(share) + "%; " + line(s));
             row("CCR4", "MEASUREMENT", "real pointer, random walk: what the window's own WM_SETCURSOR answers met",
                 "system answers " + Interlocked.Read(ref spyAnswers) + ", of them the thread's cursor was already the named handle " + Interlocked.Read(ref spySameBefore)
                 + ", the browser named a freed handle " + Interlocked.Read(ref spyFreedNamed) + " (1.13.0, second machine: 0-3 of 9375 in every configuration)");
+        }
+
+        // A window of the probe on the overlay thread, under and beside the HUD, that answers hit tests and sets a cross
+        // cursor, so that the pointer can leave the HUD without leaving the probe's windows. It counts the WM_SETCURSOR
+        // messages it receives by hit-test code (backdropHits).
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, long> backdropHits = new System.Collections.Concurrent.ConcurrentDictionary<int, long>();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, long> spyHits = new System.Collections.Concurrent.ConcurrentDictionary<int, long>();
+
+        private static string hitsText(System.Collections.Concurrent.ConcurrentDictionary<int, long> hits)
+        {
+            var list = hits.ToArray().OrderBy(kv => kv.Key).Select(kv => "hit-test " + kv.Key + (kv.Key == HTCLIENT ? " (client)" : "") + " x" + kv.Value).ToList();
+            return list.Count == 0 ? "none" : string.Join(", ", list);
+        }
+
+        private static long hitsTotal(System.Collections.Concurrent.ConcurrentDictionary<int, long> hits) => hits.Values.Sum();
+
+        private static IntPtr createBackdrop(RECT rect, out IntPtr crossH)
+        {
+            IntPtr cross = IntPtr.Zero, backdrop = IntPtr.Zero;
+            int bw = (rect.right - rect.left) + 220, bh = (rect.bottom - rect.top) + 40;
+            onOverlayThread(() =>
+            {
+                cross = LoadCursor(IntPtr.Zero, (IntPtr)IDC_CROSS);
+                // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, a popup "Static" that answers hit tests and sets the cross
+                backdrop = CreateWindowEx(0x08000080, "Static", "CursorChurnBackdrop", 0x80000000, rect.left - 20, rect.top - 20, bw, bh, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                backdropOld = GetWindowLongPtr(backdrop, -4);
+                backdropProc = (hwnd, msg, wp, lpar) =>
+                {
+                    if (msg == 0x0084) return (IntPtr)1;   // WM_NCHITTEST: HTCLIENT
+                    if (msg == WM_SETCURSOR)
+                    {
+                        backdropHits.AddOrUpdate((int)(lpar.ToInt64() & 0xFFFF), 1, (k, v) => v + 1);
+                        SetCursor(cross);
+                        return (IntPtr)1;
+                    }
+                    return CallWindowProc(backdropOld, hwnd, msg, wp, lpar);
+                };
+                SetWindowLongPtr(backdrop, -4, Marshal.GetFunctionPointerForDelegate(backdropProc));
+                // just below the HUD in z-order, without activating anything
+                SetWindowPos(backdrop, window, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040);
+            });
+            crossH = cross;
+            return backdrop;
         }
 
         // What the browser names and what is shown after the events a HUD goes through in a game, under the real pointer:
@@ -1631,24 +1980,7 @@ internal static partial class NewApi
         // under and beside the HUD and sets a cross cursor.
         private static void realLifecycle(int cycles, RECT rect, Func<int[], int, Point> at)
         {
-            IntPtr crossH = IntPtr.Zero, backdrop = IntPtr.Zero;
-            int bw = (rect.right - rect.left) + 220, bh = (rect.bottom - rect.top) + 40;
-            onOverlayThread(() =>
-            {
-                crossH = LoadCursor(IntPtr.Zero, (IntPtr)IDC_CROSS);
-                // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, a popup "Static" that answers hit tests and sets the cross
-                backdrop = CreateWindowEx(0x08000080, "Static", "CursorChurnBackdrop", 0x80000000, rect.left - 20, rect.top - 20, bw, bh, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-                backdropOld = GetWindowLongPtr(backdrop, -4);
-                backdropProc = (hwnd, msg, wp, lpar) =>
-                {
-                    if (msg == 0x0084) return (IntPtr)1;   // WM_NCHITTEST: HTCLIENT
-                    if (msg == WM_SETCURSOR) { SetCursor(crossH); return (IntPtr)1; }
-                    return CallWindowProc(backdropOld, hwnd, msg, wp, lpar);
-                };
-                SetWindowLongPtr(backdrop, -4, Marshal.GetFunctionPointerForDelegate(backdropProc));
-                // just below the HUD in z-order, without activating anything
-                SetWindowPos(backdrop, window, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040);
-            });
+            IntPtr backdrop = createBackdrop(rect, out IntPtr crossH);
             Console.WriteLine("backdrop " + h(backdrop) + " (cross " + h(crossH) + ")");
             var tally = new Dictionary<string, int[]>();
             var order = new List<string>();
@@ -1736,9 +2068,203 @@ internal static partial class NewApi
             row("CCR6", nulls == 0,
                 "real pointer, the same cycles: the system never shows the HUD or its backdrop without a cursor",
                 nulls + " samples of " + shown.Count + " changes of the shown cursor with hCursor 0 or CURSOR_SHOWING clear");
-            row("CCR7", "MEASUREMENT", "real pointer, the same cycles: WM_SETCURSOR answers in which the browser named a freed handle (1.13.0 on the second machine: 17 and 35 of about 2740 with the NULL clear; 0, 0, 1 and 2 without it, experimental build)",
+            row("CCR7", "MEASUREMENT", "real pointer, the same cycles: WM_SETCURSOR answers in which the browser named a freed handle (1.13.0 on the second machine: 0 to 35 of about 2740)",
                 looks + " looks, the browser named a freed handle in " + freedNames + "; system answers " + Interlocked.Read(ref spyAnswers) + ", of them naming a freed handle " + Interlocked.Read(ref spyFreedNamed)
                 + ", thread cursor NULL after " + Interlocked.Read(ref spyNullAfter));
+        }
+
+        // CCR8 and CCR9: a captured drag under the REAL pointer. The probe presses the real left button on A and holds it,
+        // moves the pointer in a few steps to the backdrop beside the HUD (the HUD keeps the mouse capture, the pointer is
+        // not over it), reads what the library and the system say, makes the page announce another cursor for the pressed
+        // element (the pressed element's cursor style is changed by script to B's image, and the pointer moves by a pixel
+        // or two on the backdrop), lets the button go, moves once more on the backdrop and reads again. The page is
+        // restored after every cycle. The button is let go in a finally block, in moveReal before it ends the process, in
+        // the watchdog and at process exit: a failure never leaves it held.
+        private static string shownKind(IntPtr crossH)
+        {
+            var ci = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
+            if (!GetCursorInfo(ref ci))
+                return "unreadable";
+            return (ci.flags & 1) == 0 ? "Hidden" : kindName(ci.hCursor, crossH);
+        }
+
+        // What the browser names right now, as the kind the window should show: the arrow when it names nothing.
+        private static string namedKind(IntPtr crossH)
+        {
+            IntPtr named = IntPtr.Zero;
+            onOverlayThread(() => slot<GetPointer>(7)(composition, out named));
+            return named == IntPtr.Zero ? "Arrow" : kindName(named, crossH);
+        }
+
+        private static bool sameKind(string shown, string named) => shown == named || shown == named + "(freed)";
+
+        private static bool isA(string kind) => kind == "A" || kind == "A(freed)";
+
+        private static void realCapture(int cycles, RECT rect, Func<int[], int, Point> at)
+        {
+            IntPtr backdrop = createBackdrop(rect, out IntPtr crossH);
+            Console.WriteLine("capture: backdrop " + h(backdrop) + " (cross " + h(crossH) + "), " + cycles + " cycles");
+            string changeScript = "(function(){var a=document.getElementById('imga'),b=document.getElementById('imgb');if(window.__c===undefined){window.__c=a.style.cursor;}a.style.cursor=b.style.cursor;return 1;})()";
+            string restoreScript = "(function(){var a=document.getElementById('imga');if(window.__c!==undefined){a.style.cursor=window.__c;}return 1;})()";
+            void script(string code)
+            {
+                bool done = false;
+                overlay.ExecuteScript(code, v => done = true);
+                wait(() => done, 3000);
+            }
+            Point outside = new Point(rect.right + 100, rect.top + 100);
+            int pageChangeAnnounced = 0, startedCycles = 0, valid = 0, validFollowed = 0, validCross = 0, validNotOver = 0, skipped = 0;
+            int overWhileHeld = 0, notCapturedWhileHeld = 0;
+            var hudTotal = new Dictionary<int, long>();
+            var backdropTotal = new Dictionary<int, long>();
+            var beforeChange = new Dictionary<string, int>();
+            var afterChange = new Dictionary<string, int>();
+            var followTimes = new List<long>();
+            resetSpy();
+            for (int c = 1; c <= cycles; c++)
+            {
+                startedCycles++;
+                try
+                {
+                    // 1. the pointer to A, until the system shows A's image
+                    string shown = "";
+                    long giveUp = Environment.TickCount64 + 4000;
+                    for (int k = 0; Environment.TickCount64 < giveUp; k++)
+                    {
+                        Point p = at(BoxA, k);
+                        moveReal(p.X, p.Y);
+                        Thread.Sleep(20);
+                        shown = shownKind(crossH);
+                        if (isA(shown))
+                            break;
+                    }
+                    if (!isA(shown))
+                    {
+                        skipped++;
+                        Console.WriteLine("  capture cycle " + c + ": skipped, A's image was never shown (last shown: " + shown + ")");
+                        continue;
+                    }
+                    // 2. the press, only over a window of this process
+                    Point press = at(BoxA, 0);
+                    moveReal(press.X, press.Y);
+                    Thread.Sleep(60);
+                    if (!ownWindowAt(press.X, press.Y, out IntPtr pressRoot, out uint pressPid))
+                    {
+                        skipped++;
+                        Console.WriteLine("  capture cycle " + c + ": skipped, the window under the pointer at the press is " + h(pressRoot) + " of process " + pressPid + ", not a window of the probe; no button was pressed");
+                        continue;
+                    }
+                    bool pressed;
+                    lock (buttonLock)
+                    {
+                        buttonHeld = true;
+                        pressed = sendLeftButton(true);
+                        if (!pressed)
+                            buttonHeld = false;
+                    }
+                    if (!pressed)
+                    {
+                        skipped++;
+                        Console.WriteLine("  capture cycle " + c + ": skipped, SendInput refused the button press");
+                        continue;
+                    }
+                    Thread.Sleep(150);
+                    bool capturedAtPress = holdsCapture();
+                    spyHits.Clear();
+                    backdropHits.Clear();
+                    // 3. with the button held, in a few steps to the backdrop beside the HUD
+                    const int steps = 6;
+                    for (int s = 1; s <= steps; s++)
+                    {
+                        moveReal(press.X + (outside.X - press.X) * s / steps, press.Y + (outside.Y - press.Y) * s / steps);
+                        Thread.Sleep(40);
+                    }
+                    Thread.Sleep(300);
+                    // 4. held and outside
+                    bool over = libraryPointerOver();
+                    bool captured = holdsCapture();
+                    string shownOutside = shownKind(crossH);
+                    string namedOutside = namedKind(crossH);
+                    string hudHits = hitsText(spyHits), backdropHitsHeld = hitsText(backdropHits);
+                    // 5. the page announces another cursor for the pressed element, and the pointer moves a pixel or two
+                    int changes0 = changes();
+                    script(changeScript);
+                    Thread.Sleep(100);
+                    moveReal(outside.X + 1, outside.Y);
+                    Thread.Sleep(20);
+                    moveReal(outside.X + 2, outside.Y + 1);
+                    long followStart = Stopwatch.GetTimestamp();
+                    string shownAfter = shownKind(crossH);
+                    string namedAfter = namedKind(crossH);
+                    while (!sameKind(shownAfter, namedAfter) && ms(Stopwatch.GetTimestamp() - followStart) < 1500)
+                    {
+                        Thread.Sleep(2);
+                        shownAfter = shownKind(crossH);
+                        namedAfter = namedKind(crossH);
+                    }
+                    long followMs = ms(Stopwatch.GetTimestamp() - followStart);
+                    int announced = changes() - changes0;
+                    bool overAfter = libraryPointerOver();
+                    bool capturedAfter = holdsCapture();
+                    string hudHitsAfter = hitsText(spyHits), backdropHitsAfter = hitsText(backdropHits);
+                    foreach (var kv in spyHits.ToArray()) { hudTotal.TryGetValue(kv.Key, out long v); hudTotal[kv.Key] = v + kv.Value; }
+                    foreach (var kv in backdropHits.ToArray()) { backdropTotal.TryGetValue(kv.Key, out long v); backdropTotal[kv.Key] = v + kv.Value; }
+                    // 6. the button up, one more move on the backdrop
+                    releaseButton();
+                    Thread.Sleep(100);
+                    moveReal(outside.X + 3, outside.Y + 1);
+                    Thread.Sleep(300);
+                    string shownRelease = shownKind(crossH);
+                    bool overRelease = libraryPointerOver();
+                    bool capturedRelease = holdsCapture();
+
+                    bool ready = capturedAtPress && captured && !over;
+                    bool followed = sameKind(shownOutside, namedOutside) && sameKind(shownAfter, namedAfter);
+                    bool cross = shownRelease == "Cross";
+                    if (over) overWhileHeld++;
+                    if (!captured) notCapturedWhileHeld++;
+                    if (ready)
+                    {
+                        valid++;
+                        if (followed) validFollowed++;
+                        if (announced > 0) pageChangeAnnounced++;
+                        if (cross) validCross++;
+                        if (!overRelease && !capturedRelease) validNotOver++;
+                    }
+                    beforeChange.TryGetValue(shownOutside, out int b0); beforeChange[shownOutside] = b0 + 1;
+                    afterChange.TryGetValue(shownAfter, out int b1); afterChange[shownAfter] = b1 + 1;
+                    followTimes.Add(followMs);
+                    Console.WriteLine("  capture cycle " + c + ": at the press capture=" + capturedAtPress + "; held and outside: pointerOver=" + over + ", capture=" + captured + ", shown=" + shownOutside + ", the browser names " + namedOutside
+                        + ", WM_SETCURSOR to the HUD: " + hudHits + ", to the backdrop: " + backdropHitsHeld
+                        + "; after the page's change to B's image and a pixel or two of movement: shown=" + shownAfter + ", the browser names " + namedAfter + ", agreeing after " + followMs + " ms (CursorChanged +" + announced + ", pointerOver=" + overAfter + ", capture=" + capturedAfter
+                        + ", WM_SETCURSOR to the HUD in all: " + hudHitsAfter + ", to the backdrop: " + backdropHitsAfter + ")"
+                        + "; after the release and one move: shown=" + shownRelease + ", pointerOver=" + overRelease + ", capture=" + capturedRelease + (ready ? "" : " [precondition not met]"));
+                }
+                finally
+                {
+                    releaseButton();
+                    try { script(restoreScript); } catch { }
+                }
+            }
+            List<(long T, IntPtr H, int Flags)> shownList;
+            lock (shownChanges) shownList = shownChanges.ToList();
+            int nulls = noCursorSamples(shownList);
+            onOverlayThread(() => DestroyWindow(backdrop));
+            string verdict = valid == 0 ? "INCONCLUSIVE"
+                : validFollowed == valid && validCross == valid && validNotOver == valid && nulls == 0 ? (valid == cycles ? "PASS" : "INCONCLUSIVE")
+                : "FAIL";
+            string hist(Dictionary<string, int> d) => d.Count == 0 ? "none" : string.Join(", ", d.Select(kv => kv.Key + " x" + kv.Value));
+            row("CCR8", verdict,
+                "real pointer, " + cycles + " captured drags (the real left button pressed on A and held, the pointer moved to the backdrop beside the HUD): while the capture is held and the pointer is outside, the shown cursor is the one the browser names (get_Cursor and get_SystemCursorId; the browser names the arrow there when the pointer has left the page, in 10 of 10 posted drags), both right after the pointer arrived and after the page changed the pressed element's cursor to B's image by script and the pointer moved a pixel or two (in the posted drags the browser announced nothing for that change, so this judges that the shown cursor equals the one the browser names, not that B's image is followed; the number of cycles in which the change was announced is given); after the release and one move on the backdrop the cross is shown, the library's pointerOver is false and the capture is gone; no 1 ms sample of GetCursorInfo has hCursor 0 or CURSOR_SHOWING clear",
+                "cycles started " + startedCycles + ", skipped " + skipped + ", valid (capture held, pointerOver false, pointer outside) " + valid + ", valid cycles in which the page's change was announced " + pageChangeAnnounced + "; shown cursor was the browser's " + validFollowed + " of " + valid + ", the cross after the release " + validCross + " of " + valid
+                + ", pointerOver false and no capture after the release " + validNotOver + " of " + valid + "; samples without a cursor " + nulls + " of " + shownList.Count + " changes of the shown cursor"
+                + (valid > 0 && valid < cycles && verdict != "FAIL" ? "; not every cycle was valid, so the row is INCONCLUSIVE" : ""));
+            string codes(Dictionary<int, long> d) => d.Count == 0 ? "none" : string.Join(", ", d.OrderBy(kv => kv.Key).Select(kv => "hit-test " + kv.Key + (kv.Key == HTCLIENT ? " (client)" : "") + " x" + kv.Value));
+            row("CCR9", "MEASUREMENT",
+                "real pointer, the captured drags: how many WM_SETCURSOR the HUD's window and the backdrop received from the press to the end of the hold, by hit-test code; the library's pointerOver while the capture was held and the pointer outside; what the system showed before the page's change",
+                "WM_SETCURSOR to the HUD's window: " + codes(hudTotal) + "; to the backdrop: " + codes(backdropTotal) + "; pointerOver true while held and outside in " + overWhileHeld + " cycles, capture missing in " + notCapturedWhileHeld
+                + " cycles; shown while held and outside before the change: " + hist(beforeChange) + "; after the change: " + hist(afterChange)
+                + (followTimes.Count > 0 ? "; B's image shown after " + string.Join(", ", followTimes) + " ms" : ""));
         }
 
         // ---- natives -----------------------------------------------------------------------------------------
@@ -1763,6 +2289,7 @@ internal static partial class NewApi
         [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(IntPtr w, uint m, IntPtr wp, IntPtr lp);
         [DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr wp, IntPtr lp);
         [DllImport("user32.dll")] private static extern IntPtr GetCursor();
+        [DllImport("user32.dll")] private static extern IntPtr GetCapture();
         [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetCursor(IntPtr c);
         [DllImport("user32.dll", EntryPoint = "LoadCursorW")] private static extern IntPtr LoadCursor(IntPtr i, IntPtr n);
         [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr icon, out ICONINFO info);

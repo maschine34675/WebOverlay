@@ -40,7 +40,12 @@ namespace WebOverlay
                 new ConfigDescription(
                     "Writes one line whenever the foreground window or the cursor state changes,"
                     + " and when an interactive HUD asks for the keyboard focus or an activation and is refused."
-                    + " Only useful when reporting a problem with the mouse or the keyboard.",
+                    + " Also writes the game's quit signals with the windows that are in front and active at that moment,"
+                    + " how long the library's own shutdown took, and a line when an interactive HUD shows its own copy"
+                    + " of a cursor image."
+                    + " Also writes overlay show and hide, window bounds and move requests, certificate decisions,"
+                    + " dropped or refused navigations, the cursor-capture state and a few start-up notes."
+                    + " Only useful when reporting a problem with the mouse, the keyboard or a game that does not close.",
                     null,
                     new ConfigurationManagerAttributes
                     {
@@ -107,9 +112,15 @@ namespace WebOverlay
             // library stopping already and its Dispose() stays clear of every
             // call that waits for a game thread that is no longer
             // dispatching. That order is not confirmed in the game yet; the
-            // two Diagnose lines of onQuitting and OnDestroy show it. Not
-            // OnApplicationQuit or wantsToQuit: a quit can still be cancelled
-            // after those.
+            // two Diagnose lines of onQuitting and OnDestroy show it.
+            // wantsToQuit is not used: it only asks, and a later handler can
+            // still say no. OnApplicationQuit is not used either: the
+            // engine's obsolete Application.CancelQuit was made to be called
+            // from inside it, so a quit may still be called off there
+            // (whether this engine version honours that was not checked), and
+            // a library that stopped for a quit that did not happen would
+            // stay stopped for the rest of the session, which is worse than
+            // the case it would cover.
             Application.quitting += onQuitting;
 
             this.Logger.LogInfo(Branding.PluginName + " " + Branding.PluginVersion + " ready.");
@@ -249,7 +260,7 @@ namespace WebOverlay
                 // foreground is neither the game nor a window this library
                 // recognises - and which of those two it failed to match is
                 // the whole question.
-                + " | fg=" + describeWindow(foreground)
+                + " | fg=" + OverlayHost.DescribeWindow(foreground)
                 + " game=" + OverlayHost.GameWindow.ToString("X")
                 + " mine=" + OverlayHost.DescribeOverlayWindows();
             if (state == lastCursorState)
@@ -302,20 +313,6 @@ namespace WebOverlay
 
         /// <summary>Movement within the last second, which is what a player would call "the mouse works".</summary>
         private bool mouseMoving => Time.unscaledTime - mouseSeenAt < 1f;
-
-        /// <summary>Handle, class name and owner, enough to tell windows apart.</summary>
-        private static string describeWindow(IntPtr window)
-        {
-            if (window == IntPtr.Zero)
-                return "none";
-            var name = new StringBuilder(64);
-            GetClassName(window, name, name.Capacity);
-            IntPtr owner = GetWindow(window, 4 /* GW_OWNER */);
-            GetWindowThreadProcessId(window, out uint process);
-            return window.ToString("X") + "(" + name + ",owner=" + owner.ToString("X")
-                + ",pid=" + process + ")";
-        }
-
 
 
         /// <summary>
@@ -386,9 +383,13 @@ namespace WebOverlay
 
         private void logSignal(string what)
         {
+            // Nothing is read from the system unless the switch is on.
+            if (!OverlayHost.Diagnose)
+                return;
             try
             {
-                OverlayHost.LogDiagnostic(what + "; stopped already=" + stopped + ".");
+                OverlayHost.LogDiagnostic(what + "; stopped already=" + stopped
+                    + OverlayHost.DescribeInputState() + ".");
             }
             catch
             {
@@ -583,8 +584,5 @@ namespace WebOverlay
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
-
-        [DllImport("user32.dll")]
-        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     }
 }
