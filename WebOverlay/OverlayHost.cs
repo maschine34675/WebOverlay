@@ -79,7 +79,9 @@ namespace WebOverlay
         private static int focusRefusals;
         private static int activationRefusals;
 
-        private static volatile bool running;
+        // True from the start, so a Shutdown() that arrives before run() has begun
+        // is not overwritten by run() setting it again.
+        private static volatile bool running = true;
         private static volatile bool stopping;
         private static volatile bool startFailed;
         private static volatile bool acceptingWork;
@@ -835,9 +837,9 @@ namespace WebOverlay
 
         private static void run()
         {
-            running = true;
-            // Shutdown sets stopping before running; whichever way the writes
-            // interleave, either this check exits or the loop condition does.
+            // Shutdown sets stopping and clears running; running starts out true,
+            // so a Shutdown before this point is seen by this check or by the
+            // loop condition, whichever way the writes interleave.
             if (stopping)
                 return;
             try
@@ -880,7 +882,16 @@ namespace WebOverlay
             }
             catch (ThreadAbortException)
             {
-                // Normal on game shutdown.
+                // Normal on game shutdown, if the runtime aborts this thread at
+                // exit. A defensive line, not a proven one: the thread spends
+                // its life in GetMessage, a native wait an abort may not wake,
+                // so it is not known that this is ever reached - the quit
+                // signal of the plugin (Application.quitting) is what the fix
+                // relies on. If it is reached, the teardown below has to know
+                // the game is quitting, or closeEverything would destroy
+                // windows with a live DestroyWindow. (Thread.Abort does not
+                // exist where the probe runs, so the line is not proven by it.)
+                stopping = true;
             }
             catch (Exception ex)
             {
@@ -1153,6 +1164,7 @@ namespace WebOverlay
 
         private static void closeEverything()
         {
+            var teardown = System.Diagnostics.Stopwatch.StartNew();
             // Each resource on its own: one failing close must not leak the
             // rest, and each failure should be visible.
             OverlayWindow[] open;
@@ -1215,6 +1227,20 @@ namespace WebOverlay
             catch (Exception ex)
             {
                 LogWarning("removing the keyboard guard failed (" + ex.GetType().Name + ").");
+            }
+
+            // For the in-game test of the quit: how long this thread spent
+            // here while the game was (or was not) stopping. Nothing may
+            // escape - this runs in a finally, on the way out. Only with
+            // Diagnose on; a log write is the one call here that is not ours,
+            // and it takes the logger's lock, so it is not free of waiting.
+            try
+            {
+                LogDiagnostic("the overlay thread's teardown took " + teardown.ElapsedMilliseconds
+                    + " ms (stopping=" + stopping + ").");
+            }
+            catch
+            {
             }
         }
 

@@ -101,6 +101,17 @@ namespace WebOverlay
             if (OverlayHost.GameWindow == IntPtr.Zero)
                 this.Logger.LogWarning("the game window was not found; overlays will be unparented.");
 
+            // Unity raises this once the quit is certain. It is expected to
+            // come before the objects are destroyed, so that the OnDestroy of
+            // a consumer that runs ahead of this component's own finds the
+            // library stopping already and its Dispose() stays clear of every
+            // call that waits for a game thread that is no longer
+            // dispatching. That order is not confirmed in the game yet; the
+            // two Diagnose lines of onQuitting and OnDestroy show it. Not
+            // OnApplicationQuit or wantsToQuit: a quit can still be cancelled
+            // after those.
+            Application.quitting += onQuitting;
+
             this.Logger.LogInfo(Branding.PluginName + " " + Branding.PluginVersion + " ready.");
         }
 
@@ -111,6 +122,11 @@ namespace WebOverlay
         /// </summary>
         private void Update()
         {
+            // Stopped by the quit signal, with the component still alive for
+            // a few frames: the cursor was given back and must not be taken
+            // again for a window that is about to go.
+            if (stopped)
+                return;
             // Read where Unity allows it, answered wherever it is asked.
             displayModeSupported = Screen.fullScreenMode != FullScreenMode.ExclusiveFullScreen;
             OverlayHost.PumpMainThread();
@@ -129,6 +145,8 @@ namespace WebOverlay
         /// </summary>
         private void LateUpdate()
         {
+            if (stopped)
+                return;
             freeCursorIfWanted(OverlayHost.WantsFreeCursor());
         }
 
@@ -354,29 +372,91 @@ namespace WebOverlay
         // Update and LateUpdate both call in, so this is a handful of frames.
         private const int ReturnChecks = 8;
 
+        // Set by the first signal; Update stops taking the cursor from then on.
+        private bool stopped;
+
+        // Runs inside Unity's static Application.quitting event: nothing may
+        // escape it, or the handlers of every other mod after this one are
+        // skipped. The log line comes first and may not stop stop().
+        private void onQuitting()
+        {
+            logSignal("the game announced the quit (Application.quitting)");
+            stop();
+        }
+
+        private void logSignal(string what)
+        {
+            try
+            {
+                OverlayHost.LogDiagnostic(what + "; stopped already=" + stopped + ".");
+            }
+            catch
+            {
+            }
+        }
+
         private void OnDestroy()
         {
-            // Give the cursor back before going away, or the game keeps
-            // showing one because of an overlay that no longer exists.
-            if (askedGameForCursor)
+            Application.quitting -= onQuitting;
+            logSignal("the plugin is being destroyed (OnDestroy)");
+            stop();
+        }
+
+        /// <summary>
+        /// Everything that ends the library's work: the one sequence both
+        /// signals run. The cursor is given back, nothing is handed to the
+        /// main thread any more and the overlay thread is told to stop. It
+        /// is safe to run twice: Update and LateUpdate do nothing once
+        /// <c>stopped</c> is set, so the cursor is not asked for again and the
+        /// second run finds nothing to give back, and the rest only sets
+        /// flags. Application.quitting is raised only for a quit that will
+        /// happen, which is why <c>stopped</c> is never reset. Nothing here
+        /// waits for the overlay thread, and nothing pumps messages: the
+        /// game's window procedure is in the middle of its quit, and running
+        /// it again from here would be re-entrant. The cursor part may throw
+        /// (it calls into Unity), and the shutdown must happen anyway.
+        /// </summary>
+        private void stop()
+        {
+            stopped = true;
+            try
             {
-                // If the game will not take it back, put the cursor where it
-                // would have been anyway rather than leave one on screen for
-                // an overlay that no longer exists.
-                if (!GameCursorBridge.Show(false))
+                // Give the cursor back before going away, or the game keeps
+                // showing one because of an overlay that no longer exists.
+                if (askedGameForCursor)
                 {
-                    Cursor.lockState = CursorLockMode.Locked;
-                    Cursor.visible = false;
+                    // If the game will not take it back, put the cursor where
+                    // it would have been anyway rather than leave one on
+                    // screen for an overlay that no longer exists.
+                    if (!GameCursorBridge.Show(false))
+                    {
+                        Cursor.lockState = CursorLockMode.Locked;
+                        Cursor.visible = false;
+                    }
+                    askedGameForCursor = false;
                 }
-                askedGameForCursor = false;
             }
-            // Nothing may be handed to the main thread after this component
-            // stops running, or the events would queue up forever.
-            OverlayHost.MainThreadPumpAvailable = false;
-            OverlayHost.DisplayModeProbe = null;
-            OverlayHost.CursorCapturedProbe = null;
-            OverlayHost.DiagnosePage = false;
-            OverlayHost.Shutdown();
+            catch (Exception ex)
+            {
+                try
+                {
+                    OverlayHost.LogWarning("giving the cursor back at the quit failed (" + ex.GetType().Name + ").");
+                }
+                catch
+                {
+                }
+            }
+            finally
+            {
+                // Nothing may be handed to the main thread after this
+                // component stops running, or the events would queue up
+                // forever.
+                OverlayHost.MainThreadPumpAvailable = false;
+                OverlayHost.DisplayModeProbe = null;
+                OverlayHost.CursorCapturedProbe = null;
+                OverlayHost.DiagnosePage = false;
+                OverlayHost.Shutdown();
+            }
         }
 
         /// <summary>

@@ -82,6 +82,46 @@ similar.
   `Superseded` over the two normal outcomes) and one parking slot per window
   for the creation gap; a newer request settles the parked one as
   superseded, so at most one ever waits.
+- **While the game quits, the overlay thread never makes a call that waits for
+  the game's thread, and so it does not destroy its windows.** The windows are
+  owned by the game window and live on the overlay thread, and an owner and its
+  owned windows on different threads share one input state. Destroying (or
+  hiding, or deactivating) the window that is the active one while a second
+  window of the game still exists makes Windows send the game window the
+  activation messages one after the other - `WM_WINDOWPOSCHANGING`,
+  `WM_WINDOWPOSCHANGED`, `WM_ACTIVATEAPP`, `WM_NCACTIVATE`, `WM_ACTIVATE`,
+  `WM_IME_SETCONTEXT`, `WM_IME_NOTIFY`, `WM_SETFOCUS` - and wait for each
+  answer. In the quit the game's thread is inside its window procedure and
+  answers none of them, so the overlay thread sat in `DestroyWindow` inside a
+  `finally`; the runtime aborts background threads at exit, defers an abort
+  inside a `finally`, cannot interrupt a native call and waits for the thread
+  without a bound, so the process never ended (rows 327-339). The browser's
+  `Controller.Close`, the release of the composition and DirectComposition
+  objects, the dispatcher window and the keyboard hook do not wait (measured),
+  so teardown keeps all of that and skips only the `DestroyWindow` of the
+  overlay windows while `OverlayHost.Stopping` is set: Windows destroys the
+  windows of an exiting thread itself, in a few milliseconds and without a
+  word to the owner. The rule for new code: while stopping, nothing on the
+  overlay thread may activate, focus, show, hide, destroy, re-parent or
+  re-own a window, take or release a capture, send a message to a window of
+  the game or move a window in z-order - gate it on `OverlayHost.Stopping`
+  (`CloseFromHost`, `fail`, `applyShow`, `createCore`, the drag and mouse
+  paths are the places that have it). Calls that only read, `PostMessage`, and
+  `SetWindowPos` with `SWP_NOACTIVATE | SWP_NOZORDER` are fine (row 337). The
+  host is meant to learn about the quit early, from `Application.quitting`,
+  and also on the thread abort (a defensive line: the thread waits in
+  `GetMessage`, which an abort may not wake, so it is not known to be
+  reached); neither is proven outside the game. The plugin never pumps
+  messages on Unity's thread to make this work, because that would run the
+  game's window procedure again in the middle of its quit. What no code can
+  close: a call that passed its `Stopping` test just before the quit arrived
+  and is already waiting inside Windows. The early signal makes that rare. Also
+  not measured: windows owned by an overlay window (DevTools, a file dialog)
+  at the quit. Measured on CoreCLR with a window of a thread that ends
+  without destroying it: Windows destroys it without entering its window
+  procedure (no `WM_DESTROY`, no `WM_NCDESTROY`), so the managed thunk of the
+  class procedure is not entered at the thread exit; this was not measured
+  under Mono.
 - **Owned popup windows, not child windows.** Unity presents through a
   flip-model swapchain, which does not composite child windows.
 - **A frameless window moves under a capture of its own, not the system's

@@ -88,7 +88,7 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
 `channels-shim`, `user-scripts`, `cert-accept`, `cert-iframe`, `frame-blank`,
 `page-refused`, `page-replaced`, `hud-handback`, `script-dialogs`,
-`page-facts`.
+`page-facts`, `shutdown-owner-blocked`.
 Running the program with no mode, or with `normal`, takes the normal path:
 create, load, render, message back. A name that is not a mode prints `FAIL
 unknown mode` and exits 2, so a typo cannot end green. `cube` finds the
@@ -251,6 +251,43 @@ waited; in `V:next` it names a different page instead, which must hear
 nothing of it. `page-replaced <prefix>` runs only the scenarios whose id
 starts with the prefix and judges nothing. No input, no pixels, no
 certificate.
+
+`shutdown-owner-blocked` (rows 327-339, `Round21.cs`) is the game quitting while
+its window's thread no longer dispatches messages - the state the game's main
+thread is in from `PlayerMainWndProc` on, where the runtime waits for the
+overlay thread without a bound. A stand-in game window on a thread of its own
+owns the overlays; that thread calls the host's `Shutdown()` from inside its
+window procedure and then, still inside it and dispatching nothing, waits for
+the overlay thread to end (3 s, then it dispatches, which a real game does
+not). The result is PASS only when the overlay thread ended while the stand-in
+was not dispatching. Run without arguments it is the whole suite: it starts
+itself once per scenario (the host's stopping state is one way), reads each
+child's `SOBRESULT` line, prints one line per row (`SOB1`... with PASS or FAIL
+and the measured times, `MEASURE` for the two rows that judge nothing) and
+exits with the number of failed rows; `--verbose` also prints every child's
+own log, `scenario=SOB3` runs one scenario and prints its measurements. Every
+scenario asserts its precondition before the shutdown - which window is the
+active window of the shared input state (`GetGUIThreadInfo`, from both
+threads), that the overlay windows are the expected number, owned by the
+stand-in and on one thread that is not the game's - and a scenario whose
+precondition does not hold is `INVALID`, which the suite counts as a failure.
+The layouts: a shown panel (active) with a HUD in both creation orders, an
+interactive HUD that the stand-in made active with `SetForegroundWindow`, two
+HUDs with nothing active, a panel in the middle of three, a panel alone; then
+the windows left after the thread ended and the activation messages that
+reached the stand-in (a pending sent message is watched for while it is
+blocked, `InSendMessage` counts what it receives afterwards), a healthy
+teardown with a dispatching stand-in, `Dispose()` of the active panel while
+not stopping, and `SetBounds`, `SetShape` and `SetClickThrough` on the active
+panel against a blocked owner. The mode reaches the host by reflection and
+tolerates members an older build does not have, so the same probe runs against
+a build from before the change with only the DLL swapped. The VM it was
+written on has no foreground window; the rows judge the active window of the
+input state the two threads share, which is what the hang depends on. No
+input of any kind is sent, and every child ends itself (60 s watchdog) even
+when the overlay thread hangs. It does not and cannot run the plugin's
+`Application.quitting` handler (no Unity in the probe) or the
+`ThreadAbortException` path (CoreCLR has no `Thread.Abort`).
 
 `shape-early` is `SetShape` before the window exists (rows 141-146), the way
 `bounds-early` is `SetBounds`: the overlay thread is held so the call really

@@ -299,7 +299,8 @@ void Release()
   mod's own signal for leaving - the game world going away, the player
   dying - calls `Hide()`, and `Closed` releases. Without it the cursor request
   outlives the raid.
-- `OnDestroy`: `Dispose()` and release.
+- `OnDestroy`: `Dispose()` and release. The library is meant to be silent from
+  the game's quit signal on, so start no work or fallback from a quit handler.
 
 Keep the dialog from showing over the hideout or the menus the same way as any
 HUD (see [What a HUD has to decide for itself](#what-a-hud-has-to-decide-for-itself)),

@@ -212,9 +212,20 @@ null.
 `VisibilityChanged` is the event to use for "is my overlay showing": it fires
 only on real transitions, including the `false` when a failure hides the
 overlay - but not while the game is shutting down, where the library stays
-quiet so nothing starts a fallback on the way out. `Closed` also fires for your own `Hide()`, so it cannot tell a player
-closing the window from the mod closing it; that will narrow in a future major
-version. Since 1.11.0 it keeps the same shutdown silence as the others.
+quiet so nothing starts a fallback on the way out. `Closed` also fires for
+your own `Hide()`, so it cannot tell a player closing the window from the mod
+closing it; that will narrow in a future major version. Since 1.11.0 it keeps
+the same shutdown silence as the others.
+
+The shutdown silence is meant to begin when Unity announces the quit
+(`Application.quitting`, which the library listens to), not only when the
+library's own `OnDestroy` runs. That is the design; how Unity orders that
+event against a mod's own `OnApplicationQuit` and `OnDestroy` is still to be
+confirmed in the game, so dispose in `OnDestroy` as before and do not start
+anything from a quit handler of your own. While the library is stopping it
+also leaves your overlay windows to the operating system instead of
+destroying them: `Dispose()` still frees everything, only the window itself
+goes with the thread a moment later.
 
 **Visibility answers (1.11.0).** `Show(completed)` and `Hide(completed)` say
 how the request ended, exactly once - or, only once the game is shutting

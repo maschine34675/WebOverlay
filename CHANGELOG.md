@@ -24,6 +24,10 @@ double) stops compiling on every minor that adds a member to the interface.
   (`srcdoc`) show their content.
 - An overlay whose page tried to open a link it is not allowed to open now
   keeps working with its mod instead of going quiet.
+- Fixes a case in which the game stayed in the task manager after quitting:
+  an overlay window was the window in front while a second overlay existed.
+  The library no longer waits for the game on the way out. Found and measured
+  with a stand-in game window; the check in the real game is still to come.
 
 ### Fixed
 
@@ -136,6 +140,43 @@ double) stops compiling on every minor that adds a member to the interface.
   there, one that takes the completion of every refused navigation for a
   replaced page, which `page-refused` catches). Rows 321-326 (row 297
   recorded the defect).
+- The game process could stay running after the player quit, for good. When
+  the game quit while one overlay window was the active window of the game
+  (a shown panel, or a HUD that the game itself had brought to the front) and
+  a second overlay of the game existed, destroying that window made Windows
+  send the game window its activation messages and wait for each answer, and
+  by then the game's own thread no longer answered: the overlay thread sat in
+  `DestroyWindow` inside its teardown, and the runtime, which waits for such a
+  thread without a bound, never finished exiting. Two HUDs with nothing active
+  did not hang, and neither did a single panel. While the game is stopping the
+  library now leaves the overlay windows alone - the browser views are closed
+  and released as before, and Windows destroys the windows itself when the
+  overlay thread ends, which sends the game nothing - and no longer hides,
+  shows, activates or hands the foreground over, takes a mouse capture or
+  creates a window on the way out. A `Dispose()` during normal play destroys
+  its window at once, exactly as before. The plugin also listens to
+  `Application.quitting`, so the library is meant to be stopping already when
+  a mod disposes its overlays in its own `OnDestroy`, and the thread abort at
+  process exit marks the host as stopping as well. With `Diagnose` on, the log
+  names each of these signals and how long the overlay thread's teardown took.
+  Measured with the new probe mode `shutdown-owner-blocked`, a stand-in game
+  window that calls `Shutdown()` and then waits for the overlay thread without
+  dispatching: the overlay thread now ends in 9-35 ms in the layouts that held
+  it for the whole 3 s wait before, and the layouts that never hung still end
+  in time. Not proven by the probe, which has no Unity and runs on CoreCLR: the
+  `Application.quitting` handler (and its order against a mod's own
+  `OnApplicationQuit` and `OnDestroy`) and the thread-abort line; both await
+  the in-game test. A call that has passed its check when the quit arrives
+  cannot be stopped. Rows 327-339.
+
+### Changed
+
+- The shutdown silence (the library accepts every call and delivers nothing,
+  and raises no `Failed`, `VisibilityChanged` or `Closed`) is meant to start
+  when Unity announces the quit (`Application.quitting`) instead of when the
+  plugin's own `OnDestroy` runs. A quit handler of a mod's own, or an `Update`
+  frame after that signal, finds `Show`, `Hide` and `Post` silent. Dispose in
+  `OnDestroy` as before.
 
 ### Documentation and probe
 

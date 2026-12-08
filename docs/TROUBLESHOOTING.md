@@ -234,6 +234,24 @@ within one session (measured), but a stale copy after a restart, or of a file
 from a real server, is not ruled out: put the version in the asset URL
 (`app.js?v=1.4.0`). See [API.md](API.md#what-pages-share).
 
+## The game process stays in the task manager after quitting
+
+The window closes, the game is gone from the screen, and the process keeps
+running until it is ended by hand. In versions before the fix named in the
+changelog this happened when an overlay window (a shown panel, or a HUD the
+game itself brought to the front) was the active window of the game and a
+second overlay existed: the library's own thread waited inside `DestroyWindow`
+for an answer the game's thread no longer gave, and the runtime waits for that
+thread without a bound. If it still happens, switch on **Diagnostics / Log
+cursor state** before you quit, and quit again: the log should name the quit
+signals in the order they came (`the game announced the quit
+(Application.quitting)`, `the plugin is being destroyed (OnDestroy)`) and end
+with `the overlay thread's teardown took N ms`. A missing last line is a hint,
+not proof (the log may not be written out when the process ends); a dump of the
+game process shows which call the overlay thread sits in, and that is what to
+put in the report. Other mods' overlays on the same library count: the library
+is shared.
+
 ## Reporting a problem
 
 A report that can be acted on has:

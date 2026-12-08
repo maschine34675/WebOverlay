@@ -92,6 +92,47 @@ browser replaces with its own error page anyway, on a page of a virtual host, a
 `LoadHtml` page and a page of a local HTTP server), run against main before the
 change (09906ee), against the change and against two counterproof builds, no
 input of any kind (runtime 158.0.4370.61).
+Rows 327-339 are for the sixth change after v1.13.0 (`shutdown-owner-blocked`:
+the game quits and the window's own thread no longer dispatches while the
+overlay thread tears down - a stand-in game window on a thread of its own calls
+`Shutdown()` from inside its window procedure and waits for the overlay thread
+without dispatching, layouts of panels and HUDs with and without an active
+overlay window, the windows left afterwards, the activation messages that
+reach the stand-in, a healthy teardown, a `Dispose()` while not stopping, and
+`SetBounds`, `SetShape` and `SetClickThrough` against a blocked owner), run
+against main before the change (bcf6c92, DLL sha256 ba42f826...) and against
+the change (the working tree that adds these rows), no input of any kind
+(runtime 158.0.4370.61, on the VM, where no window is the foreground window:
+the rows judge the active window of the shared input state, which is what the
+hang depends on; the same case with a real foreground window was measured
+before the mode was written, with an earlier scratch probe, and the ported mode
+has not been run on such a machine). The suite starts itself once per
+scenario because the host's stopping state is one way. The times in rows
+327-339 are ranges over every run made of the final code and of the build
+before the last review round, about 11 runs; the first run after a build is
+slower (a cold `SOB8` took 104 ms), and the bound of every judged row is 1.5 s,
+far above them. Three scenarios (`SOB1`, `SOB3`, `SOB12`) fail before the
+change; `SOB5` and `SOB6` are read off the same scenarios, so the five failed
+rows of the pre-change run are three independent failures counted five times.
+Only those three tell the old build from the new one: `SOB2`, `SOB4`, `SOB7`,
+`SOB8`, `SOB9` and `SOB13` pass on both, and no row exercises the other gates
+(`fail()` while stopping, `applyShow`, `createCore`, the drag and mouse paths)
+or the plugin's `Application.quitting` handler. Not proven by these rows: the
+`Application.quitting` handler (the probe has no Unity - `SOB11` shows the case
+it exists for, and how Unity orders the event against a mod's own
+`OnApplicationQuit` and `OnDestroy`) and the `ThreadAbortException` line of
+`OverlayHost.run` (the probe runs on CoreCLR, where `Thread.Abort` does not
+exist, and the thread waits in `GetMessage`, which an abort may not wake);
+both await the in-game test (quit by the window's close button and by
+`Application.Quit()`, with a panel and a HUD showing, a second mod's overlay
+and `Diagnose` on; the log should show the quit line before the destroy line
+and a short teardown time, and a test consumer should log its own
+`OnApplicationQuit` and `OnDestroy` beside them). Not measured: DevTools or a
+file dialog open on an overlay window at the quit. Measured outside the probe
+(a scratch program, CoreCLR): a window of a thread that ends without
+destroying it is destroyed by Windows without its window procedure being
+entered (`WM_DESTROY` and `WM_NCDESTROY` counted 0, window gone after the
+thread ended); not measured under Mono.
 Row 21 grew two assertions in v1.11.0 (Q3, Q4) and row 78 was re-proven there
 against a changed mechanism.
 
@@ -427,6 +468,19 @@ row that claims more than the automation delivers is worse than no row.
 | 324 | `RP4`: the same | showing it again is a reload of the target, not a new one: the `Retain` value is replayed to it | PASS before the change and with the change (four runs with it); the counterproof build that forgets the target passes it too - a page named after a forgotten target is a first page, which keeps the values |
 | 325 | `RP5`, `V:next`: after the replacement the mod names a different page | a retarget: it loads (`PageLoaded`, `IsPageLoaded` true) and hears neither the `Retain` value nor the ping sent while the error page showed; the script sent then is answered null, not run on it | PASS before the change (there the target was never left) and with the change (four runs); FAIL with the counterproof build that forgets the target there, which passes every other row of this mode (the second page heard `one` and the ping, and the script ran on it and answered its URL: it was counted as a first page) |
 | 326 | `RP6`: the first page's heartbeats after its navigation, and the script half a second after it was sent | measured: no beat after the attempt in any scenario - the page is gone; the script still waiting with the change, answered null before it | MEASUREMENT (main before the change and the change) |
+| 327 | `shutdown-owner-blocked`, `SOB1`: a stand-in game window on a thread of its own owns a shown panel (the active window of the shared input state, asserted) created first and a display-only HUD; the stand-in calls `Shutdown()` from inside its window procedure and then, still inside it and without dispatching anything, waits for the overlay thread to end, the way Mono waits for a background thread (3 s bound) | the overlay thread ends by itself, 19-35 ms after `Shutdown()`, while the stand-in does not dispatch; the precondition (two windows, both owned by the stand-in, on one thread that is not the game's, the panel active) is asserted before the shutdown and a scenario where it does not hold is INVALID | FAIL before the change (the overlay thread was held for 3.03-3.04 s, until the bound ran out and the stand-in dispatched; five runs - the counterproof is the swap of the DLL alone); PASS with the change |
+| 328 | `SOB2`: the same with the HUD created first and the panel (active) second | ends 15-40 ms after `Shutdown()` while the stand-in does not dispatch | PASS before the change (30-37 ms, five runs) and with the change: the windows are destroyed in the order they were created, so the panel went last and no second window was left - the order decides whether the hang happens, which is why rows 327 and 331 exist |
+| 329 | `SOB3`: an interactive HUD that the stand-in game thread made the active window with `SetForegroundWindow` and `SetActiveWindow` (asserted: the HUD is the active window), plus a second HUD | ends 9-14 ms after `Shutdown()` while the stand-in does not dispatch | FAIL before the change (held 3.03-3.04 s, five runs); PASS with the change |
+| 330 | `SOB4`: two HUDs, nothing active (asserted: the active window is the stand-in game window, no overlay window) - the layout of the consumer's report that led to rows 327-339 | ends 11-23 ms after `Shutdown()` while the stand-in does not dispatch | PASS before the change (13-22 ms, five runs) and with the change - this layout never hung |
+| 331 | `SOB12`: a HUD, a shown panel (active) in the middle of the list, a second HUD | ends 22-34 ms after `Shutdown()` while the stand-in does not dispatch | FAIL before the change (held 3.03-3.04 s, four runs); PASS with the change |
+| 332 | `SOB9`: a shown panel (active) alone | ends 17-28 ms after `Shutdown()` while the stand-in does not dispatch | PASS before the change (24-32 ms, five runs) and with the change: with no second window of the game left, destroying the active window does not wait |
+| 333 | `SOB5`: rows 327-329 and 331, the stand-in still blocked after the overlay thread ended | no overlay window is left 150 ms and 400 ms after the thread ended (0 of 2, or 0 of 3, existing in each of the four scenarios, every run): Windows destroys the windows of an exited thread itself, and the stand-in is still not dispatching when that is checked | FAIL before the change (in the three scenarios that hung the thread had not ended while the stand-in was blocked, so nothing could be judged; the same failure as rows 327, 329 and 331, not a separate measurement); PASS with the change |
+| 334 | `SOB6`: the same scenarios; the stand-in's queue is watched for a pending sent message every millisecond while it is blocked, and every message it dispatches afterwards is counted with `InSendMessage` | no sent message waits for the blocked stand-in and none of `WM_WINDOWPOSCHANGING`, `WM_WINDOWPOSCHANGED`, `WM_ACTIVATEAPP`, `WM_NCACTIVATE`, `WM_ACTIVATE`, `WM_IME_SETCONTEXT`, `WM_IME_NOTIFY`, `WM_SETFOCUS` reaches it as a sent message, not even after it dispatches again | FAIL before the change (a sent message was pending in all three scenarios that hung and the eight arrived in that order once the stand-in dispatched); PASS with the change |
+| 335 | `SOB7`: a healthy teardown - panel (active) and HUD, the stand-in dispatches while it waits | the overlay thread ends 20-29 ms after `Shutdown()` and no window is left 400 ms later | PASS before the change (47-67 ms, five runs) and with the change |
+| 336 | `SOB8`: not stopping - `Dispose()` of the active panel during normal play, the stand-in dispatching, the HUD kept | the panel's window is gone 36-53 ms later (at once, not left for a thread exit), the overlay thread lives on, the host is not stopping, the HUD's window exists and the HUD answers `ExecuteScript("1+1")` with `2` | PASS before the change (38-60 ms, five runs) and with the change: the destroy is only skipped while the host is stopping |
+| 337 | `SOB13`: not stopping, the stand-in blocked in its window procedure (not shutting anything down): `SetBounds`, `SetShape` and `SetClickThrough(true)` on the active panel while the HUD exists | all three reach the window within 7-13 ms (rectangle, region, `WS_EX_TRANSPARENT`), no sent message waits for the stand-in and none of the eight activation messages is sent to it: the calls the audit finds reachable at shutdown that change a window without activating it do not wait for the game's thread | PASS before the change (10-14 ms, three runs) and with the change |
+| 338 | `SOB10`: MEASUREMENT - the consumer disposes the active panel and `Shutdown()` follows at once, in the same window procedure | the overlay thread ended 19-29 ms after `Shutdown()`: the queued `Dispose` ran after the host knew it was stopping, so the destroy was skipped. A race, not a promise - which of the two runs first is not decided | MEASUREMENT (3.03 s before the change, which hung; 19-29 ms with it - an inference from the timing, not observed directly) |
+| 339 | `SOB11`: MEASUREMENT - the consumer disposes the active panel, the stand-in then waits 300 ms without dispatching, and only then calls `Shutdown()` (a consumer whose `OnDestroy` runs before the library's, the library not yet told) | the overlay thread ended 3.03 s after `Shutdown()`, only once the stand-in dispatched, before and with the change: the `Dispose` ran while the host was not yet stopping, so the destroy was live. This is what the `Application.quitting` signal (part D of the change) is for; the probe has no Unity and cannot raise it, so this case is **not proven** here and is awaiting the in-game test | MEASUREMENT (hangs before and with the change, by design of the probe) |
 | 36 | A second browser whose data folder cannot be created | the library refuses the folder itself and logs it, so the browser never shows the player its own modal error box; the overlay fails cleanly, nothing is remembered, and the next one succeeds | PASS |
 
 Not automated (manually covered in game during development, or accepted):

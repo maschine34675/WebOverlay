@@ -118,7 +118,10 @@ Read it, copy a template, stop reading documentation.
 - Never wait for a visibility answer or a script result in `OnDestroy`, and
   never fall back on a `TryPost` that answered false. During shutdown the
   library accepts everything and delivers nothing - by design, so no fallback
-  window pops up while the game quits. Dispose and leave.
+  window pops up while the game quits. Dispose and leave. The silence is
+  meant to start at the game's quit signal (`Application.quitting`), earlier
+  than the library's own `OnDestroy`, so do not start anything from a quit
+  handler of your own or from Update frames after it.
 - Never post in a loop faster than the library's overlay thread drains -
   about 9,600 commands a second. Each overlay has a share of the command
   queue (1,024 waiting commands); past it your commands are dropped with a

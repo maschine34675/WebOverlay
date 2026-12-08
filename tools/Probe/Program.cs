@@ -187,6 +187,7 @@ internal static class Program
             case "hud-handback": NewApi.HudHandBack(); return;
             case "script-dialogs": NewApi.ScriptDialogs(); return;
             case "page-facts": NewApi.PageFacts(); return;
+            case "shutdown-owner-blocked": NewApi.ShutdownOwnerBlocked(args); return;
 
             // Not a fault-matrix row: the mode for looking at your own page.
             case "preview":

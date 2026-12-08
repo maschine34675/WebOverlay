@@ -808,7 +808,11 @@ namespace WebOverlay
             // visibility change this hide causes just as much as to Failed.
             if (window != IntPtr.Zero && isVisible)
             {
-                ShowWindow(window, SW_HIDE);
+                // Not hidden for real while the game quits: hiding the active
+                // window waits for the game's thread to answer, which may no
+                // longer happen. The window goes with the thread anyway.
+                if (!OverlayHost.Stopping)
+                    ShowWindow(window, SW_HIDE);
                 setVisible(false, !OverlayHost.Stopping);
             }
             // A Show still waiting for the browser view will never get one.
@@ -853,6 +857,13 @@ namespace WebOverlay
             // and raising Failed would push it into a fallback it never asked
             // for.
             if (closed)
+                return false;
+
+            // A creation that was queued before Shutdown and is drained after
+            // it: nothing built now would live to be used, and a window
+            // created and shown while the game quits is a call the game's
+            // thread has to answer.
+            if (OverlayHost.Stopping)
                 return false;
 
             // Before anything is built: an option that cannot be applied as
@@ -3028,7 +3039,10 @@ namespace WebOverlay
             }
             // A gesture already running keeps its own promise; this one is
             // refused rather than allowed to replace it.
-            if (dragging || closed || state == CreationState.Failed || !isVisible || window == IntPtr.Zero)
+            // Not while the game quits: taking the capture takes it from
+            // whichever window holds it, and when that one belongs to the
+            // game's thread Windows waits for that thread to be told.
+            if (dragging || closed || OverlayHost.Stopping || state == CreationState.Failed || !isVisible || window == IntPtr.Zero)
             {
                 answerDrag(requestId, documentGeneration, DragRefused);
                 return;
@@ -3607,6 +3621,14 @@ namespace WebOverlay
 
         private void applyShow(VisibilityCall call)
         {
+            // Reached from Show, which turns itself away while the game quits,
+            // and from the creation tail, which is not: a window shown or
+            // activated now waits for the game's thread (SetForegroundWindow
+            // on a panel sends the game window its deactivation), and would
+            // be torn down a moment later. The request is never answered,
+            // like every one that is in flight at shutdown.
+            if (OverlayHost.Stopping)
+                return;
             if (!OverlayHost.DisplayModeSupported)
             {
                 // A window over an exclusive-fullscreen game minimises it, and
@@ -3638,6 +3660,12 @@ namespace WebOverlay
             everPositioned = true;
             fitToClientArea();
             setControllerVisible(true);
+            // The bounds and the browser view took a while above; look again
+            // right before the calls that wait for the game's thread. What is
+            // left is the time between this test and Windows being asked,
+            // which no code can close.
+            if (OverlayHost.Stopping)
+                return;
             // A HUD must never take the keyboard from the game.
             ShowWindow(window, options.Transparent ? SW_SHOWNOACTIVATE : SW_SHOW);
             if (!options.Transparent)
@@ -3729,6 +3757,11 @@ namespace WebOverlay
         /// </summary>
         private void forwardMouse(uint message, IntPtr wParam, IntPtr lParam)
         {
+            // A message that is still being dispatched when the game quits:
+            // SetCapture and ReleaseCapture below tell the window that loses
+            // the capture, and that may be one of the game's thread.
+            if (OverlayHost.Stopping)
+                return;
             int virtualKeys = (int)((long)wParam & 0xFFFF);
             uint mouseData = 0;
             int x = (short)((long)lParam & 0xFFFF);
@@ -3894,11 +3927,30 @@ namespace WebOverlay
                     IntPtr toDestroy = window;
                     window = IntPtr.Zero;
                     byHandle.Remove(toDestroy);
-                    // As in Hide: a window that held the foreground gives it
-                    // to the game, asked before it goes.
-                    bool held = holdsForegroundOnExit(OverlayHost.ForegroundWindow(), toDestroy);
-                    OverlayHost.DestroyWindow(toDestroy);
-                    handForegroundToGame(held);
+                    if (OverlayHost.Stopping)
+                    {
+                        // The game is quitting, and its thread may no longer
+                        // answer: destroying the window that is the active
+                        // one while a second window of the game still exists
+                        // makes Windows send the game window the activation
+                        // messages and wait for each answer, and the runtime
+                        // waits for this thread without a bound (measured,
+                        // rows 327-339). Nothing is lost by leaving it: the
+                        // browser view is closed above, and Windows destroys
+                        // the thread's windows itself when this thread ends,
+                        // without a word to the owner. No foreground is
+                        // handed over either - that is a call the game's
+                        // thread would have to answer as well.
+                        OverlayHost.LogDiagnostic("overlay '" + title + "': window left for the thread exit to destroy.");
+                    }
+                    else
+                    {
+                        // As in Hide: a window that held the foreground gives it
+                        // to the game, asked before it goes.
+                        bool held = holdsForegroundOnExit(OverlayHost.ForegroundWindow(), toDestroy);
+                        OverlayHost.DestroyWindow(toDestroy);
+                        handForegroundToGame(held);
+                    }
                 }
             }
             catch
