@@ -59,15 +59,16 @@ namespace GameTestDriver
         }
 
         // For the summary: what the system says about the left button once this program
-        // holds nothing. "True" after a sent release means the release was dropped on its way.
+        // holds nothing. "True" after a sent release means the release did not take effect.
         public static string SystemStateLine()
         {
             bool down = Native.LeftIsDown();
             return "left-button-down-in-the-system-at-the-end: " + down
                 + (down && !Held
-                    ? " (the release was sent but did not arrive: the window under the pointer took no"
-                      + " injected input, for example the window Windows shows for a program that does"
-                      + " not respond; run clicklag for a few seconds to let the button go)"
+                    ? " (a release was sent and the system still holds the button; a likely cause, not"
+                      + " measured, is a window under the pointer that took no injected input, for"
+                      + " example the window Windows shows for a program that does not respond; run"
+                      + " clicklag for a few seconds to let the button go)"
                     : "");
         }
 
@@ -263,7 +264,7 @@ namespace GameTestDriver
             else
                 Console.WriteLine("  - send no button input (no --clicks)");
             Console.WriteLine("  - before every press and every move check that the target is still the same window and that the pointer is over it; stop (exit 3) otherwise");
-            Console.WriteLine("  - release the button on every way out; end by itself after at most " + Judge.F(seconds + 30, 0) + " s");
+            Console.WriteLine("  - release the button on every way out; end by itself after at most " + Judge.F(HardLimitSeconds() + 8, 0) + " s (the hard limit of " + Judge.F(HardLimitSeconds(), 0) + " s, then up to 8 s to write the outputs)");
             Console.WriteLine("  - write summary.txt, changes.csv and stretches.csv to " + outDir);
             Console.WriteLine("Only run it on a machine whose desktop nobody is using. Add --yes-real-input to confirm.");
         }
@@ -279,13 +280,20 @@ namespace GameTestDriver
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Button.Exit();
         }
 
-        // The hard limit: whatever happens, the program ends after --seconds + 30 s.
+        // The hard limit in seconds: the walk, 30 s of slack, 2 s, and the calibration budget
+        // (worst case three attempts of 0.4 s + 2 x --calibrate-seconds per image region),
+        // because the limit is measured from the start of the program.
+        private double HardLimitSeconds()
+        {
+            int imageRegions = regions.Count(r => Regions.IsImage(r.Kind));
+            return seconds + 30 + imageRegions * 3 * (0.4 + 2 * calibrateSeconds) + 2;
+        }
+
+        // Whatever happens, the program ends after the hard limit, plus at most 8 s in
+        // which the main thread may still write its outputs.
         private void StartWatchdog()
         {
-            // Measured from the start of the program, so the calibration budget (worst case
-            // three attempts of 0.4 s + 2 x --calibrate-seconds per image region) is added.
-            int imageRegions = regions.Count(r => Regions.IsImage(r.Kind));
-            double limitMs = Clock.Ms + (seconds + 30 + imageRegions * 3 * (0.4 + 2 * calibrateSeconds) + 2) * 1000;
+            double limitMs = Clock.Ms + HardLimitSeconds() * 1000;
             var t = new Thread(() =>
             {
                 while (Clock.Ms < limitMs)

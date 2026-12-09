@@ -3,7 +3,7 @@
 Everything a consuming mod calls, and the rules that make calling it safe.
 The task-oriented walkthroughs are in [RECIPES.md](RECIPES.md); this file is
 the contract. Minor releases are additive, apart from deliberate exceptions that the
-CHANGELOG entry marks as Changed (1.13.0 has some, see
+CHANGELOG entry marks as Changed (1.13.0 and 1.14.0 have some, see
 [the CHANGELOG](../CHANGELOG.md)) - the version each member arrived in
 is in [SOFT-DEPENDENCY.md](SOFT-DEPENDENCY.md), together with the pattern for
 using the library as an optional dependency.
@@ -137,7 +137,7 @@ hold the shared thread while it runs.
 | `FreeCursorWhileShown` | false | Hand the cursor back while this overlay is up and the game is unfocused. |
 | `ClickThroughWhenUnfocused` | false | Let the mouse reach the game while the game is in front - needed for a panel over the middle of the screen; a HUD uses `ClickThroughWhileGameHoldsMouse` instead (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-mouse-stops-turning-the-player)). |
 | `ClickThroughWhileGameHoldsMouse` | false | For an `Interactive` HUD: let the mouse through to the game while the game holds it (cursor locked, the player looking around) and take clicks while the cursor is free. The HUD's counterpart of `ClickThroughWhenUnfocused`, which does nothing for a HUD (see [Click-through at run time](#click-through-at-run-time)). 1.13.0. |
-| `RecoverStuckCursor` | true | For an `Interactive` HUD whose page uses CSS image cursors: when the browser keeps naming a cursor image it has already freed, send it one mouse move just outside the page and one back, so that the pointer shows the page's cursor again. The page sees the pointer leave and come back: one `mouseleave` and one `mouseenter` (on the root element and on the element under the pointer), about a millisecond apart, and one `mousemove` at the same position, roughly 100 to 200 ms after a button release. `false` switches it off. See [The mouse cursor](#the-mouse-cursor). 1.14.0. |
+| `RecoverStuckCursor` | true | For an `Interactive` HUD whose page uses CSS image cursors: when the browser keeps naming a cursor image it has already freed, send it one mouse move just outside the page and one back, so that the pointer shows the page's cursor again. The page sees the pointer leave and come back: one `mouseleave` and one `mouseenter` (on the root element and on the element under the pointer), about a millisecond apart, and one `mousemove` at the same position, roughly 100 to 200 ms after a button release (where it was measured; it can also come while the pointer rests). `false` switches it off. See [The mouse cursor](#the-mouse-cursor). 1.14.0. |
 | `VirtualHosts` | null | Folders served as `https://<host>/`, so the page can load real files (see [RECIPES.md](RECIPES.md#pages-with-real-files)). |
 | `AllowDownloads` | false | Let pages start downloads. Blocked by default, each blocked download one warning naming the URL: a page over a game has no business writing files to the player's disk (see [Downloads](#downloads)). On a pre-2021 runtime downloads stay browser-managed either way, and the log says so. 1.10.0. |
 | `StartHidden` | false | Build the window and load the page, but never show the window until `Show()`. `Ready` and `PageLoaded` arrive while it is hidden; `VisibilityChanged` says nothing until a real transition (see [Starting hidden](#starting-hidden)). 1.13.0. |
@@ -230,18 +230,19 @@ Its `Application.quitting` line followed `OnApplicationQuit` by 18 to
 (45 sessions) and about a second later in a raid (4 sessions). With the
 wait described below that line came later by the length of the wait plus
 1 to 4 ms in the 14 sessions where the second stage ran or the wait ran
-out. In the 19 main-menu sessions with a wait `OnDestroy` followed that
-line by 416 to 485 ms (420 to 562 ms in the 26 without a wait). So dispose in
-`OnDestroy` as before and do not start anything from a quit handler of
-your own. From the quit signal on,
-`WebOverlays.IsAvailable` is false and `Create` returns null, `Show`, `Hide`
-and `Toggle` do nothing, `IsVisible` keeps the value it had until `Dispose`,
-and no event, visibility answer or script result arrives. A null from `Create`
-or a missing answer at that point means the game is quitting: a watchdog on a
-request must not open a fallback then. While the library is stopping it
-also leaves your overlay windows to the operating system instead of
-destroying them: `Dispose()` still frees everything, only the window itself
-goes with the thread a moment later.
+out. In the 19 main-menu sessions with a wait `OnDestroy` followed that line by
+416 to 485 ms (420 to 562 ms in the 26 without a wait). So dispose in
+`OnDestroy` as before and do not start anything from a quit handler of your own.
+In `OnApplicationQuit` the library is not stopping yet, so the silence does not
+cover that handler; what disposing there cost in the test is under "What to do"
+below. From the quit signal on, `WebOverlays.IsAvailable` is false and `Create`
+returns null, `Show`, `Hide` and `Toggle` do nothing, `IsVisible` keeps the
+value it had until `Dispose`, and no event, visibility answer or script result
+arrives. A null from `Create` or a missing answer at that point means the game
+is quitting: a watchdog on a request must not open a fallback then. While the
+library is stopping it also leaves your overlay windows to the operating system
+instead of destroying them: `Dispose()` still frees everything, only the window
+itself goes with the thread a moment later.
 
 What the test showed about the hang. With the released 1.13.0 the game process
 stayed, not responding, after a quit in 5 of 5 test sessions of three layouts,
@@ -259,48 +260,51 @@ overlay that was disposed was the active window and a second overlay
 existed. All overlays in the game test were
 those of the library's own test plugin; no other mod's overlay was run.
 
-What the library does now. When the game announces the quit it waits for
-its overlay thread, for at most two seconds: 250 ms plainly, then in a
-loop that lets Windows deliver the messages other threads SENT to the
-game's thread. It dispatches no posted message and removes none. With
-this version the game ended by itself in 14 of 14 test sessions. That is
-not "the reported hang is cured": 9 of the 14 are main-menu sessions in
-layouts and quit forms that hung 1.13.0 or the build without the wait (7
-with early disposal, 2 with disposal in `OnDestroy`), 1 is a raid session
-with early disposal (no hung control), 2 are two HUDs without a panel (a
-set in which 1.13.0 also ended, 3 of 3, so they show nothing about the
-wait), 1 is the overlay thread put to sleep and 1 a raid without overlays.
-In 7 of them (6 in the main menu, 1 in a raid) the library's result line named
-the second stage, so the overlay thread was still running after the 250 ms; in
-all 7 the mod had disposed its overlays before the quit was announced. The test
-plugin logged three focus callbacks,
-`OnApplicationPause(false)`, `Application.focusChanged(true)` and
-`OnApplicationFocus(true)`, raised from inside the library's handler for
-`Application.quitting`: 259 to 277 ms after the quit was announced in the
-main menu in 6 sessions, and 280 to 317 ms in the one raid session; the
-same three were logged in an eighth such session, with default logging.
-They are consistent with the game's own window procedure running inside
-the quit; the logs do not show which messages were delivered. A
-consumer that disposed early can therefore see its own handlers for
-`OnApplicationPause`, `Application.focusChanged` and `OnApplicationFocus`
-run during the quit, nested in the library's handler for
-`Application.quitting`. Other mods' scripts get the same Unity callbacks;
-that was not observed. In the one session with the thread asleep the
-second stage ran to the bound and no focus callback was logged, so they
-do not come with every second stage. In the 7 main-menu sessions with
-the second stage (6 with the result line, 1 with default logging) the log
-holds no line of level Error, Warning or Fatal after the quit began.
+What the library does now. When the game announces the quit it waits for its
+overlay thread, for at most two seconds: 250 ms plainly, then in a loop that
+lets Windows deliver the messages other threads SENT to the game's thread. It
+dispatches no posted message and removes none. The two seconds bound the
+library's own waiting, checked in steps of at most 5 ms; how long the game's
+window procedure takes for a delivered message is not in the library's hands.
+With 1.14.0 the game ended by itself in 14 of 14 test sessions (the test ran the
+sources of 1.14.0 in a build made before the version number was raised; where
+this file says 1.14.0 about the game test it means that build, see
+[INTERNALS.md](INTERNALS.md#what-was-measured-in-the-running-game)). That is not
+"the reported hang is cured": 9 of the 14 are main-menu sessions in layouts and
+quit forms that hung 1.13.0 or the build without the wait (7 with early
+disposal, 2 with disposal in `OnDestroy`), 1 is a raid session with early
+disposal (no hung control), 2 are two HUDs without a panel (a set in which
+1.13.0 also ended, 3 of 3, so they show nothing about the wait), 1 is the
+overlay thread put to sleep and 1 a raid without overlays. In 7 of them (6 in
+the main menu, 1 in a raid) the library's result line named the second stage, so
+the overlay thread was still running after the 250 ms; in all 7 the mod had
+disposed its overlays before the quit was announced. The test plugin logged
+three focus callbacks, `OnApplicationPause(false)`,
+`Application.focusChanged(true)` and `OnApplicationFocus(true)`, raised from
+inside the library's handler for `Application.quitting`: 259 to 277 ms after the
+quit was announced in the main menu in 6 sessions, and 280 to 317 ms in the one
+raid session; the same three were logged in an eighth such session, with default
+logging. They are consistent with the game's own window procedure running inside
+the quit; the logs do not show which messages were delivered. A consumer that
+disposed early can therefore see its own handlers for `OnApplicationPause`,
+`Application.focusChanged` and `OnApplicationFocus` run during the quit, nested
+in the library's handler for `Application.quitting`. Other mods' scripts get the
+same Unity callbacks; that was not observed. In the one session with the thread
+asleep the second stage ran to the bound and no focus callback was logged, so
+they do not come with every second stage. In the 7 main-menu sessions with the
+second stage (6 with the result line, 1 with default logging) the log holds no
+line of level Error, Warning or Fatal after the quit began.
 
-What to do. With the wait (this version and an early build of it), where the
+What to do. With the wait (1.14.0 and an early build of it), where the
 consumer disposed made no difference in the test sessions to whether the game
 ended; it changed how long the quit took. Disposing in `OnDestroy`, or not at
 all, with the thread not blocked on purpose: the overlay thread was gone within
-5 to 18 ms after the quit was announced in 7 sessions (4 with this version, 3
+5 to 18 ms after the quit was announced in 7 sessions (4 with 1.14.0, 3
 with the early build), the second stage was not entered and no focus callback
 was logged. Disposing before the quit is announced, in `OnApplicationQuit`
 or right before `Application.Quit()`: the quit took about 0.3 s longer and
 the test plugin logged the three focus callbacks, in 13 sessions (8 with
-this version, 5 with the early build; 11 in the main menu, 2 in a raid).
+1.14.0, 5 with the early build; 11 in the main menu, 2 in a raid).
 The game ended in all 13. Windows disposed before the announcement are
 closed the normal way: the build that left its windows to the thread exit
 but had no wait hung in 5 sessions of 5 with early disposal, and in those
@@ -313,13 +317,13 @@ these tests.
 When the wait runs out. The bound only stops the wait. If the overlay
 thread is still running after two seconds the library logs a Warning and
 the rest of the quit follows about two seconds after the announcement
-(2 sessions, one with this version and one with an early build, in which
+(2 sessions, one with 1.14.0 and one with an early build, in which
 the test plugin had put the overlay thread to sleep on purpose: the
 Warning came 2002 and 2001 ms after the quit line, the test plugin's
 `Application.quitting` line 2003 and 2005 ms). It ends no hang by itself:
 a thread that the game's thread cannot free may still keep the process
 alive. In those 2 sessions a thread abort ended the sleep (3134 ms after
-the quit line with this version, about 3.1 s with the early build) and
+the quit line with 1.14.0, about 3.1 s with the early build) and
 the game ended. The library aborts no thread; the abort is taken to be the
 runtime's shutdown. The same sleep also ended without the wait (one
 session each with the build without it and with 1.13.0), so this case says
@@ -771,7 +775,7 @@ certificate per scenario, rows 277-287 (`cert-iframe`):
   the probe's parent inserts the iframe without `src` and sets it from script,
   and the browser starts a navigation to `about:blank` for every iframe
   inserted without a URL, which 1.13.0 refused on every page but a `LoadHtml`
-  one. Since the release after 1.13.0 a frame may always go to `about:blank`
+  one. Since 1.14.0 a frame may always go to `about:blank`
   and `about:srcdoc`, and nothing is logged (rows 288-299; see
   [Frames that load nothing](#frames-that-load-nothing)).
 - As with any accepted certificate, the browser's memory of it is shared (next
@@ -905,10 +909,10 @@ What to expect from the page's side, measured on runtime 158 (rows 130-140 and
   told that the pointer left (or the window was hidden or made
   click-through), that position is no longer where the pointer is, so the
   move back then goes to where the system says the pointer is (and nothing
-  is sent if that is not over the window; row 404, `CC48`). Per
-  onset the wrong cursor still shows for about 100 to 160 ms at the desk (in
-  the game 291 ms at most, below): the recovery ends the state, it does not
-  prevent it.
+  is sent if that is not over the window; row 404, `CC48`). Per onset the wrong
+  cursor still shows for about 100 to 160 ms at the desk (in the game the
+  longest was 291 ms at 60 frames per second and 681 ms in the one walk at 5,
+  below): the recovery ends the state, it does not prevent it.
 - **What the page sees.** The pointer leaves the page and comes back, without
   the player doing it. Counted per recovery (`CC35b`, row 405: five recoveries
   on a staged state, listeners added by the probe for the row and removed
@@ -951,14 +955,15 @@ What to expect from the page's side, measured on runtime 158 (rows 130-140 and
   when the pointer is not over the visible window; while the window is hidden
   or closed or the game is quitting; and with the option off. The bound that
   always holds is the spacing: at most two a second per window. The cap of
-  three is per stuck state, and a state ends with every answer that is not
-  the same freed name, so a browser that falls back into the state after each
-  recovery starts a new one each time. In the measurements that happened only
-  after a new click.
+  three is per stuck state, and a state ends with every new announcement by
+  the browser and with every answer that is not the same freed name, so a
+  browser that falls back into the state after each recovery starts a new one
+  each time. In the measurements that happened only after a new click.
 - **Which pages.** Only a page whose cursor is a handle without a system cursor
   id, and that handle freed. The standard system cursors (`pointer`, `text`,
-  ...) come with an id and are never affected, so a page that uses only them
-  is not affected. It was measured with CSS image cursors (`cursor: url(...)`);
+  ...) come with an id, and the recovery acts only on a name without one, so a
+  page that uses only them is not expected to be affected (not measured for
+  every keyword). It was measured with CSS image cursors (`cursor: url(...)`);
   not measured are the CSS keyword cursors that the browser draws from its own
   bitmaps. The option has an effect only in an interactive HUD, the one window
   in which the library sets the cursor.
@@ -1032,20 +1037,21 @@ length (150 s or 300 s) and in how fast they click.
 
 A stuck episode is the same freed handle named for 500 ms or more. The 431 ms
 run is the spacing at work: a state that came back within 500 ms of a recovery
-waited for the rest of the 500 ms. In the two 300 s fast-click runs on the probe's
-usual page the cursor on screen was the page's in 73.7 and 73.5% of the reads
-with the recovery on (79.1% in the 150 s fast run with image cursors
-everywhere), 44.3 and 58.2% with it off and 34.2% on 1.13.0 (`CCR12`, a measurement that gives the
-browser no grace for its own 22 ms delay, so it does not reach 100% on any
-build). The page counted 19 `mouseleave` for the 19 recoveries and none with
-a button down. The longest stretch of reads in which the cursor on screen was
-not the one the page asks for where the pointer is (`CCR13`, row 390, which
-gives the browser no grace either): with the recovery on 128.2, 155.6, 39.1,
-112.2 and 160.3 ms in the five runs, so at most 160.3 ms; with the option off
-56.7 ms (a run without an episode), 12,047.8 ms and 12,077.3 ms; 1.13.0
-12,265.0 ms. The 12 s are the probe's limit. Without clicks, in 150 s of random movement, there was no
-stuck episode on the final build and none on 1.13.0, and 1.13.0 left the
-pointer without a cursor in 170 samples (see "Nothing hides the cursor").
+waited for the rest of the 500 ms. In the two 300 s fast-click runs on the
+probe's usual page the cursor on screen was the page's in 73.7 and 73.5% of the
+reads with the recovery on (79.1% in the 150 s fast run with image cursors
+everywhere), 44.3 and 58.2% with it off and 34.2% on 1.13.0 (`CCR12`, a
+measurement that gives the browser no grace for its own 22 ms delay, so it does
+not reach 100% on any build). The page counted 19 `mouseleave` for the 19
+recoveries and none with a button down. The longest stretch of reads in which
+the cursor on screen was not the one the page asks for where the pointer is
+(`CCR13`, row 390, which gives the browser no grace either): with the recovery
+on 128.2, 155.6, 39.1, 112.2 and 160.3 ms in the five runs, so the longest was
+160.3 ms; with the option off 56.7 ms (a run without an episode), 12,047.8 ms
+and 12,077.3 ms; 1.13.0 12,265.0 ms. The 12 s are the probe's limit. Without
+clicks, in 150 s of random movement, there was no stuck episode on the final
+build and none on 1.13.0, and 1.13.0 left the pointer without a cursor in 170
+samples (see "Nothing hides the cursor").
 
 The five runs of the first row are from the build before the last one-line
 change to the library (FAULT-TESTS.md describes it); the confirming batch,
@@ -1092,13 +1098,13 @@ press or release, and about walks at 60 frames per second.
   builds had none in 16 walks. Whether a frame was drawn without a pointer
   was not observed.
 - In 16 walks of 150 s with the three builds after 1.13.0 (an earlier local
-  commit, an early build of the wait and this version; this version in 5
+  commit, an early build of the wait and 1.14.0; 1.14.0 in 5
   of them) there was no settled sample with the arrow for an image and no
   reading with a NULL handle. The arrow for an image still appeared in
   unsettled readings of at most 36 ms, about two frames, right after the
   pointer entered an image region. In 3 short walks with the button held,
   each ended by a quit (one with the earlier local commit and disposal in
-  `OnDestroy`, two with this version, one of them with early disposal of
+  `OnDestroy`, two with 1.14.0, one of them with early disposal of
   the HUD and one never disposed), the newer builds matched in every
   settled sample, where 1.13.0 matched in 5.05 % and 16.22 % (2 short
   walks).

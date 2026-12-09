@@ -299,8 +299,15 @@ void Release()
   mod's own signal for leaving - the game world going away, the player
   dying - calls `Hide()`, and `Closed` releases. Without it the cursor request
   outlives the raid.
-- `OnDestroy`: `Dispose()` and release. The library is meant to be silent from
-  the game's quit signal on, so start no work or fallback from a quit handler.
+- `OnDestroy`: `Dispose()` and release. The library is silent from the game's
+  quit signal (`Application.quitting`) on. That signal comes after
+  `OnApplicationQuit`, where the library is not stopping yet: start no work or
+  fallback from a quit handler, and do not dispose there either. With 1.13.0
+  that hung the game in 3 of 3 test sessions, all with a framed panel that had
+  been shown in front of the game and two HUDs. With the wait the game ended
+  in all 13 test sessions (8 with the sources of 1.14.0, 5 with an early build
+  of the wait), but the quit took about 0.3 s longer (see "What to do" in
+  [API.md](API.md#the-types)).
 
 Keep the dialog from showing over the hideout or the menus the same way as any
 HUD (see [What a HUD has to decide for itself](#what-a-hud-has-to-decide-for-itself)),
@@ -342,17 +349,18 @@ anything for a mod that does not use it.
   transparent image cursor: the browser reports it like `none` and the arrow
   shows (`CIR6`). The cursor cannot be hidden over an interactive HUD; image
   cursors with visible pixels work (`CIR1`, `CIR2`). Measured limits: the
-  browser announces a change after about 350 ms with posted mouse moves, and
-  it can go on naming an image it has already freed for a while (the HUD then
-  leaves the image that is on screen, or shows its own copy of it; it does not
-  fall back to the arrow). Since 1.14.0 the library also ends that state by
-  moving the browser's pointer out of the page and back, so after a click your
-  page can see the pointer leave and come back without the player causing it:
-  one `mouseleave` and one `mouseenter` (on the root element and on the
-  element under the pointer), about a millisecond apart, and one `mousemove`
-  at the same position, roughly 100 to 200 ms after a button release. Do not
-  close a menu or tooltip on a `mouseleave` alone: wait a few tens of
-  milliseconds and do nothing if a `mouseenter` has come in meanwhile, or set
+  browser announces a change after about 350 ms with posted mouse moves, and it
+  can go on naming an image it has already freed for a while (the HUD then keeps
+  the image that is on screen, or shows its own copy of it; the arrow shows only
+  when it has no copy of that image). Since 1.14.0 the library also ends that
+  state by moving the browser's pointer out of the page and back, so your page
+  can see the pointer leave and come back without the player causing it (in the
+  measurements after a click; it can also come while the pointer rests): one
+  `mouseleave` and one `mouseenter` (on the root element and on the element
+  under the pointer), about a millisecond apart, and one `mousemove` at the same
+  position, roughly 100 to 200 ms after a button release. Do not close a menu or
+  tooltip on a `mouseleave` alone: wait a few tens of milliseconds and do
+  nothing if a `mouseenter` has come in meanwhile, or set
   `RecoverStuckCursor = false`. See [API.md](API.md#the-mouse-cursor).
 - **Objects over the bridge.** `overlay.send('state', { hp: 80 })` arrives at the
   mod as `{"hp":80}`, and arrays as JSON; before, `[object Object]`, and

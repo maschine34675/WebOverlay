@@ -20,7 +20,8 @@ against newer builds. Place the DLL in `BepInEx/plugins/` by hand.
 ### Config entries (section `Test`)
 
 All are read at once when changed (`SettingChanged`), so they can be set at
-runtime. The three show switches and `Report` are set to false at start.
+runtime. The three show switches, `Report` and `Dispose and quit` are set to
+false at start, and `Stall overlay thread ms` to 0.
 
 | Entry | Default | Effect |
 | --- | --- | --- |

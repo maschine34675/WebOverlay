@@ -15,7 +15,7 @@ every entry below names the version a member arrived in - see
 covered by "additive": a class that implements `IWebOverlay` itself (a test
 double) stops compiling on every minor that adds a member to the interface.
 
-## [Unreleased]
+## [1.14.0]
 
 ### Forge version notes
 
@@ -70,16 +70,17 @@ double) stops compiling on every minor that adds a member to the interface.
   hover chain, whether a `:hover` style is visibly lost between the leave and
   the enter, and in the game a page that reacts to the pair. In the game the
   recovery was on in 7 walks at 60 frames per second (see the first "Fixed"
-  entry on the cursor). It comes roughly 100 to 200 ms after a button release.
-  It is not sent while a mouse button is down, within 50 ms after
-  one went up, more than three times for one stuck state, within 500 ms of the
-  window's last one (so at most two a second per window), when the pointer is
-  not over the visible window, while the window is hidden or closed or the
-  game is quitting, and not with the option off. `RecoverStuckCursor = false`
-  switches it off; the wrong image can then stay until the page's cursor
-  changes again. With **Diagnostics / Log cursor state** on, each recovery
-  writes one line. Rows 378-405; what a mod author can rely on is in
-  [`docs/API.md`](docs/API.md#the-mouse-cursor).
+  entry on the cursor). It comes roughly 100 to 200 ms after a button release;
+  that is where the state was measured, and the library acts on the state
+  itself, with or without a click before it. It is not sent while a mouse button
+  is down, within 50 ms after one went up, more than three times for one stuck
+  state, within 500 ms of the window's last one (so at most two a second per
+  window), when the pointer is not over the visible window, while the window is
+  hidden or closed or the game is quitting, and not with the option off.
+  `RecoverStuckCursor = false` switches it off; the wrong image can then stay
+  until the page's cursor changes again. With **Diagnostics / Log cursor state**
+  on, each recovery writes one line. Rows 378-405; what a mod author can rely on
+  is in [`docs/API.md`](docs/API.md#the-mouse-cursor).
 
 ### Fixed
 
@@ -220,9 +221,10 @@ double) stops compiling on every minor that adds a member to the interface.
   ended in 3 sessions of 3 where 1.13.0 had hung in 2 of 2; the game still
   hung in 5 sessions of 5 when the mod disposed before the quit was
   announced, which the next entry covers), and the thread abort at process
-  exit is meant to mark the host as stopping as well. With
-  **Diagnostics / Log cursor state** on, the log names each of these signals
-  and how long the overlay thread's teardown took.
+  exit is meant to mark the host as stopping as well. With **Diagnostics / Log
+  cursor state** on, the log names the two Unity signals (`Application.quitting`
+  and the plugin's `OnDestroy`) and how long the overlay thread's teardown took;
+  the catch for the thread abort writes no line.
   Measured with the new probe mode `shutdown-owner-blocked`, a stand-in game
   window that calls `Shutdown()` and then waits for the overlay thread without
   dispatching: the overlay thread now ends in 9-45 ms in the layouts that held
@@ -269,7 +271,14 @@ double) stops compiling on every minor that adds a member to the interface.
   posted message), which is what freed the stuck thread of the desk probe's
   stand-in. There is at most one such wait per process, and nothing is aborted
   or interrupted. With **Diagnostics / Log cursor state** on, the log says how
-  the wait ended; a Warning appears only when the two seconds ran out.
+  the wait ended; the wait itself writes a Warning only when the two seconds ran
+  out. The bound is checked between steps of at most 5 ms, so a wait that runs
+  out can read a few milliseconds more than two seconds: the desk probe read
+  2005 ms (below). In the game test the Warning's own text read 2000 ms, and the
+  line came 2002 ms after the quit line because the wait starts 0 to 3 ms after
+  it. The bound limits the library's own waiting only: how long the game's
+  window procedure takes for a delivered message is not in the library's hands
+  (concluded from the code).
   Measured at the desk (probe mode `shutdown-owner-blocked`, a stand-in game
   window on an MTA thread): a stuck thread is freed in the second stage in
   about 267 ms with eight sent activation messages and no posted one, a
@@ -349,8 +358,22 @@ double) stops compiling on every minor that adds a member to the interface.
   Still open: a thread stuck longer than the bound in something that does
   not depend on the game's thread. Rows 413-420.
 
+- Two smaller holes in the shutdown, both concluded from the code and not
+  seen in a test. A stop that arrived while the overlay thread was starting
+  could be lost: the thread set its own running flag when it began, and that
+  write could land after the stop had cleared the flag without the thread
+  seeing the stop, and the stop could miss the thread's message window while
+  it was being created, so that no wake-up was posted. The flag now starts
+  set and is only ever cleared, and a memory barrier on each side pairs the
+  stop with the creation of the message window. And the plugin's shutdown now
+  runs in a `finally`: when giving the cursor back to the game throws, the
+  overlay thread is stopped and waited for anyway, and a Warning says
+  `giving the cursor back at the quit failed (...)`.
+
 - An image cursor of an interactive HUD turned into the arrow, or stayed on a
-  wrong image, for seconds. Two causes lay on top of each other.
+  wrong image, for seconds. Two causes lay on top of each other (found with
+  the probe at the desk; the game test did not isolate which change removed
+  the arrow).
   The library's part, in 1.13.0: it answered a handle the browser had freed
   with the arrow, and its `SetCursor(NULL)` clear before a handle that was
   already current made the browser name freed handles far more often. Probe,
@@ -369,26 +392,25 @@ double) stops compiling on every minor that adds a member to the interface.
   timed in a player's report. Why the browser does this is not known. With
   real clicks it came about once in 100 to 180 presses of the probe's page
   of image cursors, far more often than a player clicks.
-  What the library does now. The copy as the fallback, unchanged: it tells a
-  live handle from a freed one without changing anything on screen
-  (`SetCursor` on the handle that is already the thread's cursor returns that
-  handle while it lives and NULL once it is freed), and keeps its own copy of
-  the browser's image (`CopyIcon`, destroyed when the next one replaces it and
+  What the library does now. First a copy as the fallback: it tells a live
+  handle from a freed one without changing anything on screen (`SetCursor` on
+  the handle that is already the thread's cursor returns that handle while it
+  lives and NULL once it is freed), and keeps its own copy of the browser's
+  image (`CopyIcon`, destroyed when the browser announces the next cursor and
   when the overlay closes) to show when the handle is freed and no longer on
   screen. A freed handle that is still on screen is left alone, a freed name
-  that comes with a system cursor id gets that system cursor, and only a
-  freed name without a copy of that very handle (never seen alive, or the
-  copy failed) ends at the arrow. `cursor: none` and
-  a fully transparent image still show the arrow, as documented. And the
-  recovery (`OverlayOptions.RecoverStuckCursor`, see "Added"), which ends the
-  state itself: it does not prevent it, so the wrong cursor (the previous
-  image, or the arrow when there is no copy) still shows for about 100 to
-  160 ms per onset (the longest wrong stretch in the five probe runs of the
-  final build with the recovery on was 160.3 ms; with the option off 12 s,
-  the probe's limit; 1.13.0 12.3 s; the game walks below had up to 291 ms
-  with the recovery on). The move back of the recovery goes to where
-  the system says the pointer is once the page was told that the pointer
-  left.
+  that comes with a system cursor id gets that system cursor, and only a freed
+  name without a copy of that very handle (never seen alive, or the copy failed)
+  ends at the arrow. `cursor: none` and a fully transparent image still show the
+  arrow, as documented. And the recovery (`OverlayOptions.RecoverStuckCursor`,
+  see "Added"), which ends the state itself: it does not prevent it, so the
+  wrong cursor (the previous image, or the arrow when there is no copy) still
+  shows for about 100 to 160 ms per onset (the longest wrong stretch in the five
+  probe runs of the final build with the recovery on was 160.3 ms; with the
+  option off 12 s, the probe's limit; 1.13.0 12.3 s; the game walks below had up
+  to 291 ms with the recovery on at 60 frames per second and 681 ms in the one
+  walk at 5). The move back of the recovery goes to where the system says the
+  pointer is once the page was told that the pointer left.
   Measured on a second machine with a real pointer and button, the probe's
   page of image cursors, clicks that press far more often than a player:
   the final build with the recovery on, 5 runs, 4,525 presses, 0 stuck
@@ -465,13 +487,15 @@ double) stops compiling on every minor that adds a member to the interface.
 ### Changed
 
 - The shutdown silence (the library accepts every call and delivers nothing,
-  and raises no `Failed`, `VisibilityChanged` or `Closed`) starts
-  when Unity announces the quit (`Application.quitting`) instead of when the
-  plugin's own `OnDestroy` runs. A quit handler of a mod's own, or an `Update`
-  frame after that signal, finds `Show`, `Hide` and `Post` silent,
+  and raises no `Failed`, `VisibilityChanged` or `Closed`) starts when Unity
+  announces the quit (`Application.quitting`) instead of when the plugin's own
+  `OnDestroy` runs. That signal came after `OnApplicationQuit` and before
+  `OnDisable` and `OnDestroy` in all 49 logged sessions of the game test. Code
+  of a mod that runs after it finds `Show`, `Hide` and `Post` silent,
   `WebOverlays.IsAvailable` false and `Create` returning null, and `IsVisible`
-  keeps the value it had. Dispose in `OnDestroy` as before, and do not take a
-  null from `Create` at that point as a reason to open a fallback.
+  keeps the value it had; in `OnApplicationQuit` the library is not stopping
+  yet. Dispose in `OnDestroy` as before, and do not take a null from `Create`
+  after the signal as a reason to open a fallback.
 
 - An interactive HUD whose page uses image cursors can now see the pointer
   leave and come back without the player doing it. The recovery of
@@ -480,17 +504,19 @@ double) stops compiling on every minor that adds a member to the interface.
   one `mouseleave` and one `mouseenter` on the page's root element and on the
   element under the pointer, about a millisecond apart (and `mouseout` and
   `mouseover` on the document, `pointerleave` and `pointerenter` on the root
-  element), followed by one `mousemove` at the same position (probe row 405).
-  It comes roughly 100 to 200 ms after a button release on the HUD, so a page
-  that opens something on click and closes it on `mouseleave`, or restarts a
-  hover animation on `mouseenter`, can notice it. Not measured: a visible
-  `:hover` flicker, elements deeper in the hover chain, and in the game a
-  page that reacts to `mouseleave` and `mouseenter`. In the game on a second
-  machine the recovery was on in 7 walks of 150 s at 60 frames per second,
-  no wrong cursor lasted 500 ms or longer (the longest 291 ms), and one walk
-  of 640 presses logged 5 recoveries. A page that
+  element), followed by one `mousemove` at the same position (probe row 405). It
+  comes roughly 100 to 200 ms after a button release on the HUD (that is where
+  the state was measured; the library acts on the state itself, so it can also
+  come while the pointer rests), so a page that opens something on click and
+  closes it on `mouseleave`, or restarts a hover animation on `mouseenter`, can
+  notice it. Not measured: a visible `:hover` flicker, elements deeper in the
+  hover chain, and in the game a page that reacts to `mouseleave` and
+  `mouseenter`. In the game on a second machine the recovery was on in 7 walks
+  of 150 s at 60 frames per second, no wrong cursor lasted 500 ms or longer (the
+  longest 291 ms), and one walk of 640 presses logged 5 recoveries. A page that
   uses only the standard system cursors (`pointer`, `text` and the like) is
-  not affected: those come with a system id and are never freed. It was
+  not expected to be affected: those come with a system id, and the recovery
+  acts only on a name without one (not measured for every keyword). It was
   measured with CSS image cursors (`cursor: url(...)`) only, not with the
   keyword cursors that the browser draws from its own bitmaps. How often: 19
   recoveries in 4,525 presses of the probe's real-pointer walks of the final
@@ -500,6 +526,15 @@ double) stops compiling on every minor that adds a member to the interface.
   on `mouseleave` do not act at once, wait a few tens of milliseconds and do
   nothing if a `mouseenter` has come in the meantime; see
   [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
+
+- The description of the setting **Diagnostics / Log cursor state** is longer.
+  It now names the lines that are new in 1.14.0 (the game's quit signals with
+  the windows in front and active at that moment, how long the library's own
+  shutdown took, and the line for an interactive HUD that shows its own copy
+  of a cursor image), and it lists the other lines the setting writes: overlay
+  show and hide, window bounds and move requests, certificate decisions,
+  dropped or refused navigations, the cursor-capture state and a few start-up
+  notes.
 
 ### Documentation and probe
 

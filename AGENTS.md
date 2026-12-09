@@ -45,16 +45,16 @@ Read it, copy a template, stop reading documentation.
   self-signed HTTPS server (SPT's) with `AcceptCertificates` and a pin, its origin
   also in `AllowedOrigins`, instead of a loopback proxy; send objects and arrays
   over `overlay.send` as they are (they arrive as JSON text, before 1.13.0 as
-  `[object Object]`); `cursor: url(...)` works in an interactive HUD
-  (in 1.13.0 itself an image cursor could turn into the arrow for seconds and
-  the pointer could vanish for single frames; that is fixed in 1.14.0, so a
-  page that uses image cursors should require that one; after a click the
-  page can see the pointer leave and come back (one `mouseleave` and one
-  `mouseenter`, about a millisecond apart, and one `mousemove` at the same
-  position) from the recovery, and `RecoverStuckCursor = false` switches that
-  off),
-  but `cursor: none` and a fully transparent image cursor show the arrow: the
-  cursor cannot be hidden there.
+  `[object Object]`); `cursor: url(...)` works in an interactive HUD (in 1.13.0
+  itself an image cursor could turn into the arrow for seconds; in the tests for
+  1.14.0 it no longer did, and a wrong image can still show for a moment, so a
+  page that uses image cursors should require 1.14.0; after a click, or while
+  the pointer rests, the page can see the pointer leave and come back (one
+  `mouseleave` and one `mouseenter`, about a millisecond apart, and one
+  `mousemove` at the same position) from the recovery, and
+  `RecoverStuckCursor = false` switches that off), but `cursor: none` and a
+  fully transparent image cursor show the arrow: the cursor cannot be hidden
+  there.
 - Poll hotkeys with `Input.GetKeyDown` plus your own modifier check.
   BepInEx's `KeyboardShortcut.IsDown` blocks while any unrelated key is
   held - walking included.
@@ -125,12 +125,18 @@ Read it, copy a template, stop reading documentation.
 - Never wait for a visibility answer or a script result in `OnDestroy`, and
   never fall back on a `TryPost` that answered false. During shutdown the
   library accepts everything and delivers nothing - by design, so no fallback
-  window pops up while the game quits. Dispose and leave. The silence is
-  meant to start at the game's quit signal (`Application.quitting`), earlier
-  than the library's own `OnDestroy`, so do not start anything from a quit
-  handler of your own or from Update frames after it: `Create` returns null
-  and `IsAvailable` is false by then, and that is the quit, not a reason for a
-  fallback.
+  window pops up while the game quits. Dispose and leave. The silence starts at
+  the game's quit signal (`Application.quitting`), earlier than the library's
+  own `OnDestroy`: from then on `Create` returns null and `IsAvailable` is
+  false, and that is the quit, not a reason for a fallback. `OnApplicationQuit`
+  comes before that signal and the library is not stopping there yet, so start
+  nothing in a quit handler of your own and dispose in `OnDestroy`, not earlier.
+  In the game test the game ended in all 13 sessions with earlier disposal and
+  the wait (8 with the sources of 1.14.0, 5 with an early build of the wait),
+  but the quit took about 0.3 s longer and the test plugin logged three Unity
+  focus callbacks while the library's quit handler ran; with 1.13.0 it hung the
+  game in 3 of 3 test sessions, all with a framed panel that had been shown in
+  front of the game and two HUDs (`docs/API.md`, "What to do").
 - Never post in a loop faster than the library's overlay thread drains -
   about 9,600 commands a second. Each overlay has a share of the command
   queue (1,024 waiting commands); past it your commands are dropped with a

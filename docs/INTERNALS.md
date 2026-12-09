@@ -499,8 +499,9 @@ similar.
   visibly lost in between (whether a frame is drawn between the leave and the
   enter), CSS cursor keywords that the browser draws from its own bitmaps,
   and a page that reacts to the leave and the enter in the game; the
-  standard system cursors come with an id and are never affected, so a page
-  that uses only those is not affected. The names: the private fields
+  standard system cursors come with an id, and the recovery acts only on a
+  name without one, so a page that uses only those is not expected to be
+  affected (not measured for every keyword). The names: the private fields
   `currentCursor`, `cursorChanges` and `compositionController` keep their
   names and meaning, because consumers were promised that. The three
   counters the probe reads (`cursorFreedNames`, `cursorCopiesShown`,
@@ -605,7 +606,7 @@ shows a dark background after a Windows update, suspect the runtime first.
 
 ## What was measured in the running game
 
-This is the full account of the one test of this version in the running
+This is the full account of the one test of 1.14.0 in the running
 game. It was done on 2026-12-09 on a second machine: driven remotely, its
 display reached through a virtual display adapter, 1920 x 1080 at 60 Hz. The
 rows and the probe cited elsewhere in this document are desk measurements
@@ -621,9 +622,11 @@ cursor fixes and the recovery but no wait; and the final sources of this
 version, which add the wait. An earlier build of the same wait was run in 9
 quit sessions, in all of which the game ended, and behaved alike. Every build
 logs the same version line, so the builds were told apart by the hash of the
-library file. In the sessions before the test plugin logged that hash the
-build rests on the test plugin's ready line, on the wording of the library's
-own lines and on the notes of the run.
+library file. In the sessions before the test plugin logged that hash the build
+rests on the test plugin's ready line, on the wording of the library's own lines
+and on the notes of the run. The file released as 1.14.0 was built after the
+test, from the same code with the version number raised; the tested files all
+logged 1.13.0, and the released file is not part of these measurements.
 
 ### The quit
 
@@ -948,7 +951,7 @@ action, a different line).
 
 *How the wait relates to simpler designs.* Two simpler designs were
 considered: a wait that pumps and dispatches in `OnDestroy`, and leaving the
-windows alone. This version does the second in substance since the stopping
+windows alone. The library does the second in substance since the stopping
 rule: once the stop is announced the windows are left to the thread exit.
 With the build that has the stopping rule and no wait, the game still hung
 in 5 of 5 sessions in which the mod disposed its overlays before the quit

@@ -171,9 +171,11 @@ namespace GameTestDriver
         }
 
         // What the system itself holds for the left button, whoever pressed it. SendInput
-        // reports success for an event that is then dropped (the window under the pointer
-        // belongs to a process of higher integrity), so the count of sent releases is not
-        // proof that the button is up.
+        // can report success for an event that does not arrive: it does not say when an
+        // event is blocked because the target belongs to a process of higher integrity.
+        // A lost release was seen once in the game test; that cause is likely there and
+        // was not measured. So the count of sent releases is not proof that the button
+        // is up.
         internal static bool LeftIsDown()
         {
             return (GetAsyncKeyState(1) & 0x8000) != 0; // VK_LBUTTON

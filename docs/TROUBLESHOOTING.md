@@ -133,8 +133,10 @@ last change of region, press or release. In the same two walks the driver read
 the system's cursor handle as none, with the cursor's showing flag clear, 89 and
 105 times, each reading at most 2.6 ms; whether a frame was drawn without a
 pointer was not observed. In the 16 walks of 150 s at 60 frames per second with
-this version and two earlier builds (this version in 5 of them) there was no
-settled sample with the arrow for an image and no empty reading; right after the
+1.14.0 and two earlier builds (1.14.0 in 5 of them; the test ran the sources of
+1.14.0 in a build made before the version number was raised, and that build is
+what "1.14.0" means in the accounts of the game test) there was no settled
+sample with the arrow for an image and no empty reading; right after the
 pointer entered an image region, unsettled readings still showed the arrow for
 at most 36 ms. Which single change removed the two was not isolated. Update
 before looking further. Hiding and showing the HUD again while the cursor is
@@ -153,18 +155,18 @@ and does not prevent it:
   nothing. The library notices when that has lasted 100 ms and sends the browser
   a mouse move outside the page and one back (the recovery, option
   `RecoverStuckCursor`, on by default). What you see: the previous image for
-  about 100 to 160 ms, up to about 430 ms once in the measurements with the
-  probe at the desk, when the state comes back within half a second of a
-  recovery, then the page's cursor. In the game, with the option on, no wrong
-  cursor lasted 500 ms or longer in 7 walks of 150 s at 60 frames per second;
-  two of them had stretches of 150 to 499 ms (three in all), the longest 291 ms.
-  In one walk of 90 s with the game throttled to 5 frames per second (the option
-  on by the notes of the run), two wrong cursors lasted 500 ms or longer, up to
-  681 ms. With the option off the previous image stayed until the pointer moved
-  to another area (up to the test driver's limit of 12 s) in 6 of 9 walks.
-  1.13.0 showed the arrow instead of an image for up to 2.5 s in the walks of
-  150 s, and with the button held for up to 3.8 s (see above). A cursor that is
-  wrong for much longer than these figures with the option on is worth a report.
+  about 100 to 160 ms in the measurements with the probe at the desk (the
+  longest in five runs was 160 ms), then the page's cursor. In the game, with
+  the option on, no wrong cursor lasted 500 ms or longer in 7 walks of 150 s at
+  60 frames per second; two of them had stretches of 150 to 499 ms (three in
+  all), the longest 291 ms. In one walk of 90 s with the game throttled to 5
+  frames per second (the option on by the notes of the run), two wrong cursors
+  lasted 500 ms or longer, up to 681 ms. With the option off the previous image
+  stayed until the pointer moved to another area (up to the test driver's limit
+  of 12 s) in 6 of 9 walks. 1.13.0 showed the arrow instead of an image for up
+  to 2.5 s in the walks of 150 s, and with the button held for up to 3.8 s (see
+  above). A cursor that is wrong for much longer than these figures with the
+  option on is worth a report.
 - **`cursor: none` and a fully transparent image show the arrow.** The cursor
   cannot be hidden over an interactive HUD, see the API chapter for why.
 - **The cursor is the game's, not the page's, while click-through is on, the
@@ -172,28 +174,28 @@ and does not prevent it:
   click-through is switched off with the pointer resting over the HUD, the
   cursor stays what the window underneath had set until the pointer moves.
 
-**My page sees `mouseleave` although the pointer did not leave**, or a menu
-or tooltip closes right after a click on the HUD, or a hover animation
-restarts a moment after a click. That is the recovery: it moves the browser's
-pointer out of the page and back, and the page sees one `mouseleave` and one
-`mouseenter` on the root element and on the element under the pointer, about a
-millisecond apart (measured: 0.4 to 1.2 ms in ten pairs), also `mouseout` and
-`mouseover` on the document, `pointerleave` and `pointerenter` on the root
-element, and one `mousemove` at the same position (none for the point outside
-the page), roughly 100 to 200 ms after a button release (all of this measured
-with the probe at the desk). It was not measured
-whether a `:hover` style is visibly lost between the leave and the enter, nor
-what elements deeper in the hover chain see. It only
-happens in an interactive HUD, and only when the browser names a cursor without
-a system cursor id (a page that uses only the standard system cursors is not
-affected; it was measured with CSS image cursors, not with the keyword cursors
-the browser draws from its own bitmaps). It is rare: 19 times in 4,525
-presses of a probe at the desk that clicks far more often than a player. In
-the game the recovery was sent 0 to 8 times per run of 150 s (0, 0, 0, 5, 6
-and 8 in the six runs with a log), with a test page that has two image
-cursors; no page that reacts to `mouseleave` was tried there.
-Confirm it with **Diagnostics / Log cursor state** on: every recovery writes
-one line,
+**My page sees `mouseleave` although the pointer did not leave**, or a menu or
+tooltip closes right after a click on the HUD, or a hover animation restarts a
+moment after a click. That is the recovery: it moves the browser's pointer out
+of the page and back, and the page sees one `mouseleave` and one `mouseenter` on
+the root element and on the element under the pointer, about a millisecond apart
+(measured: 0.4 to 1.2 ms in ten pairs), also `mouseout` and `mouseover` on the
+document, `pointerleave` and `pointerenter` on the root element, and one
+`mousemove` at the same position (none for the point outside the page), roughly
+100 to 200 ms after a button release (all of this measured with the probe at the
+desk; the library acts on the state itself, so the pair can also come while the
+pointer rests). It was not measured whether a `:hover` style is visibly lost
+between the leave and the enter, nor what elements deeper in the hover chain
+see. It only happens in an interactive HUD, and only when the browser names a
+cursor without a system cursor id (a page that uses only the standard system
+cursors is not expected to be affected: those come with an id, and the recovery
+acts only on a name without one; it was measured with CSS image cursors, not
+with the keyword cursors the browser draws from its own bitmaps). It is rare: 19
+times in 4,525 presses of a probe at the desk that clicks far more often than a
+player. In the game the recovery was sent 0 to 8 times per run of 150 s (0, 0,
+0, 5, 6 and 8 in the six runs with a log), with a test page that has two image
+cursors; no page that reacts to `mouseleave` was tried there. Confirm it with
+**Diagnostics / Log cursor state** on: every recovery writes one line,
 
 > overlay 'title': the browser has named a freed cursor for 112 ms; sending a mouse move outside the page and back (attempt 1 of 3). The page sees a mouseleave and a mouseenter.
 
@@ -383,7 +385,7 @@ the wait is interrupted):
 - `the overlay thread's teardown took N ms (stopping=True).`
 - `the overlay thread ended N ms after the quit was announced.` is the
   normal line: the thread was gone within 250 ms. It read 5 to 18 ms in 7
-  test sessions (4 with this version, 3 with an early build of the wait).
+  test sessions (4 with 1.14.0, 3 with an early build of the wait).
 - `the overlay thread ended N ms after the quit was announced, in the stage
   that lets the messages sent to the game's thread through (K wake-ups for a
   message).` means the thread was still running after 250 ms and ended in

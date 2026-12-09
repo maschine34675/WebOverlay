@@ -56,5 +56,5 @@
   </ItemGroup>
 
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
-  <!-- No deploy step: the built DLL is copied into the game folder by the test driver, never by the build. -->
+  <!-- No deploy step: the build copies nothing into a game folder. Place the DLL in BepInEx/plugins/ by hand. -->
 </Project>

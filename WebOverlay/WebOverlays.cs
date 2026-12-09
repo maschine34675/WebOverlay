@@ -714,7 +714,13 @@ namespace WebOverlay
         /// page asked for instead of an older image or the arrow. Measured
         /// after a button release that coincides with the pointer crossing to
         /// another cursor region; without this the wrong cursor can stay for
-        /// seconds.
+        /// seconds. The recovery is there to end that state, it does not
+        /// prevent it: a wrong image can still show for a moment. Measured
+        /// with the recovery on: about 100 to 160 ms per onset at the desk
+        /// (the longest in five runs was 160 ms); in the game test the
+        /// longest was 291 ms in 7 walks at 60 frames per second and 681 ms
+        /// in the one walk at 5 frames per second (where the setting rests on
+        /// notes). These are measurements, not bounds.
         ///
         /// The cost: at that moment the page sees the pointer leave and come
         /// back. Counted on a test page per recovery: one <c>mouseleave</c>
@@ -728,14 +734,19 @@ namespace WebOverlay
         /// comes roughly 100 to 200 ms after a button release, or while the
         /// pointer rests, so a handler that closes something on leave can
         /// wait a few tens of milliseconds and do nothing if the enter has
-        /// come. At most three such pairs are sent for one run of freed
-        /// names, never two within 500 ms, none while a mouse button is held
-        /// and none within 50 ms after one was released. Only pages with
-        /// image cursors are expected to be affected: a system cursor is not
-        /// freed, and a page that uses only system cursors is not expected to
-        /// see this (not measured for every keyword). With false the cursor
-        /// can stay on the previous image until the page's cursor changes
-        /// again. On by default; only meaningful for an
+        /// come. Never two such pairs are sent within 500 ms, so at most two
+        /// a second per window; that is the bound that always holds. At most
+        /// three are sent for one stuck state, and a state ends with every new
+        /// announcement by the browser and with every answer that is not the
+        /// same freed name, so a browser that fell back into the state after
+        /// each pair would start a new one each time (in the measurements
+        /// that happened only after a new click). None is sent while a mouse
+        /// button is held and none within 50 ms after one was released. Only
+        /// pages with image cursors are expected to be affected: a system
+        /// cursor is not freed, and a page that uses only system cursors is
+        /// not expected to see this (not measured for every keyword). With
+        /// false the cursor can stay on the previous image until the page's
+        /// cursor changes again. On by default; only meaningful for an
         /// <see cref="Interactive"/> window. Arrived in 1.14.0.
         /// </summary>
         public bool RecoverStuckCursor { get; set; } = true;

@@ -106,11 +106,17 @@ namespace WebOverlay
             if (OverlayHost.GameWindow == IntPtr.Zero)
                 this.Logger.LogWarning("the game window was not found; overlays will be unparented.");
 
-            // Unity raises this once the quit is certain. Measured in the game,
-            // all on the main thread in one frame: wantsToQuit, then
-            // OnApplicationQuit 3 to 16 ms later, then this event 18 to 43 ms
-            // after that, and OnDestroy 420 to 562 ms later in the main menu
-            // and more than a second later in a raid.
+            // Unity's scripting reference points to this as the guaranteed quit
+            // event (on its wantsToQuit page). That no quit is called off after
+            // it was not tested here: no quit was called off in the tests.
+            // Measured in the game, all on the main thread in one frame:
+            // wantsToQuit, then OnApplicationQuit 3 to 17 ms later in the main
+            // menu (17 to 39 ms in a raid), then this handler 17 to 41 ms after
+            // that in the main menu (26 to 38 ms in a raid). The handlers
+            // subscribed after this one follow at once in a build without the
+            // wait, and later by the length of the wait in stop(). OnDestroy
+            // came 416 to 562 ms after the test plugin's handler in the main
+            // menu and about 0.95 to 1.25 s after it in a raid.
             // So a consumer that disposes in OnDestroy finds the library
             // stopping already. One that disposes earlier (OnApplicationQuit,
             // or Dispose() and Quit() in the same frame) can leave the overlay
@@ -427,8 +433,10 @@ namespace WebOverlay
         /// is safe to run twice: Update and LateUpdate do nothing once
         /// <c>stopped</c> is set, so the cursor is not asked for again and the
         /// second run finds nothing to give back, and the wait below happens
-        /// once per process. Application.quitting is raised only for a quit
-        /// that will happen, which is why <c>stopped</c> is never reset.
+        /// once per process. Unity's scripting reference points to
+        /// Application.quitting as the guaranteed quit event, which is why
+        /// <c>stopped</c> is never reset; a quit called off after it was not
+        /// seen and not tested.
         /// The last step waits, with a bound, for the overlay thread to end:
         /// a thread still inside a window call that needs this one (destroying
         /// the active overlay window hands the activation to the game's

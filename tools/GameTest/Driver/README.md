@@ -13,7 +13,7 @@ pointer for minutes and, with `--clicks`, presses the real left button.
 
 ## Build
 
-    dotnet build tools/GameTest/Driver/GameTestDriver.csproj -c Release -p:DeployToSpt=false "-p:SptRoot=D:/SPT41" -v q -nologo
+    dotnet build tools/GameTest/Driver/GameTestDriver.csproj -c Release -v q -nologo
 
 Output: `tools/GameTest/Driver/bin/Release/net472/` (`GameTestDriver.exe` and its `.config`).
 Copy the folder as it is; the test machine needs only .NET Framework 4.8. The project has no
@@ -49,12 +49,13 @@ invariant culture.
 - `clicklag`: a control that needs no overlay. The program shows a small window of its own
   (220x120, topmost, never activated, by default at 1640,900), moves the pointer into it and
   presses and releases the real left button only while the window under the pointer is that
-  window. It writes `summary.txt` (`move-lag-ms`, `press-lag-ms`, `release-lag-ms`, each with
-  n, median, mean, p95 and max: the time from the input call to the message in the window) and
-  `clicks.csv`. It tells whether a slow press is a property of the machine or of the overlay
-  window: at 60 and at 5 frames per second of the game the press lag of this window was the
-  same (median 16.7 ms in both runs), while presses on an overlay window the game owns
-  followed the game's frames.
+  window. That check is its only one: it does not use the guard of `harvest` and has no
+  watchdog, and it ends after `--seconds`. It writes `summary.txt` (`move-lag-ms`,
+  `press-lag-ms`, `release-lag-ms`, each with n, median, mean, p95 and max: the time from the
+  input call to the message in the window) and `clicks.csv`. It tells whether a slow press is
+  a property of the machine or of the overlay window: at 60 and at 5 frames per second of the
+  game the press lag of this window was the same (median 16.7 ms in both runs), while presses
+  on an overlay window the game owns followed the game's frames.
 
 ### Regions
 
@@ -122,8 +123,9 @@ immediately before the action (`Guard.cs`, checked by `selftest`).
   no other input flag at all.
 - The button is released on every way out: normal end, exception, Ctrl+C
   (`Console.CancelKeyPress`), console close (`SetConsoleCtrlHandler`), process exit, unhandled
-  exception, and a `try/finally` around the run. A hard time limit of `--seconds` + 30 s ends
-  the program whatever happens (exit 5).
+  exception, and a `try/finally` around the run. A hard time limit ends the program whatever
+  happens (exit 5): `--seconds` + 32 s plus the calibration budget, see "Watchdog" in the
+  notes at the end.
 
 Limits: a check and the press that follows are two calls, so a window that appears between
 them in the microseconds in between is not caught (the next tick's check would stop the run).
@@ -134,13 +136,15 @@ the mouse or switches windows during a run will be fought by the pointer, and th
 changes are only reported afterwards. The process name and title are taken from the command
 line; the tool trusts that they name a window of this library, and checks only the class.
 
-A release can be lost. `SendInput` reports success for an event that Windows then drops when
-the window under the pointer belongs to a process of higher integrity. That happened once: the
-game hung at its quit while the button was held, Windows put its window for a program that does
-not respond over the game, the guard stopped the run and sent the release, and the system kept
-the left button as down (`releases` equal to `presses`, `release-failures: 0`). The summary now
-says so in `left-button-down-in-the-system-at-the-end`. `clicklag --seconds 3` on its own
-window lets the button go again; check with `GetAsyncKeyState` afterwards.
+A release can be lost: `SendInput` reports success and the system still holds the button. That
+happened once: the game hung at its quit while the button was held, Windows put its window for
+a program that does not respond over the game, the guard stopped the run and sent the release,
+and the system kept the left button as down (`releases` equal to `presses`,
+`release-failures: 0`). Why was not measured. A likely explanation is that the release was
+dropped at that window: `SendInput` does not report an event that is blocked because the target
+belongs to a process of higher integrity. The summary now says so in
+`left-button-down-in-the-system-at-the-end`. `clicklag --seconds 3` on its own window lets the
+button go again; check with `GetAsyncKeyState` afterwards.
 
 ## Output
 
@@ -235,7 +239,7 @@ fails and the tool exits with 5.
   wrong stretches of 150 to 700 ms on every press; that is not what this tool is for.
 
 - Signatures: a custom cursor is identified by hotspot, bitmap size and a hash of its pixels (`px=`), read again at every change of the handle value and at least every 50 ms. Two image cursors of the same size and hotspot are therefore told apart.
-- Watchdog: the hard limit is `--seconds + 30 s` plus the worst-case calibration budget. When it fires, the main thread is asked to stop and write its outputs first (`ended: watchdog`, exit 5); only after 8 s without that does the process end hard.
+- Watchdog: the hard limit is `--seconds` + 32 s plus the worst-case calibration budget (three attempts of 0.4 s + 2 x `--calibrate-seconds` per image region), counted from the start of the program. When it fires, the main thread is asked to stop and write its outputs first (`ended: watchdog`, exit 5); only after 8 s without that does the process end hard.
 - Sampler health keys: `sample-interval-mean-ms`, `sample-interval-max-ms`, `sample-intervals-over-5ms`, `sample-intervals-over-20ms`. If the mean is well above 2 ms the sampler is too slow for single-frame effects (the timer request may be ignored); read the NULL-handle counts with that in mind. `arrow-for-image-stretches-150ms-or-more` is the meaningful stretch count; the plain count includes the normal answer time after each region change.
 - Freeze: the driver pauses region switching (up to 12 s) only after a settled (120 ms) wrong sample, which differs from the probe (it freezes when the browser names a freed handle). A stuck state shorter than the settle time is cleared by the next move, so the 500 ms count can be lower than the probe's stuck count. `--no-freeze` turns it off.
 - While the button is held, every move also checks that the window under the destination is the target; otherwise the button is released and the run stops with exit 3. After Ctrl+C or console close no further press is sent. If releasing fails, `release-failures` is non-zero and the button stays marked as held for the next attempt. If SendInput refuses the first five presses, the run ends with exit 5.
