@@ -42,6 +42,32 @@ namespace WebOverlay.GameTest
             }
         }
 
+        /// <summary>
+        /// Which file an assembly was loaded from: name, size, SHA-256 and time of
+        /// the last write. Builds of the library that carry the same version
+        /// number can only be told apart in a log by this.
+        /// </summary>
+        internal static string FileIdentity(Assembly assembly)
+        {
+            try
+            {
+                string path = assembly.Location;
+                if (string.IsNullOrEmpty(path))
+                    return "no file (loaded from memory)";
+                var info = new System.IO.FileInfo(path);
+                string hash;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var stream = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                    hash = string.Concat(sha.ComputeHash(stream).Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
+                return info.Name + ", " + info.Length.ToString(CultureInfo.InvariantCulture) + " bytes, sha256 " + hash
+                    + ", written " + info.LastWriteTimeUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+            }
+            catch (Exception ex)
+            {
+                return "unreadable (" + ex.GetType().Name + ")";
+            }
+        }
+
         /// <summary>OverlayOptions.RecoverStuckCursor, when the loaded library has it.</summary>
         internal static PropertyInfo RecoverOption() => typeof(OverlayOptions).GetProperty("RecoverStuckCursor");
 

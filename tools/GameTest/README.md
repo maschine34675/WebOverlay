@@ -27,7 +27,7 @@ runtime. The three show switches and `Report` are set to false at start.
 | `Panel` | false | true creates (first use) and shows the framed window "GameTest panel", 640x420, `FreeCursorWhileShown`; false hides it. |
 | `Hud` | false | true shows the click-through transparent HUD "GameTest hud"; false hides it. |
 | `Cursor hud` | false | true shows the interactive transparent HUD "GameTest cursor" (1200x400 px) with the cursor page; false hides it. |
-| `Recover stuck cursor` | true | `OverlayOptions.RecoverStuckCursor` for the cursor HUD, applied when it is created (reflection). Changing it later changes nothing until the HUD is created again. |
+| `Recover stuck cursor` | true | `OverlayOptions.RecoverStuckCursor` for the cursor HUD, applied when it is created (reflection). Changing it while the cursor HUD exists disposes that HUD and creates it again with the new value, in the same game process. |
 | `Dispose at` | OnDestroy | The quit event at which the overlays are disposed: `OnDestroy`, `OnApplicationQuit`, `Quitting` (`Application.quitting`), `Never`. |
 | `Report` | false | true logs one report and sets itself back to false. |
 | `Stall overlay thread ms` | 0 | A value above 0 makes the library's own thread sleep that long from now (posted through the library's internal queue by reflection) and sets itself back to 0. It stands in for an overlay thread that is busy when the game quits. |
@@ -46,6 +46,11 @@ pressed. The page sends its boxes and `devicePixelRatio` over the channel
 `mousedown`/`mouseup`/`click` per box.
 
 ### Log lines (Info, no manual name prefix)
+
+At start: `WebOverlay game test ready; library <version> ...`, then
+`library file: <name>, <bytes> bytes, sha256 <hash>, written <UTC time>` and the same for
+`test plugin file:`. The library's version number is the same for every build between two
+releases, so the hash is what says which build a session ran.
 
 Quit instrumentation, one line per event, each followed by
 `; frame=<n>; t=<ms since Awake>; thread=<id>; library stopping=<True|False|unknown>`:
@@ -126,8 +131,10 @@ again with that DLL and `-p:OutputPath=bin/ReleaseNew/`.
   was the same.
 - The game's log folder keeps a limited number of session logs (40 on the test machine) and
   a day of testing exceeds it; copy a session's log right after the session.
-- Overlays are created once per game process, so an option that is applied at creation
-  (`Recover stuck cursor`) needs a new game process to change.
+- `Hud`, `Cursor hud` and `Panel` only show and hide an overlay once it exists. An option that
+  is read at creation is applied by creating the overlay again: `Recover stuck cursor` does
+  that for the cursor HUD by itself, which allows both values to be measured in turn in one
+  game process (the browser process and its cursor cache stay the same).
 
 ## Driver
 

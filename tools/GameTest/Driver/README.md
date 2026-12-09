@@ -134,6 +134,14 @@ the mouse or switches windows during a run will be fought by the pointer, and th
 changes are only reported afterwards. The process name and title are taken from the command
 line; the tool trusts that they name a window of this library, and checks only the class.
 
+A release can be lost. `SendInput` reports success for an event that Windows then drops when
+the window under the pointer belongs to a process of higher integrity. That happened once: the
+game hung at its quit while the button was held, Windows put its window for a program that does
+not respond over the game, the guard stopped the run and sent the release, and the system kept
+the left button as down (`releases` equal to `presses`, `release-failures: 0`). The summary now
+says so in `left-button-down-in-the-system-at-the-end`. `clicklag --seconds 3` on its own
+window lets the button go again; check with `GetAsyncKeyState` afterwards.
+
 ## Output
 
 `summary.txt` is plain text, one fact per line, each starting with a stable `key: value`.
@@ -156,7 +164,9 @@ Keys (a stable prefix, some followed by an index):
   `exit-code`, `guard-stop-reason`, `error`, `command-line`, `target`, `target-window-rect`,
   `target-client-rect`, `target-ex-style`, `scale`, `region-<n>`, `seed`, `clicks`,
   `freeze-while-wrong`, `walk-start-s`, `walk-ticks`, `freeze-ticks` (ticks in which the pointer
-  stayed because the cursor was wrong), `presses`, `releases` (sent), `presses-skipped`,
+  stayed because the cursor was wrong), `presses`, `releases` (sent),
+  `left-button-down-in-the-system-at-the-end` (what `GetAsyncKeyState` says once the run holds
+  nothing), `presses-skipped`,
   `guard-stops`, `sampler-read-failures`, `samples-total-including-calibration`.
 - Calibration: `calibration` (`ok` or `calibration failed`), `calibration-imageA`,
   `calibration-imageB`, `calibration-note-<n>`, and `judging-rule` (`calibrated signatures` or

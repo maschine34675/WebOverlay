@@ -80,6 +80,7 @@ namespace GameTestDriver
         [DllImport("user32.dll")] internal static extern bool GetCursorInfo(ref CURSORINFO pci);
         [DllImport("user32.dll")] internal static extern bool GetCursorPos(out POINT p);
         [DllImport("user32.dll")] internal static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int vk);
         [DllImport("user32.dll")] internal static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO info);
         [DllImport("user32.dll")] internal static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr name);
         [DllImport("user32.dll")] internal static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
@@ -167,6 +168,15 @@ namespace GameTestDriver
             inputs[0].type = 0; // INPUT_MOUSE
             inputs[0].mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
             return SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT))) == 1;
+        }
+
+        // What the system itself holds for the left button, whoever pressed it. SendInput
+        // reports success for an event that is then dropped (the window under the pointer
+        // belongs to a process of higher integrity), so the count of sent releases is not
+        // proof that the button is up.
+        internal static bool LeftIsDown()
+        {
+            return (GetAsyncKeyState(1) & 0x8000) != 0; // VK_LBUTTON
         }
 
         internal static string ClassOf(IntPtr hwnd)

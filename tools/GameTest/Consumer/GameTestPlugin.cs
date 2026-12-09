@@ -67,7 +67,8 @@ namespace WebOverlay.GameTest
             cursorSwitch = this.Config.Bind("Test", "Cursor hud", false,
                 "True shows the interactive transparent HUD 'GameTest cursor' with the two image cursors; false hides it.");
             recoverSwitch = this.Config.Bind("Test", "Recover stuck cursor", true,
-                "OverlayOptions.RecoverStuckCursor for the cursor HUD, applied when it is created (reflection; a library without the option ignores it).");
+                "OverlayOptions.RecoverStuckCursor for the cursor HUD (reflection; a library without the option ignores it)."
+                + " Read when the HUD is created; changing it while the HUD exists disposes the HUD and creates it again.");
             disposeAt = this.Config.Bind("Test", "Dispose at", DisposeAt.OnDestroy,
                 "The quit event at which the plugin disposes its overlays: OnDestroy, OnApplicationQuit, Quitting (Application.quitting) or Never.");
             reportSwitch = this.Config.Bind("Test", "Report", false,
@@ -91,8 +92,7 @@ namespace WebOverlay.GameTest
             panelSwitch.SettingChanged += (s, e) => react(applyPanel);
             hudSwitch.SettingChanged += (s, e) => react(applyHud);
             cursorSwitch.SettingChanged += (s, e) => react(applyCursorHud);
-            recoverSwitch.SettingChanged += (s, e) => react(() => this.Logger.LogInfo(
-                "Recover stuck cursor is now " + recoverSwitch.Value + "; it applies when the cursor HUD is created."));
+            recoverSwitch.SettingChanged += (s, e) => react(applyRecover);
             reportSwitch.SettingChanged += (s, e) => react(applyReport);
             stallSwitch.SettingChanged += (s, e) => react(applyStall);
             disposeQuitSwitch.SettingChanged += (s, e) => react(applyDisposeAndQuit);
@@ -120,6 +120,9 @@ namespace WebOverlay.GameTest
                     ? "the library has OverlayOptions.RecoverStuckCursor"
                     : "the library has no OverlayOptions.RecoverStuckCursor")
                 + "; OverlayHost.Stopping reads " + QuitTrace.LibraryStopping() + ".");
+            // The version number does not tell two builds of the library apart; the file does.
+            this.Logger.LogInfo("library file: " + LibraryReflection.FileIdentity(typeof(WebOverlays).Assembly));
+            this.Logger.LogInfo("test plugin file: " + LibraryReflection.FileIdentity(typeof(GameTestPlugin).Assembly));
         }
 
         // A handler that arrives on another thread (a config file reload) is
@@ -221,6 +224,37 @@ namespace WebOverlay.GameTest
             hud = created;
             wire(created, HudTitle, null);
             created.LoadHtml(HudPage);
+        }
+
+        // The library reads the option when an overlay is created. An existing
+        // cursor HUD is therefore disposed and made anew, so that both values can
+        // be compared in one game process (one browser process, one cursor cache).
+        private void applyRecover()
+        {
+            if (cursorHud == null)
+            {
+                this.Logger.LogInfo("Recover stuck cursor is now " + recoverSwitch.Value
+                    + "; it applies when the cursor HUD is created.");
+                return;
+            }
+
+            if (quitSeen)
+                return;
+            this.Logger.LogInfo("Recover stuck cursor is now " + recoverSwitch.Value
+                + "; disposing the cursor HUD and creating it again with that value.");
+            IWebOverlay old = cursorHud;
+            cursorHud = null;
+            try
+            {
+                old.Dispose();
+            }
+            catch (Exception ex)
+            {
+                this.Logger.LogWarning("Disposing the cursor HUD failed: " + ex.GetType().Name + ": " + ex.Message);
+            }
+
+            if (cursorSwitch.Value)
+                applyCursorHud();
         }
 
         private void applyCursorHud()

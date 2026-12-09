@@ -58,6 +58,19 @@ namespace GameTestDriver
             }
         }
 
+        // For the summary: what the system says about the left button once this program
+        // holds nothing. "True" after a sent release means the release was dropped on its way.
+        public static string SystemStateLine()
+        {
+            bool down = Native.LeftIsDown();
+            return "left-button-down-in-the-system-at-the-end: " + down
+                + (down && !Held
+                    ? " (the release was sent but did not arrive: the window under the pointer took no"
+                      + " injected input, for example the window Windows shows for a program that does"
+                      + " not respond; run clicklag for a few seconds to let the button go)"
+                    : "");
+        }
+
         public static void Exit()
         {
             lock (gate) Exiting = true;
@@ -558,6 +571,7 @@ namespace GameTestDriver
             l.Add("presses: " + Button.Downs);
             l.Add("releases: " + Button.Ups);
             l.Add("release-failures: " + Button.UpFailures);
+            l.Add(Button.SystemStateLine());
             l.Add("presses-skipped: " + skipped);
             l.Add("presses-not-made-pointer-outside-region: " + pressesNotInRegion);
             l.Add("moves-not-taken: " + movesNotTaken + " (the pointer was read back elsewhere right after SetCursorPos)");

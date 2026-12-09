@@ -201,6 +201,7 @@ namespace GameTestDriver
             l.Add(Stats("move-lag-ms", rows.Select(r => r[1])));
             l.Add(Stats("press-lag-ms", rows.Select(r => r[2])));
             l.Add(Stats("release-lag-ms", rows.Select(r => r[3])));
+            l.Add(Button.SystemStateLine());
             File.WriteAllLines(Path.Combine(outDir, "summary.txt"), l);
             var csv = new List<string> { "sent_ms,move_lag_ms,press_lag_ms,release_lag_ms" };
             csv.AddRange(rows.Select(r => string.Join(",", r.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture)))));
