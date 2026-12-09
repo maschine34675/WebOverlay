@@ -259,7 +259,8 @@ nothing of it. `page-replaced <prefix>` runs only the scenarios whose id
 starts with the prefix and judges nothing. No input, no pixels, no
 certificate.
 
-`shutdown-owner-blocked` (rows 327-339, `Round21.cs`) is the game quitting while
+`shutdown-owner-blocked` (rows 327-339, 371-374 and 406-410, `Round21.cs`) is
+the game quitting while
 its window's thread no longer dispatches messages - the state the game's main
 thread is in from `PlayerMainWndProc` on, where the runtime waits for the
 overlay thread without a bound. A stand-in game window on a thread of its own
@@ -269,9 +270,13 @@ the overlay thread to end (3 s, then it dispatches, which a real game does
 not). The result is PASS only when the overlay thread ended while the stand-in
 was not dispatching. Run without arguments it is the whole suite: it starts
 itself once per scenario (the host's stopping state is one way), reads each
-child's `SOBRESULT` line, prints one line per row (`SOB1`... with PASS or FAIL
-and the measured times, `MEASURE` for the two rows that judge nothing) and
-exits with the number of failed rows; `--verbose` also prints every child's
+child's `SOBRESULT` line, prints one line per row (`SOB1`... with PASS, FAIL
+or INCONCLUSIVE and the measured times, `MEASURE` for the three rows that judge
+nothing) and
+a count line, "shutdown-owner-blocked: N rows, F failed", with ", M
+inconclusive" added when M is above 0. The suite prints 20 judged rows and the
+three that judge nothing. It exits with the number of rows that failed or were
+not judged; `--verbose` also prints every child's
 own log, `scenario=SOB3` runs one scenario and prints its measurements. Every
 scenario asserts its precondition before the shutdown - which window is the
 active window of the shared input state (`GetGUIThreadInfo`, from both
@@ -285,12 +290,59 @@ the windows left after the thread ended and the activation messages that
 reached the stand-in (a pending sent message is watched for while it is
 blocked and counts against the row only while the overlay thread still lives,
 `InSendMessage` counts what it receives afterwards, and a `WH_CALLWNDPROC`
-hook names what other programs sent it - on a real desktop the new foreground
-window is asked for its text and its accessibility object, which is reported
-and not judged), a healthy
+hook lists the messages other threads sent the stand-in, each with whether its
+sender waits, and apart from them what the stand-in's own thread sent itself
+while it handled them; on a desktop where an accessibility client runs, the
+new foreground window is asked for its element and its text, which `SOB6`
+reports and does not judge). The hook's `wParam` was measured on the VM and on
+the second machine: it is nonzero for a message another thread sent and zero
+for one the window's own thread sent, the reverse of what the documentation of
+the hook says; that is what is measured on these two systems, not a statement
+about Windows in general. The hook cannot say which thread or process sent a
+message, only "another thread" or "this thread". Until the change that added
+the rows 406-410 the hook read the wrong half, so what `SOB6` printed as what
+other programs sent was the stand-in's own sends; no verdict used it. A healthy
 teardown with a dispatching stand-in, `Dispose()` of the active panel while
 not stopping, and `SetBounds`, `SetShape` and `SetClickThrough` on the active
-panel against a blocked owner. The mode reaches the host by reflection and
+panel against a blocked owner (`SOB13`). While the stand-in is still blocked
+the probe also posts an empty call onto the overlay thread and measures whether
+it runs. `SOB13` FAILS when a change did not reach the window, when the three
+together took longer than 500 ms, when the overlay thread is gone or did not run
+the posted call within 500 ms, or when one of the eight activation messages was
+sent to the stand-in. It is INCONCLUSIVE, which counts in the exit code, when a
+sent message waited for the stand-in and either a message not on a fixed list
+of what other programs ask a window (`WM_NULL`, `WM_GETTEXT`, `WM_GETTEXTLENGTH`,
+`WM_GETOBJECT`, `WM_GETICON`, `CB_GETCOMBOBOXINFO` and the registered message
+`UiaServerConnection_HookMessage`) came from another thread, or nothing was
+delivered that says what waited. Otherwise it PASSES. Five counterproofs run
+the scenario of `SOB13` with one disturbance each and PASS when `SOB13` reads
+that run in the expected way and for the named reason (rows 406-410): `SOB18`,
+another process asks the stand-in for its title length and waits (expected
+PASS); `SOB19`, the overlay thread itself sends the stand-in a message and
+waits (expected FAIL); `SOB20`, another thread of the probe sends an
+application message and waits, and the stand-in sends itself one while it
+answers (expected INCONCLUSIVE); `SOB21`, another process's send ran into its
+own time limit and nothing is delivered (expected INCONCLUSIVE; when messages
+from other threads are delivered in that run the counterproof itself is
+INCONCLUSIVE); `SOB22`, a UI Automation client in another process asks for the
+stand-in's element, name, class name and control type (expected PASS). A
+scenario may start a second process of the probe for this, with the internal
+arguments `send=` and `uia=`; they are not modes to run by hand. Four rows
+are for the cursor code of the same
+release (rows 371-374): `SOB14` times `GetCursor`, `SetCursor`, `CopyIcon` and
+`DestroyIcon` on the overlay thread while the owner is blocked (each must return
+within 100 ms; a `WM_NULL` sent to the stand-in with a limit is the control that
+times out), `SOB14b` records `TrackMouseEvent`, `GetCapture`, `SetCapture` and
+`ReleaseCapture` the same way and judges nothing, `SOB15` shuts down while the
+library's own cursor copy is the thread's cursor and checks that the thread ends
+and the copy is destroyed (it stages the copy with the helper of `cursor-churn`),
+`SOB16` shuts down while the HUD holds the capture (a posted press) and checks
+that the overlay thread ends (the capture window the stand-in sees afterwards
+is reported, not judged), and `SOB17` calls
+`OverlayHost.DescribeInputState()` on the stand-in's thread, idle and while the
+overlay thread sleeps for 1.5 s, and requires it to return within 200 ms (the
+call is the one the quit diagnostics end with; `GetWindowText` on the HUD's
+window from the same thread is the control that waits). The mode reaches the host by reflection and
 tolerates members an older build does not have, so the same probe runs against
 a build from before the change with only the DLL swapped. The VM it was
 written on has no foreground window; the rows judge the active window of the
@@ -299,11 +351,14 @@ second machine with a real desktop the active overlay window also was the
 foreground window, and the verdicts were the same (11 rows and 0 failed with
 the change in four runs, 5 failed before it in two). No
 input of any kind is sent, and every child ends itself (60 s watchdog) even
-when the overlay thread hangs. It does not and cannot run the plugin's
+when the overlay thread hangs. The suite starts these child processes of
+itself, one of them a UI Automation client that only asks the probe's own
+stand-in window, so it is still safe to run unattended. It does not and cannot
+run the plugin's
 `Application.quitting` handler (no Unity in the probe) or the
 `ThreadAbortException` path (CoreCLR has no `Thread.Abort`).
 
-`cursor-churn` (rows 340-362 and 370, `Round22.cs`) is the cursor of an
+`cursor-churn` (rows 340-362, 370, 375, 377-386 and 391-405, `Round22.cs`) is the cursor of an
 interactive HUD while the page changes its CSS image cursor faster than the
 browser keeps the handles it names alive: the browser frees the handle it
 announced when it announces the next one, and can go on naming a freed one for a
@@ -320,7 +375,7 @@ Run without a sub-mode it runs every row that needs no real input, prints one
 line per row with a stable id and `PASS`, `FAIL`, `INCONCLUSIVE` or
 `MEASUREMENT` plus the numbers, and exits with the number of rows that failed
 or could not be judged (a provocation that provoked nothing is not a pass); a
-watchdog ends the process after 15 minutes. The rows:
+watchdog ends the process after 30 minutes. The rows:
 
 - `CC1`-`CC5`: the Win32 facts the library's liveness test rests on, measured
   with cursors the probe creates itself (what `SetCursor` returns for a live and
@@ -339,40 +394,144 @@ watchdog ends the process after 15 minutes. The rows:
   measurement, which also counts how many freed names were the image announced
   last.
 - `CC12` (measurement): the probe cannot destroy the browser's own handle
-  (`DestroyCursor` fails with error 1435), so `CC13`-`CC16` stage the freed
-  handle with a stand-in for the composition controller that names a cursor the
-  probe made, announce it through the library's own `CursorChanged` callback, and
-  destroy it: `CC13` freed and still on screen (left alone), `CC14` freed and
-  gone (the library's copy, checked by hotspot, size and first pixel), `CC15` with
-  a system id (the system cursor), `CC16` the two counters and the one
-  diagnostic line per handle.
+  (`DestroyCursor` fails with error 1435: it belongs to the browser process), so
+  `CC13`-`CC16` stage the freed handle with a stand-in for the composition
+  controller that names a cursor the probe made, announce it through the
+  library's own `CursorChanged` callback, and destroy it: `CC13` freed and still
+  on screen (left alone), `CC14` freed and gone (the library's copy, checked by
+  hotspot, size and first pixel), `CC15` with a system id (the system cursor),
+  `CC16` the two counters and the one diagnostic line per handle. `CC12b`
+  (measurement, row 377) times the two getters on the overlay thread (4,000
+  calls each): a fraction of a microsecond, because they answer from what the
+  client library holds in this process.
 - `CC17`-`CC21`: what must not have changed (pointer, `none`, a transparent
   image, the plain page, a hit-test other than the client area).
 - `CC22`, `CC23`: the natural provocation, the old 1.13.0 sequence in a wrapper
   in a random walk with the pointer frozen while a freed name is met, and the
-  counters over it. How often the browser provokes it is up to the browser:
-  fewer than five freed names make `CC22` `INCONCLUSIVE`, so `CC13` and `CC14`
-  are the proof of the freed handle and `CC22` a second, rarer one.
+  counters over it. The row switches `RecoverStuckCursor` off for its own
+  duration (the recovery would end the state it looks at) and on again after it.
+  How often the browser provokes it is up to the browser: the row is judged
+  only when the wrapper cleared the thread's cursor at least 1,000 times and at
+  least 1,000 answers named an image, otherwise it is `INCONCLUSIVE`, so `CC13`
+  and `CC14` are the proof of the freed handle and `CC22` a second, rarer one.
 - `CC24` (row 370): closing the overlay while the library's copy is the thread's
   cursor destroys the copy and leaves no destroyed cursor selected on the shared
   overlay thread.
+- `CC25`, `CC26` (row 375, sub-mode `capture`): the window that holds the mouse
+  capture shows the page's new cursor at once although the pointer is not over
+  it (a posted press inside, a posted move outside, the hand put on the thread
+  as "the game's", the library's own `CursorChanged` handler run with an
+  announced live image; a control without the press must leave the hand), and a
+  measurement of what the real browser names and announces while the capture is
+  held and the pointer is outside.
+- `CC27`-`CC48` and `CC35b` (rows 378-386 and 391-405, sub-mode `recovery`): the
+  recovery from the browser's stuck state, see below. The sub-mode prints 22 rows,
+  21 judged and 1 MEASUREMENT (before the rows 392-405 were added: 8), and the full
+  mode `cursor-churn` 52 rows, 46 judged and 6 MEASUREMENT (before: 38, with 5).
+  The order of the lines in the output: `CC28`, `CC27`, `CC30`, `CC31`
+  to `CC35`, `CC36`, `CC37`, `CC38`, `CC42`, `CC43`, `CC44`, `CC48`, `CC35b`, `CC45`,
+  `CC46`, `CC47`, `CC39`, `CC40`, `CC41`.
 
-Sub-modes: `win32` (`CC1`-`CC5` alone), `freed` (`CC12`-`CC16`) and
-`walk [--seconds 180] [--seed 31] [--no-freeze]` (the random walk for as long as
-you like, one line of numbers). The mode reaches the library by reflection only
-and tolerates members an older build does not have (the counters, the copy), so
-the same probe runs against a build from before the change with only the DLL
-swapped; the rows that ask for the change then fail, which is the
-counterproof. **On this VM** (no real pointer, no real foreground) the mode has
-been run against both builds; the rows that can only be judged with a real
-display are in `cursor-churn-real`.
+The recovery rows. `CC28` is the control: the provoked walk with the option off
+must show at least one stuck episode, no nudge and no `mouseleave` on the page,
+and without an episode `CC27` cannot be judged. `CC27` is the same walk with the
+option on: no stuck episode, at least one nudge, exactly as many `mouseleave`
+events on the page as nudges, none with a button down. `CC29` is the healthy walk
+(no wrapper) in the full mode: no nudge and no `mouseleave` while freed names
+occur for a moment. `CC30` is a pointer at rest: the probe provokes a stuck name,
+then posts nothing and sends no `WM_SETCURSOR`, and the library's own timer has
+to complete the recovery with exactly one nudge, one `mouseleave` and one
+`mouseenter`. `CC31` calls the library's `nudgeStuckCursor` by reflection right
+after a posted button release (nothing is sent) and 80 ms later (one is sent).
+Which rows depend on chance: `CC22`, `CC27`, `CC28` and `CC30` need the browser
+to get stuck within the walk, which it does on its own schedule, so each can come
+out `INCONCLUSIVE` and the exit code counts that; no false `PASS` or `FAIL` has been seen. `CC32` to
+`CC48` are staged rows (or wired with a stand-in) and do not depend on chance;
+`CC48` is `INCONCLUSIVE` when the real pointer moves during it. A staged row holds the
+overlay thread inside one action of the probe and calls the library's own methods
+by reflection (`noteFreedName` with a made-up freed handle, `clearStuckRecord`,
+`releaseMouseForClickThrough`, and the private fields `stuckLastNudge`,
+`lastButtonUp`, `cursorChanges`, `pointerOver` and `haveMouse`), so no timer and no
+announcement runs between its calls and the times are the probe's own. That
+shows the library's rule exactly: `CC32` that a name that has lasted 90 ms is
+not nudged and one at 130 ms is, `CC33` that nothing is sent with a button down,
+`CC34` that two records are not nudged less than 500 ms apart, `CC35` that a
+nudge is one `mouseleave` and one `mouseenter` on the page's root element.
 
-`cursor-churn-real` (rows 363-369) is the same page under the real pointer
+The rows added by the review of the recovery (ledger rows 392-403 in this order),
+each of which catches a wrong build that the rows before let through: `CC36` at
+most three nudges for one record (the ask 510 ms after the third sends nothing); `CC37` no nudge
+with the pointer not over the window; `CC38` a newer announcement restarts the
+record; `CC39` and `CC40` the library's own wiring, with a stand-in for the
+browser's controller object that names a freed handle (system id 0: the library's
+own timer must nudge once; system id 32649, the hand, named alongside: no nudge),
+the rows that see the chain from `showCursor` to the nudge without a chance
+onset; `CC41` the cursor timer looks at the browser only with the pointer over
+the window; `CC42` and `CC43` click-through and `Hide` end the record; `CC44` the
+nudge's move back lands where the pointer is; `CC45` an announced image that is
+freed at once under a resting pointer: the library's own look 50 ms after the
+announcement must find it, the only row that tells the rest check from the
+100 ms persistence timer; `CC46` the cursor timer is one-shot; `CC47`
+`RecoverStuckCursor = false` given to `WebOverlays.Create` reaches the window's
+own options. `CC48` (row 404) goes with the line that makes `WM_MOUSELEAVE` forget the position: after it the window has forgotten the last position
+it sent to the page, so a recovery that falls due when the pointer is back does
+not send the page to the place the pointer had left (with the real pointer over
+the HUD it also checks that the page's last `mousemove` is where the real pointer
+is). `CC35b` (row 405) is a MEASUREMENT and judges nothing: with listeners that the
+probe adds for the row and removes after it, it counts what five nudges are to the
+page (the events on the root element, on the element under the pointer and on the
+document, the `mousemove`, `:hover` before and after, and the time from the
+root's `mouseleave` to its `mouseenter`). The page of the probe reports its mouse
+moves to the host only while a row asks for it (`window.__pm`, used by `CC44` and
+`CC48`): a message for every move of every walk would be work on the overlay
+thread that those walks did not have when their numbers were measured, and the
+walks are not given extra work.
+
+What the rows cannot see. A staged row shows the library's rule, not that the
+timer, the message loop and the browser work together (`CC27`, `CC30`, `CC39` and
+the real rows do that). Known gaps, no row catches them: a persistence time
+between 91 and 100 ms (`CC32` looks at 90 and 130 ms), a spacing between about
+111 and 530 ms, where no row FAILS (`CC34` looks 110 ms and 530 ms after the
+first nudge; at 300 ms `CC45` and `CC39` come out INCONCLUSIVE, which counts in
+the exit code), a quiet
+time between 1 and 80 ms (`CC31` looks right after the button-up and 80 ms
+later). The rows fix the order of magnitude, not the exact constants. The cap of
+three nudges per record and the 50 ms rest check against the 100 ms timer are
+caught (`CC36`, `CC45`). Not measured: elements deeper in the hover chain than the
+root and the element under the pointer, a visible `:hover` flicker, CSS keyword
+cursors, the game. A build without the recovery has none of those members: its
+staged rows fail with "this build has no recovery", which is the counterproof. A
+renamed counter (`cursorNudges`) makes the staged rows `INCONCLUSIVE`, not `FAIL`
+(a row that cannot be judged counts in the exit code). The table of which wrong
+build fails which row is in [FAULT-TESTS.md](../../docs/FAULT-TESTS.md) (a
+table in the prose before the ledger, and the per-row results in rows 391-405).
+
+Sub-modes: `win32` (`CC1`-`CC5` alone), `freed` (`CC12`, `CC12b`, `CC13`-`CC16`),
+`away` (`CC10`), `close` (`CC24`), `capture` (`CC25`, `CC26`),
+`walk [--seconds 180] [--seed 31] [--no-freeze] [--old-sequence] [--no-recovery] [--bg-image]`
+(the random walk for as long as you like, one line of numbers, `CCW`) and
+`recovery [--leg-seconds 240] [--rest-attempts 12]` (`CC28`, `CC27`, `CC30`,
+`CC31`, `CC32`-`CC48` and `CC35b`, 22 rows, on a window of its own: `--leg-seconds` is the longest a
+leg of the provoked walk may run, in rounds of 30 s, and `--rest-attempts` the
+number of tries `CC30` makes to catch a stuck name). `--no-recovery` creates the
+HUD with `RecoverStuckCursor` off, `--bg-image` gives the plain page area image
+`A` as its cursor so that every cursor is an image, and `--watchdog S` sets the
+watchdog (default 1,800 s for the whole mode, 1,200 s for a sub-mode). The mode
+reaches the library by reflection only and tolerates members an older build does
+not have (the counters, the copy, the option), so the same probe runs against a
+build from before the change with only the DLL swapped; the rows that ask for
+the change then fail, which is the counterproof. **On this VM** (no real pointer,
+no real foreground) the mode has been run against both builds; the rows that can
+only be judged with a real display are in `cursor-churn-real`.
+
+`cursor-churn-real` (rows 363-369, 376 and 387-390) is the same page under the real pointer
 (`SetCursorPos`, `GetCursorInfo` sampled every millisecond from a second
 thread) and is for a person at a desktop that nobody else is using; do not
-start it from a script. It refuses to run without `--yes-real-input`
-(exit 3), and before every move of the pointer it checks that the window under
-the target belongs to the probe, and stops (exit 4) if not. `--harvest N` is a random walk of N seconds (default 150): the
+start it from a script, and not on a machine somebody is working on. It refuses to run without `--yes-real-input`
+(exit 3), and before every move of the pointer and before every press of the
+button it checks that the window under the target belongs to the probe, and
+stops (exit 4) if not. A button the probe holds is let go on every way out, and
+a press is also let go after 700 ms whatever the tick count says. `--harvest N` is a random walk of N seconds (default 150): the
 sampler counts the samples in which the system shows no cursor at all (`CCR1`),
 the walk judges stuck episodes (`CCR2`) and the share of reads in which the
 thread's cursor is the page's (`CCR3`), and the window procedure is spied on
@@ -381,7 +540,30 @@ of what a HUD goes through in a game: hidden and shown again, the pointer
 leaving to another window of the same input queue and coming back,
 click-through on and off. A backdrop window of the probe on the overlay thread
 lies under and beside the HUD, so the pointer only ever moves over windows of the
-probe (`CCR5`-`CCR7`).
+probe (`CCR5`-`CCR7`). `--capture N` runs N captured drags with the real left
+button (`SendInput`): a press on `A`, the pointer moved to the backdrop beside the
+HUD with the button held, the page's script changing the pressed element's
+cursor, the release (`CCR8`, `CCR9`); given alone it is the only part that runs.
+
+The click switches turn the harvest into the provocation that the stuck state
+needs. `--clicks` presses the real left button on an image region with
+probability 1 in `--one-in` (default 12) per 16 ms tick, holds it `--hold-min` to
+`--hold-max` ticks (default 3 to 24), lets it go and takes the next region in the
+tick of the release; the page swaps the two image cursors while an image box is
+pressed. Slow clicks are the defaults; fast ones are `--one-in 3 --hold-min 1
+--hold-max 4`. With clicks the harvest judges `CCR1` and `CCR10` (no stuck
+episode; fewer than 60 presses is `INCONCLUSIVE`), `CCR11` (the page's `mouseleave`
+events equal the library's nudges, none with a button down) and measures `CCR12`
+(the share of reads with the page's cursor, no grace for the browser's delay of
+about 22 ms after a press or a release) and `CCR13` (freed names, the arrow shown
+for an image, the longest wrong stretch). `--bg-image` gives the plain area image
+`A` as its cursor, so that no region has the arrow, and `--no-recovery` creates
+the HUD with `RecoverStuckCursor` off: that is the counterproof, which must show
+stuck episodes. Against 1.13.0, with the DLL swapped, the rows that need the
+recovery print "n/a (this build has no recovery)". The watchdog is the walk, the
+cycles and a margin; `--watchdog S` overrides it. What the real rows prove is
+limited to one machine, one runtime and the probe's page of image cursors, and
+the probe clicks far more often than a player.
 
 `shape-early` is `SetShape` before the window exists (rows 141-146), the way
 `bounds-early` is `SetBounds`: the overlay thread is held so the call really
@@ -394,16 +576,40 @@ visibility from before `Create` without a pause, and the page reports its
 - only queries of the window (`GetWindowRgn`, `IsWindowVisible`,
 `WindowFromPoint`) - and are safe to run unattended.
 
-`hud-clickthrough` is run-time click-through (rows 156-167):
+`hud-clickthrough` is run-time click-through (rows 156-167, 411 and 412):
 `IWebOverlay.SetClickThrough` and `OverlayOptions.ClickThroughWhileGameHoldsMouse`
 on an interactive HUD, with a display-only HUD and a panel as controls. A
 backdrop window sits just below the HUD and "click-through" means that
-`WindowFromPoint` inside the HUD finds the backdrop; the ex-style bits are read
+`WindowFromPoint` inside the HUD finds the backdrop; a row that finds some other
+window names it (handle, class, title, process, rectangle, extended style) and
+lists the visible top-level windows at the point, front first. The backdrop
+lives on a thread of its own that runs a message loop, and is closed with a
+`WM_CLOSE` sent with a 3 s limit. Before, it lived on the probe's main thread,
+which does not dispatch while a mode runs. With that design a stranger window
+was found under the HUD in 4 of 26 runs on the second machine, a window of
+class `Ghost` in the three runs that could name it (row 165 of FAULT-TESTS has
+the counts and what followed; why it showed mostly after a run of
+`shutdown-owner-blocked` was not looked into). The same thread design now
+serves every backdrop or stand-in game window that `glass`, `glass-click`,
+`cube`, `shape`, `shape-guards`, `click-through`, `hud-clickthrough`,
+`hud-clickthrough-real` and the preview create; the backdrop of `cursor-churn`
+lives on the overlay thread and did not change. Section F (rows 411 and 412)
+makes the HUD owned by a stand-in game window that the probe tells the library
+about, as the plugin does: `CT70` an interactive HUD made then is owned by it
+and takes the mouse, `CT71` `SetClickThrough(true)` lets the click find the
+game window, `CT72` `SetClickThrough(false)` takes it back; `CT73` is a
+MEASUREMENT that judges nothing: the same HUD with no owner and no application
+window under the point, where the click finds the browser's own top-level
+window (class `Chrome_WidgetWin_1`, title `about:blank`, at the HUD's rectangle),
+which the library does not create. The mode prints 38 PASS and 1 MEASUREMENT on
+the VM (before section F: 35) and 40 PASS and 1 MEASUREMENT on the second
+machine (before: 37). The ex-style bits are read
 with `GetWindowLongPtr`, the page's hover and pressed state through messages
 posted to the HUD, and the option is driven through the same per-frame pass the
 `click-through` mode uses (`SetCursorCaptured`, `SettleClickThrough`). It sends
 no input of any kind, only queries and posted window messages, and takes the
-foreground only in the panel part, as `click-through` does. The picture rows
+foreground in the panel part, as `click-through` does, and in section F,
+where it brings the stand-in game window to the front. The picture rows
 sample screen pixels, so on a desktop that is not being composited they are
 reported `INCONCLUSIVE` and the mode exits `4` with nothing failed.
 `hud-clickthrough-real` is the same switch under the real mouse (row 168) and is

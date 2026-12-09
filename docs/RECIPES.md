@@ -345,7 +345,15 @@ anything for a mod that does not use it.
   browser announces a change after about 350 ms with posted mouse moves, and
   it can go on naming an image it has already freed for a while (the HUD then
   leaves the image that is on screen, or shows its own copy of it; it does not
-  fall back to the arrow). See [API.md](API.md#the-mouse-cursor).
+  fall back to the arrow). Since 1.14.0 the library also ends that state by
+  moving the browser's pointer out of the page and back, so after a click your
+  page can see the pointer leave and come back without the player causing it:
+  one `mouseleave` and one `mouseenter` (on the root element and on the
+  element under the pointer), about a millisecond apart, and one `mousemove`
+  at the same position, roughly 100 to 200 ms after a button release. Do not
+  close a menu or tooltip on a `mouseleave` alone: wait a few tens of
+  milliseconds and do nothing if a `mouseenter` has come in meanwhile, or set
+  `RecoverStuckCursor = false`. See [API.md](API.md#the-mouse-cursor).
 - **Objects over the bridge.** `overlay.send('state', { hp: 80 })` arrives at the
   mod as `{"hp":80}`, and arrays as JSON; before, `[object Object]`, and
   `1,2,3`. The mod parses it; the page's `overlay.request` payload and a

@@ -24,16 +24,53 @@ double) stops compiling on every minor that adds a member to the interface.
   (`srcdoc`) show their content.
 - An overlay whose page tried to open a link it is not allowed to open now
   keeps working with its mod instead of going quiet.
-- Fixes a case in which the game stayed in the task manager after quitting:
-  an overlay window was the window in front while a second overlay existed.
-  The library no longer waits for the game on the way out. Found and measured
-  with a stand-in game window; the check in the real game is still to come.
-- A HUD whose page uses image cursors (`cursor: url(...)`) no longer shows the
-  arrow for seconds at a time, and the cursor now follows the page while the
-  pointer rests. Measured with posted window messages. The library also never
-  sets a NULL cursor any more, which is what made the pointer vanish for single
-  frames; that is a fact of the code, and its check with a real pointer and the
-  real game is still to come.
+- Fixes the game staying in the task manager after quitting. It could happen
+  when an overlay window was the window in front while a second overlay
+  existed.
+- Custom mouse cursors on a clickable HUD no longer turn into the arrow or
+  stay on a wrong image for seconds, the pointer no longer disappears for a
+  moment, and the cursor follows the page while the mouse rests. To end a
+  stuck cursor the library may move the browser's pointer out of the page and
+  back after a click, so a page with image cursors sees the pointer leave and
+  come back: one `mouseleave` and one `mouseenter` (on the root element and on
+  the element under the pointer), about a millisecond apart, and one
+  `mousemove` at the same position; `OverlayOptions.RecoverStuckCursor = false`
+  switches that off.
+
+### Added
+
+- `OverlayOptions.RecoverStuckCursor` (default `true`; arrived in 1.14.0).
+  For an `Interactive` HUD whose page uses CSS image cursors. After a mouse
+  button release the browser sometimes names a cursor image it has already
+  freed and then announces nothing, so the pointer keeps the wrong image (see
+  the first "Fixed" entry on the cursor). When it has named the same freed
+  handle for 100 ms with nothing newer announced, the library sends it one
+  mouse move to a point just outside the page and one back to where the
+  pointer is, and the browser announces the cursor of the position again.
+  Once the page has been told that the pointer left, the move back goes to
+  where the system says the pointer is, not to the last position the page was
+  sent, and nothing is sent if that is not over the window.
+  **What the page sees:** the pointer leaves the page and comes back. Per
+  recovery the probe counted (`CC35b`, row 405): on the root element one
+  `mouseleave`, one `mouseenter`, one `pointerleave` and one `pointerenter`;
+  on the element under the pointer one `mouseleave` and one `mouseenter`; on
+  the document one `mouseout` and one `mouseover`; and one `mousemove`, at the
+  pointer's position, none for the point outside the page. The element under
+  the pointer matched `:hover` before and after. The `mouseenter` follows the
+  `mouseleave` about a millisecond later (0.4 to 1.2 ms in ten pairs, on a VM
+  and on a second machine). Rows 386 and 388 counted the root element on a
+  staged state and with real clicks. Not measured: elements deeper in the
+  hover chain, whether a `:hover` style is visibly lost between the leave and
+  the enter, the game. It comes roughly 100 to 200 ms after a button release.
+  It is not sent while a mouse button is down, within 50 ms after
+  one went up, more than three times for one stuck state, within 500 ms of the
+  window's last one (so at most two a second per window), when the pointer is
+  not over the visible window, while the window is hidden or closed or the
+  game is quitting, and not with the option off. `RecoverStuckCursor = false`
+  switches it off; the wrong image can then stay until the page's cursor
+  changes again. With **Diagnostics / Log cursor state** on, each recovery
+  writes one line. Rows 378-405; what a mod author can rely on is in
+  [`docs/API.md`](docs/API.md#the-mouse-cursor).
 
 ### Fixed
 
@@ -146,6 +183,7 @@ double) stops compiling on every minor that adds a member to the interface.
   there, one that takes the completion of every refused navigation for a
   replaced page, which `page-refused` catches). Rows 321-326 (row 297
   recorded the defect).
+
 - The game process could stay running after the player quit, for good. When
   the game quit while one overlay window was the active window of the game
   (a shown panel, or a HUD that the game itself had brought to the front) and
@@ -163,11 +201,12 @@ double) stops compiling on every minor that adds a member to the interface.
   its window at once, exactly as before. The plugin also listens to
   `Application.quitting`, so the library is meant to be stopping already when
   a mod disposes its overlays in its own `OnDestroy`, and the thread abort at
-  process exit marks the host as stopping as well. With `Diagnose` on, the log
-  names each of these signals and how long the overlay thread's teardown took.
+  process exit is meant to mark the host as stopping as well. With
+  **Diagnostics / Log cursor state** on, the log names each of these signals
+  and how long the overlay thread's teardown took.
   Measured with the new probe mode `shutdown-owner-blocked`, a stand-in game
   window that calls `Shutdown()` and then waits for the overlay thread without
-  dispatching: the overlay thread now ends in 9-35 ms in the layouts that held
+  dispatching: the overlay thread now ends in 9-45 ms in the layouts that held
   it for the whole 3 s wait before, and the layouts that never hung still end
   in time. On a second machine with a real desktop, where the active overlay
   window also is the foreground window, the same layouts end in 5-15 ms with
@@ -178,11 +217,27 @@ double) stops compiling on every minor that adds a member to the interface.
   the in-game test. A call that has passed its check when the quit arrives
   cannot be stopped. Rows 327-339.
 
-- An image cursor of an interactive HUD turned into the arrow for seconds. The
-  browser can go on naming a cursor handle (`get_Cursor`) after it freed it,
-  until it announces the next change; the library found that handle dead and
-  fell back to the arrow for as long as the browser named it. The library now
-  tells a live handle from a freed one without changing anything on screen
+- An image cursor of an interactive HUD turned into the arrow, or stayed on a
+  wrong image, for seconds. Two causes lay on top of each other.
+  The library's part, in 1.13.0: it answered a handle the browser had freed
+  with the arrow, and its `SetCursor(NULL)` clear before a handle that was
+  already current made the browser name freed handles far more often. Real
+  clicks, 150 s, second machine: 1.13.0 had 11 stuck episodes in each of two
+  runs (251 and 324 presses) and showed the arrow for an image in 5,494 and
+  7,347 of 9,375 reads; the build without the clear and without the recovery
+  had 4 and 1 episodes (192 and 241 presses) and showed it in 133 and 164
+  reads.
+  The browser's part, which remains on every build: after a mouse button
+  release that coincides with the pointer crossing to another cursor region,
+  the browser sometimes announces (`CursorChanged`) an image handle that it
+  frees within a millisecond, and then announces nothing, although
+  `get_Cursor` goes on returning the freed handle. The state ends with the
+  next change of cursor region: 5.9 s, 6.6 s and 12.2 s in a player's
+  session. Why the browser does this is not known. With real clicks it came
+  about once in 100 to 180 presses of the probe's page of image cursors, far
+  more often than a player clicks.
+  What the library does now. The copy as the fallback, unchanged: it tells a
+  live handle from a freed one without changing anything on screen
   (`SetCursor` on the handle that is already the thread's cursor returns that
   handle while it lives and NULL once it is freed), and keeps its own copy of
   the browser's image (`CopyIcon`, destroyed when the next one replaces it and
@@ -190,9 +245,30 @@ double) stops compiling on every minor that adds a member to the interface.
   screen. A freed handle that is still on screen is left alone, a freed name
   that comes with a system cursor id gets that system cursor, and only a
   freed name the library never saw alive ends at the arrow. `cursor: none` and
-  a fully transparent image still show the arrow, as documented. The library
-  counts both cases privately and logs one diagnostic line the first time a
-  copy is shown for a handle. Rows 340-344, 352-361, 370.
+  a fully transparent image still show the arrow, as documented. And the
+  recovery (`OverlayOptions.RecoverStuckCursor`, see "Added"), which ends the
+  state itself: it does not prevent it, so the wrong cursor (the previous
+  image, or the arrow when there is no copy) still shows for about 100 to
+  160 ms per onset (the longest wrong stretch in the five runs of the final
+  build with the recovery on was 160.3 ms; with the option off 12 s, the
+  probe's limit; 1.13.0 12.3 s). The move back of the recovery goes to where
+  the system says the pointer is once the page was told that the pointer
+  left.
+  Measured on a second machine with a real pointer and button, the probe's
+  page of image cursors, clicks that press far more often than a player:
+  the final build with the recovery on, 5 runs, 4,525 presses, 0 stuck
+  episodes (a stuck episode is the same freed handle named for 500 ms or
+  more), 19 recoveries, the longest freed run 112.2 to 112.6 ms in three
+  runs, 431.3 ms in a fourth and 0.0 ms in the fifth, which sent no recovery
+  (the 431 ms: a state that came back within 500 ms of a recovery waited for
+  the rest of the 500 ms); with the option off, 3 runs, 2,318 presses, 18 stuck
+  episodes, the longest 12.0 s (the probe's walk waits at most 12 s, so that
+  is the probe's limit); 1.13.0, 1 run of fast clicks, 2,779 presses, 24 stuck
+  episodes, the longest 12.5 s. The runs differ in length and in how fast
+  they click. Not measured: the game; how often the state begins in real use.
+  The library counts the cases privately (freed names, copies shown,
+  recoveries) and logs one diagnostic line the first time a copy is shown for
+  a handle. Rows 340-344, 352-361, 370, 378-405.
 
 - The pointer vanished for single frames over a HUD with image cursors: the
   library cleared the thread's cursor (`SetCursor(NULL)`) before setting the
@@ -200,7 +276,12 @@ double) stops compiling on every minor that adds a member to the interface.
   either sets a cursor or leaves the current one. A display shows this only
   with a real pointer, so the probe checks that no answer leaves the thread
   without a cursor, and the real-pointer mode reads the cursor 1 ms apart.
-  Rows 346, 350, 363-369.
+  Measured with the real pointer on a second machine, 150 s of random
+  movement: the final build had 0 samples without a cursor (of 687 changes of
+  the shown cursor), 1.13.0 had 170 (281 to 289 in earlier runs); in the 15
+  life cycles of the HUD the final build had 0, 1.13.0 had 40. In every run of
+  the final build, with clicks as well, there were none. Rows 346, 350,
+  363-369.
 
 - The cursor did not follow the page under a resting pointer: the library set
   the browser's cursor only when Windows asked (`WM_SETCURSOR`, which needs a
@@ -209,7 +290,10 @@ double) stops compiling on every minor that adds a member to the interface.
   library now also applies the browser's announcement at once while the
   pointer is over the HUD (or the HUD holds the mouse capture), and does
   nothing when the pointer is elsewhere, the window is hidden or click-through
-  is on. Rows 348-349.
+  is on. With the real pointer: after the HUD was hidden over one image box
+  and shown with the pointer resting where the other is, the cursor followed
+  in 15 of 15 cycles on the final build and in 0 of 15 on 1.13.0 (`CCR5`,
+  step 13). Rows 348-349, 367.
 
 ### Changed
 
@@ -217,8 +301,34 @@ double) stops compiling on every minor that adds a member to the interface.
   and raises no `Failed`, `VisibilityChanged` or `Closed`) is meant to start
   when Unity announces the quit (`Application.quitting`) instead of when the
   plugin's own `OnDestroy` runs. A quit handler of a mod's own, or an `Update`
-  frame after that signal, finds `Show`, `Hide` and `Post` silent. Dispose in
-  `OnDestroy` as before.
+  frame after that signal, finds `Show`, `Hide` and `Post` silent,
+  `WebOverlays.IsAvailable` false and `Create` returning null, and `IsVisible`
+  keeps the value it had. Dispose in `OnDestroy` as before, and do not take a
+  null from `Create` at that point as a reason to open a fallback.
+
+- An interactive HUD whose page uses image cursors can now see the pointer
+  leave and come back without the player doing it. The recovery of
+  `OverlayOptions.RecoverStuckCursor` (see "Added") is on by default, so a mod
+  built against 1.13.0 that only swaps the DLL gets it too. Each recovery is
+  one `mouseleave` and one `mouseenter` on the page's root element and on the
+  element under the pointer, about a millisecond apart (and `mouseout` and
+  `mouseover` on the document, `pointerleave` and `pointerenter` on the root
+  element), followed by one `mousemove` at the same position (probe row 405).
+  It comes roughly 100 to 200 ms after a button release on the HUD, so a page
+  that opens something on click and closes it on `mouseleave`, or restarts a
+  hover animation on `mouseenter`, can notice it. Not measured: a visible
+  `:hover` flicker, elements deeper in the hover chain. A page that
+  uses only the standard system cursors (`pointer`, `text` and the like) is
+  not affected: those come with a system id and are never freed. It was
+  measured with CSS image cursors (`cursor: url(...)`) only, not with the
+  keyword cursors that the browser draws from its own bitmaps. How often: 19
+  recoveries in 4,525 presses of the probe's real-pointer walks of the final
+  build, which click far more often than a player; how often it happens in
+  real use is not known. `RecoverStuckCursor = false` switches it off, and the
+  wrong cursor can then stay for seconds. A page can also tolerate the pair:
+  on `mouseleave` do not act at once, wait a few tens of milliseconds and do
+  nothing if a `mouseenter` has come in the meantime; see
+  [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
 
 ### Documentation and probe
 
@@ -229,19 +339,245 @@ double) stops compiling on every minor that adds a member to the interface.
   under a `LoadHtml` parent and works under a virtual-host parent,
   `overlay.send` from inside the frame does not reach the mod).
 
-- New probe mode `cursor-churn` (rows 340-362 and 370): the Win32 facts the
-  cursor code relies on, and the cursor of an interactive HUD under churn, at
-  once, on a staged freed handle, in a random walk and on close, with posted
-  window messages only. A row that could not be judged counts in the exit code.
+- New probe mode `cursor-churn` (rows 340-362, 370, 375, 377, 378-386 and
+  392-405):
+  the Win32 facts the cursor code relies on, and the cursor of an interactive
+  HUD under churn, at once, on a staged freed handle, in a random walk and on
+  close, with posted window messages only. A row that could not be judged
+  counts in the exit code. Its sub-mode `cursor-churn recovery` (row 391)
+  judges the recovery: a provoked walk with the option on and off, the rules
+  of when a recovery is sent (no button down, 50 ms after a release, 500 ms
+  apart, the persistence time) on staged states, and what the page counts
+  (one `mouseleave` and one `mouseenter` per recovery, in detail in row 405).
+  It was run on the
+  final library, on the 1.13.0 DLL as the counterproof, and against wrong
+  builds of the library (see the next entry). A row that depends on a
+  chance onset can come out INCONCLUSIVE when the walk provokes nothing; the
+  staged rows do not depend on chance.
 
-- New probe mode `cursor-churn-real` (rows 363-369): the same page under the
-  real pointer. It needs real input and refuses to run without
+- Fourteen rows added to `cursor-churn` and to its sub-mode `recovery`
+  (rows 392-405, `CC36` to `CC48` and `CC35b`). Each of `CC36` to `CC48`
+  catches a wrong build that the rows before let through: at most three
+  recoveries for one stuck state (`CC36`), none with the pointer away
+  (`CC37`), a newer announcement
+  restarts the state (`CC38`), the library's own chain from the browser's
+  answer to the recovery without a chance onset (`CC39`), a system cursor is a
+  live answer (`CC40`), the cursor timer reads the browser only with the
+  pointer over the window (`CC41`) and is one-shot (`CC46`), switching
+  click-through on (`CC42`) and `Hide` (`CC43`) clear the state, the move back
+  lands where the pointer is (`CC44`) and, once the page was told that the
+  pointer left, where the system says it is (`CC48`), the rest check of 50 ms
+  for a resting pointer (`CC45`), and `RecoverStuckCursor = false` reaching the
+  window (`CC47`). `CC35b` is a measurement that judges nothing: what one
+  recovery is to the page, counted event by event. The sub-mode now prints 22
+  rows (21 judged and 1 measurement) and the full mode 52 (46 judged and 6
+  measurements); both counts were confirmed by the runs below. Final library
+  (2026-12-09): on the VM the sub-mode had no failure (`CC28` and `CC27`
+  PASS, `CC30` INCONCLUSIVE, exit 1) and the full mode was ALL PASS (46 PASS
+  and 6 measurements, exit 0); on the second machine the sub-mode had no
+  failure (`CC27` INCONCLUSIVE, exit 1) and the full mode none either (43
+  PASS and 6 measurements; `CC29`, `CC28` and `CC27` INCONCLUSIVE, exit 3).
+  In all four runs `CC31` to `CC48` PASS and `CC35b` measures.
+  The wrong builds against the final rows: 26 wrong builds of the library's
+  behaviour, each the final library with one change, were run once on the VM
+  with 30 s legs. Every one fails at least one row, and 25 of them fail a
+  staged row (`CC31` to `CC48`), which does not depend on chance. The
+  exception is the build that ignores `RecoverStuckCursor`: only `CC28`, the
+  control walk with the option off, fails it (the walk made the library nudge
+  twice); no staged row shows that the recovery stays silent with the option
+  off (`CC47` only shows that the option reaches the window). The table is in
+  `docs/FAULT-TESTS.md`, and rows 391-405 give the result per row. The rows
+  fix the order of magnitude of the constants, not the exact values. Changed
+  one at a time on the VM: a persistence time of 90 ms or less fails `CC32`,
+  and one between 91 and 100 ms is not caught (95 ms measured); a spacing of
+  100 ms fails `CC34`, and one of 300 ms fails no row but leaves `CC45` and
+  `CC39` not judged, which counts in the exit code; a quiet time between 1
+  and 80 ms is not caught (30 ms measured), and one above 80 ms leaves `CC31`
+  not judged (120 ms measured). So no row FAILS for a persistence time
+  between 91 and 100 ms, a spacing between about 111 and 530 ms or a quiet
+  time between 1 and 80 ms.
+
+- New probe mode `cursor-churn-real` (rows 363-369, 376 and 387-390): the same
+  page under the real pointer, now also with real clicks (`--clicks`, the
+  order that provokes the browser's stuck cursor), with a captured drag of
+  the real left button (`--capture`, row 376) and with the recovery off
+  (`--no-recovery`). It needs real input and refuses to run without
   `--yes-real-input`; it moves the pointer only after checking that the window
-  under the target belongs to the probe.
+  under the target belongs to the probe. The rows have been run on a second
+  machine, with the final build and with 1.13.0 as the counterproof.
+
+- Four rows added to the probe mode `shutdown-owner-blocked` (371-374,
+  `SOB14` to `SOB17`): cursor and capture calls of the overlay thread against
+  an owner that does not dispatch return within 100 ms, the library's cursor
+  copy and a capture held by the HUD do not keep the thread from ending at
+  `Shutdown`, and `OverlayHost.DescribeInputState` (the quit diagnostics) on
+  the game's thread returns within 200 ms while the overlay thread is busy.
+  With **Diagnostics / Log cursor state** on, the two quit lines now also name
+  the foreground, active, focus and capture window of the game's thread; the
+  call only reads and sends no window message.
 
 - Changed probe mode `cursor-image`: it filters the system's own
   `WM_MOUSELEAVE` after posted moves, which made it fail rows at random, its
   `CI11` checks what it set out to check.
+
+- Changed probe mode `shutdown-owner-blocked` (rows 334, 337 and 406-410).
+  The library did not change; the probe did.
+  The `WH_CALLWNDPROC` hook on the stand-in's thread read the wrong half of
+  what it is told. A separate small program measured it on the VM and on the
+  second machine, with the same result on both: for a message another thread
+  or another process sent the hook's `wParam` is nonzero (and
+  `InSendMessageEx` inside the hook says whether the sender waits: 0x1, or
+  0x2 for `SendNotifyMessage`), and for a message the window's own thread
+  sent itself it is zero. That is the reverse of the documentation of
+  the hook, which says nonzero means sent by the current thread. This is what
+  was measured on these two systems, not a general statement about Windows;
+  the hook cannot tell which thread or process sent a message, only "another
+  thread" from "this thread". The probe kept the messages the stand-in's own
+  thread sent itself and dropped the others, so the list that row 334
+  (`SOB6`) of docs/FAULT-TESTS.md gave as "what other programs sent"
+  (`WM_GETOBJECT` 11 to 14 times, `WM_GETTEXTLENGTH` and `WM_GETTEXT` once
+  each) was in fact what the stand-in sent itself while it answered. The
+  hook now lists what other threads sent, each with "(the sender waits)" or
+  "(nobody waits)", and apart from that what the stand-in's thread sent
+  itself while handling them. The verdict of `SOB6` never used the list (it
+  is reported, not judged), so no verdict changed. What `SOB6` reports on the
+  second machine, over twelve suite runs of 2026-12-09 (48 scenarios):
+  pending from 7 to 31 ms after the overlay thread ended; from other threads
+  `WM_GETOBJECT` 4 to 7 times (the sender waits), `WM_GETTEXT` 3 or 4 times
+  in 44 scenarios and not at all in 4 (the sender waits), the registered
+  message `UiaServerConnection_HookMessage` 12 to 14 times with nobody
+  waiting and 2 or 3 times with a waiting sender, `CB_GETCOMBOBOXINFO` once
+  (the sender waits); handling them the stand-in sent itself `WM_GETOBJECT` 6
+  to 14 times and `WM_GETTEXTLENGTH` and `WM_GETTEXT` once each. They match
+  what an accessibility client (UI Automation) sends (`SOB22`), and such a
+  client runs on the
+  second machine and asks a window when it becomes the foreground window;
+  the hook cannot say who sent them. On the VM no such client runs and
+  `SOB6` reports no foreign message.
+  `SOB13` (not stopping, the stand-in blocked, `SetBounds`, `SetShape` and
+  `SetClickThrough(true)` with a HUD) used to fail whenever any sent message
+  waited for the stand-in. It now reads the overlay thread directly: while
+  the stand-in still does not dispatch, the probe posts an empty call to the
+  overlay thread and measures whether it runs within 500 ms (it ran after 0
+  to 1 ms), and it judges the time the three changes take to show on the
+  window (500 ms; 7 to 17 ms measured). It FAILS when a change did not reach
+  the window, when the thread is gone or did not run the call, or when one of
+  the eight activation messages was sent to the stand-in. When a sent message
+  waited, it names when it was first seen and what arrived from other
+  threads. It PASSES when only what other programs ask a window arrived
+  (`WM_NULL`, `WM_GETTEXT`, `WM_GETTEXTLENGTH`, `WM_GETOBJECT`, `WM_GETICON`,
+  `CB_GETCOMBOBOXINFO` and the registered message
+  `UiaServerConnection_HookMessage`), and the overlay thread was not held. It
+  is INCONCLUSIVE, which counts in the exit code, when a message waited and
+  either another message came from another thread or nothing was delivered
+  that says what waited. It cannot show who sent a message, nor a wait of the
+  overlay thread shorter than 500 ms whose message is on the list or was
+  never delivered in a run in which another program's questions were.
+  Why: in the batch that confirmed the final library, the old `SOB13` failed
+  once on the second machine ("a sent message waited for the owner"). That
+  was 1 run of the scenario in 68 that day, and it did not come back; in the
+  other 67 no sent message waited. Shown: an accessibility client's questions
+  wait for a blocked window exactly like that (`SOB22`), such a client runs
+  on that machine, and the row now reads the library's own thread. Not shown:
+  that this client's message is what waited in the one failed run. The
+  failure was a defect of the test, not of the library.
+  Five counterproofs of that reading, each the scenario with one disturbance
+  and judged on the message it staged, by name (`SOB18` to `SOB22`):
+  another process asks the stand-in for its title length and waits (expected
+  PASS); the overlay thread itself sends the stand-in a message and waits
+  (expected FAIL); another thread sends an application message and waits
+  while the stand-in sends itself one (expected INCONCLUSIVE); another
+  process's send ran into its own 60 ms limit and nothing is delivered
+  (expected INCONCLUSIVE, and INCONCLUSIVE itself if other threads' messages
+  arrive in that run, which has not happened); an accessibility client in
+  another process asks for the stand-in's element, name, class name and
+  control type (expected PASS; the situation of the second machine, made on
+  purpose, and it runs on the VM too). All five PASS on the final probe, and
+  also against the released 1.13.0 library, because they test the row. Wrong
+  builds of the library that wait for the owner inside the click-through
+  change (the final library with one added line: a message sent to the game
+  window with a time limit on the overlay thread), each run once on the VM:
+  a wait of 1000 ms before the style is written FAILS, a wait of 1000 ms
+  after it FAILS, a wait of 3000 ms before it FAILS (click-through not
+  applied within the 2 s the row waits), and a wait of 300 ms before it is
+  INCONCLUSIVE (under the limit of 500 ms, so not a failure; not judged and
+  counted in the exit code). The exit code is now the number of rows that
+  failed or were not judged (before: failed rows only), and the count line
+  reads "shutdown-owner-blocked: N rows, F failed", with ", M inconclusive"
+  appended when M is above 0. The suite prints 20 judged rows (before 15)
+  and three lines that judge nothing (`SOB14b`, `SOB10`, `SOB11`). A
+  scenario may start a second process of the probe (internal child modes
+  `send=` and `uia=`); `SOB18`, `SOB21` and `SOB22` do.
+
+- Changed probe mode `hud-clickthrough` (rows 165, 411 and 412), and the
+  helper windows of the probe.
+  A row that finds a window that is neither the overlay nor the backdrop now
+  names it: handle, class, title, process, rectangle, extended style, and the
+  visible top-level windows at the point, front first. Before, it printed
+  "other 0x...". The one failure of `CT40b` seen on the second
+  machine in the batch that confirmed the final library could not name its
+  window. Later runs under the same conditions, with the row able to name it,
+  found a top-level window of class `Ghost`, which belongs to the
+  desktop window manager and whose title is the first letter of the
+  backdrop's title followed by the system's "not responding" suffix. Windows
+  puts such a window in the place of a top-level window whose thread has
+  stopped taking messages. The window it replaced was the probe's own
+  backdrop, which lived on the probe's main thread, and that thread does not
+  dispatch while a mode runs. When the ghost dissolves, the real backdrop can
+  lie in front of the HUD, so `CT40c` then found the backdrop. This is a
+  defect of the test setup: the library does not create the backdrop and its
+  windows are on the overlay thread, which dispatches. Counts, whole runs on
+  the second machine on 2026-12-09: with the backdrop on the probe's main
+  thread 26 runs, the unknown window in 4 of them; of the 7 runs that
+  directly followed a run of `shutdown-owner-blocked`, 3 met it (one is the
+  original failure, where the window was not named); of the other 19, one met
+  it, and that one directly followed a run that had met it. 15 runs in a row
+  without the quit suite before them: none, and none in 200 passes of only
+  the first part of the mode. With the backdrop on a thread of its own, 18
+  runs, 8 of them directly after `shutdown-owner-blocked`: none. Not
+  measured: why the ghost showed mostly after the quit suite had run, and
+  what the unnamed window of the original failure was (the ghost is the
+  likely answer, not a shown one).
+  Every window the probe itself creates as a backdrop or as a stand-in game
+  window for `glass`, `glass-click`, `cube`, `shape`, `shape-guards`,
+  `click-through`, `hud-clickthrough`, `hud-clickthrough-real` and the
+  preview now lives on a thread of its own with a message loop, and is closed
+  with a `WM_CLOSE` sent with a 3 s limit. Its window procedure is bound to
+  the wide entry; with the narrow one Windows kept only the first letter of
+  the title. The backdrop of `cursor-churn` is a different one and did not
+  change.
+  New section F, a HUD owned by a game window (the probe makes a stand-in
+  game window and tells the library about it the way the plugin does).
+  `CT70`, `CT71` and `CT72` (row 411): an interactive HUD takes the mouse;
+  `SetClickThrough(true)` lets the click through to the game window (the
+  windows at the point, front first: the overlay, the game window, the
+  browser's own window, the desktop); `SetClickThrough(false)` takes it
+  back. 1.13.0 already did this; the rows pin it down. `CT73` (row 412,
+  MEASUREMENT, judges nothing): for an interactive HUD the browser process
+  creates a top-level window of its own (class `Chrome_WidgetWin_1`, title
+  `about:blank`, at the HUD's rectangle, `WS_EX_LAYERED`, `WS_EX_TOOLWINDOW`
+  and `WS_EX_NOACTIVATE`, no owner, runtime 158.0.4370.61). It lies at the
+  bottom of the window order, above only the desktop. The library does not
+  create or move it. With no owner and no other window under the point, a
+  click through a click-through HUD finds this window; with a game window
+  under the HUD it finds the game. Not measured: other runtime versions, and
+  whether the browser ever raises that window.
+  Results of the final probe (the library unchanged), 2026-12-09. VM:
+  `shutdown-owner-blocked` 20 rows, 0 failed, exit 0, twice;
+  `hud-clickthrough` 38 PASS (before 35), 0 FAIL, picture rows not judged,
+  exit 4, twice. Second machine: `shutdown-owner-blocked` 20 rows, 0 failed,
+  three times, each followed by two runs of `hud-clickthrough` (40 PASS,
+  before 37, and 1 MEASUREMENT): ALL PASS in all six; and once each, ALL PASS,
+  `hud-clickthrough-real`, `glass`, `glass-click`, `shape`, `shape-guards`,
+  `click-through`, `hud-handback`, `visibility` and `shutdown-quiet`. With
+  the backdrop on its own thread, `glass`, `glass-click`, `shape`,
+  `shape-guards`, `click-through` and `hud-clickthrough-real` were ALL PASS
+  on the second machine before and after the change. The released 1.13.0
+  DLL under the final probe, on the VM: `shutdown-owner-blocked` "20 rows, 6
+  failed, 2 inconclusive", exit 8 (the same rows as already reported for
+  1.13.0: `SOB1`, `SOB3`, `SOB12`, `SOB5`, `SOB6` and `SOB16` fail, `SOB15`
+  and `SOB17` are not judged, the five counterproofs PASS); `hud-clickthrough`
+  38 PASS, with `CT70` to `CT72` PASS.
 
 ## [1.13.0]
 

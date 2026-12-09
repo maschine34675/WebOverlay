@@ -16,11 +16,30 @@ using WebOverlay;
 // a pixel of the screen) or a window message posted to the probe's own
 // overlay window (WM_MOUSEMOVE, WM_LBUTTONDOWN). Two things change the
 // desktop's foreground window, as the click-through mode does: the panel
-// part brings the probe's backdrop to the front. The cursor is never moved.
+// part brings the probe's backdrop to the front, and the last part its
+// stand-in game window. The cursor is never moved.
 //
 // "Click-through" is read the way a click would find it: WindowFromPoint at a
 // point inside the window, whose top-level window is either the overlay or
-// the backdrop the probe put underneath it.
+// the backdrop the probe put underneath it. A row that finds a third window
+// names it by class, title and process, says whether it stands under or in
+// front of the overlay, and lists the windows at the point. One such window
+// was there for an interactive HUD in every run that measured it, on the VM
+// and on the second machine (runtime 158.0.4370.61): the browser process
+// keeps a top-level window of its own at the HUD's place (class
+// Chrome_WidgetWin_1, layered, not click-through), at the bottom of the order
+// and so under the backdrop. The last part reads the HUD the way a game has
+// it, owned by a game window, where that window lies under the game.
+//
+// The backdrop has a thread of its own that dispatches (Program.cs,
+// createProbeWindow). On the probe's main thread, which does not dispatch
+// while the mode runs, Windows at times put a window of class 'Ghost' in its
+// place, and the click of CT40b found that instead of the backdrop. Measured
+// on the second machine in one day: with the backdrop on the main thread 4 of
+// 26 runs of the mode met a window that was neither (the row could name it in
+// 3 of them, the ghost each time), 3 of the 4 directly after a run of
+// shutdown-owner-blocked; with the backdrop on its own thread none of 18 did.
+// Why mostly after that mode was not measured.
 internal static partial class NewApi
 {
     internal static void HudClickThrough() => HudClickThroughProbe.Run();
@@ -48,6 +67,29 @@ internal static partial class NewApi
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetCapture();
+
+        private delegate bool EnumWindowsProc(IntPtr window, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")]
+        private static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int max);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int InternalGetWindowText(IntPtr window, System.Text.StringBuilder text, int max);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr window, uint command);
+
+        private const uint GW_HWNDNEXT = 2;
+        private const uint GW_OWNER = 4;
+
+        // The stand-in game window of the last part; zero before and after it.
+        private static IntPtr gameWindow;
 
         private sealed class Hud
         {
@@ -145,12 +187,85 @@ internal static partial class NewApi
             return root == IntPtr.Zero ? found : root;
         }
 
-        private static string who(IntPtr root, Hud hud, IntPtr backdrop) =>
-            root == hud.Window ? "the overlay" : root == backdrop ? "the backdrop" : "other 0x" + root.ToString("X");
+        private static string who(IntPtr root, Hud hud, IntPtr backdrop)
+        {
+            if (root == hud.Window)
+                return "the overlay";
+            if (root == IntPtr.Zero)
+                return "no window";
+            if (root == backdrop)
+                return "the backdrop";
+            if (root == gameWindow)
+                return "the game window";
+            return "another window " + (isUnder(root, hud) ? "under" : "in front of") + " the overlay, " + describe(root)
+                + "; at the point, front first: " + stackAt(pointIn(hud), hud, backdrop);
+        }
 
-        private static bool takes(Hud hud) => rootAt(pointIn(hud)) == hud.Window;
+        /// <summary>
+        /// A window by class, title, process, rectangle and extended style, so
+        /// a row that met a window it did not expect says which. Nothing here
+        /// sends a message: the title is read without asking the window.
+        /// </summary>
+        private static string describe(IntPtr window)
+        {
+            var cls = new System.Text.StringBuilder(80);
+            GetClassName(window, cls, 80);
+            var title = new System.Text.StringBuilder(80);
+            InternalGetWindowText(window, title, 80);
+            GetWindowThreadProcessId(window, out uint pid);
+            string process = "?";
+            try { process = Process.GetProcessById((int)pid).ProcessName; }
+            catch { }
+            Program.RECTP r = Program.GetRect(window);
+            return "0x" + window.ToString("X") + " class '" + cls + "' title '" + title + "' of " + process + " (pid " + pid
+                + (pid == (uint)Environment.ProcessId ? ", this probe" : "") + ") at " + r.left + "," + r.top + "-" + r.right + "," + r.bottom
+                + " ex " + bits(ex(window))
+                + (cls.ToString() == "Ghost" ? " (what Windows puts in the place of a top-level window whose thread does not answer)" : "");
+        }
 
-        private static bool passes(Hud hud, IntPtr backdrop) => rootAt(pointIn(hud)) == backdrop;
+        /// <summary>
+        /// The visible top-level windows whose rectangle holds the point, in
+        /// the order EnumWindows lists them, which is front first. At most six.
+        /// </summary>
+        private static string stackAt(EarlyNative.POINT point, Hud hud, IntPtr backdrop)
+        {
+            var parts = new List<string>();
+            EnumWindows((w, _) =>
+            {
+                if (!EarlyNative.IsWindowVisible(w))
+                    return true;
+                Program.RECTP r = Program.GetRect(w);
+                if (point.x < r.left || point.x >= r.right || point.y < r.top || point.y >= r.bottom)
+                    return true;
+                parts.Add(w == hud.Window ? "the overlay (" + bits(ex(w)) + ")" : w == backdrop ? "the backdrop"
+                    : w == gameWindow ? "the game window" : describe(w));
+                return parts.Count < 6;
+            }, IntPtr.Zero);
+            return parts.Count == 0 ? "none" : string.Join(" | ", parts);
+        }
+
+        /// <summary>Whether a top-level window stands under the overlay in the order of the windows: GetWindow(GW_HWNDNEXT) from the overlay downwards.</summary>
+        private static bool isUnder(IntPtr window, Hud hud)
+        {
+            IntPtr next = hud.Window;
+            for (int i = 0; i < 5000 && next != IntPtr.Zero; i++)
+            {
+                next = GetWindow(next, GW_HWNDNEXT);
+                if (next == window)
+                    return true;
+            }
+            return false;
+        }
+
+        // What the last verdict read at the point, so that the text of a row names
+        // the window its verdict saw and not one read a moment later. What the text
+        // says about that window, and the list after "front first", is read when the
+        // text is built.
+        private static IntPtr lastRoot;
+
+        private static bool takes(Hud hud) => (lastRoot = rootAt(pointIn(hud))) == hud.Window;
+
+        private static bool passes(Hud hud, IntPtr backdrop) => (lastRoot = rootAt(pointIn(hud))) == backdrop;
 
         /// <summary>Lays the backdrop under the overlay, covering it, without taking focus.</summary>
         private static void putBackdropUnder(IntPtr backdrop, Hud hud)
@@ -250,9 +365,10 @@ internal static partial class NewApi
                 + ", the point used is " + pointIn(hud).x + "," + pointIn(hud).y + ", dpr " + hud.Dpr);
 
             long start = ex(hud.Window);
+            bool startTakes = takes(hud);
             check("CT2 created without WS_EX_LAYERED and without WS_EX_TRANSPARENT, taking the mouse",
-                !has(start, LAYERED) && !has(start, TRANSPARENT) && has(start, NOREDIRECTIONBITMAP) && takes(hud),
-                bits(start) + ", under the point: " + who(rootAt(pointIn(hud)), hud, backdrop));
+                !has(start, LAYERED) && !has(start, TRANSPARENT) && has(start, NOREDIRECTIONBITMAP) && startTakes,
+                bits(start) + ", under the point: " + who(lastRoot, hud, backdrop));
 
             // The picture before anything happens: the blue box and, outside
             // it, the backdrop shining through.
@@ -284,11 +400,11 @@ internal static partial class NewApi
             setEx(hud.Window, start | TRANSPARENT);
             Thread.Sleep(200);
             bool transparentOnly = passes(hud, backdrop);
-            string transparentOnlyWho = who(rootAt(pointIn(hud)), hud, backdrop);
+            string transparentOnlyWho = who(lastRoot, hud, backdrop);
             setEx(hud.Window, start | TRANSPARENT | LAYERED);
             Thread.Sleep(200);
             bool both = passes(hud, backdrop);
-            string bothWho = who(rootAt(pointIn(hud)), hud, backdrop);
+            string bothWho = who(lastRoot, hud, backdrop);
             setEx(hud.Window, start);
             Thread.Sleep(200);
             check("CT4 measured on this window: WS_EX_TRANSPARENT with WS_EX_LAYERED lets the click through, WS_EX_TRANSPARENT alone does not",
@@ -301,7 +417,7 @@ internal static partial class NewApi
             long through = ex(hud.Window);
             check("CT5 SetClickThrough(true): the click finds the window below, TRANSPARENT is set, every other bit is as it was",
                 nowThrough && has(through, TRANSPARENT) && others(through) == others(start),
-                bits(start) + " -> " + bits(through) + ", " + who(rootAt(pointIn(hud)), hud, backdrop));
+                bits(start) + " -> " + bits(through) + ", " + who(lastRoot, hud, backdrop));
             check("CT5b the other bits are exactly the starting ones", (through & ~(LAYERED | TRANSPARENT)) == (start & ~(LAYERED | TRANSPARENT)),
                 bits(through & ~(LAYERED | TRANSPARENT)) + " vs " + bits(start & ~(LAYERED | TRANSPARENT)));
             if (!inconclusive)
@@ -433,11 +549,11 @@ internal static partial class NewApi
             frames(2);
             Thread.Sleep(200);
             check("CT21 one or two frames of a changed answer are not enough (the same settling as the panel's option)",
-                takes(hud), "under the point: " + who(rootAt(pointIn(hud)), hud, backdrop));
+                takes(hud), "under the point: " + who(lastRoot, hud, backdrop));
             Program.SettleClickThrough();
             bool held2 = settle(() => passes(hud, backdrop));
             check("CT22 the game holds the mouse: the HUD lets it through",
-                held2 && has(ex(hud.Window), TRANSPARENT), bits(ex(hud.Window)) + ", " + who(rootAt(pointIn(hud)), hud, backdrop));
+                held2 && has(ex(hud.Window), TRANSPARENT), bits(ex(hud.Window)) + ", " + who(lastRoot, hud, backdrop));
             Program.SetCursorCaptured(false);
             Program.SettleClickThrough();
             bool free2 = settle(() => takes(hud));
@@ -539,9 +655,9 @@ internal static partial class NewApi
                 "at the first show " + bits(earlyFirst) + ", hidden samples with the bit: " + hiddenThrough);
             putBackdropUnder(backdrop, early);
             check("CT40b and the window lets the click through", passes(early, backdrop),
-                who(rootAt(pointIn(early)), early, backdrop));
+                who(lastRoot, early, backdrop));
             early.Overlay.SetClickThrough(false);
-            check("CT40c a later (false) takes it back", settle(() => takes(early)), who(rootAt(pointIn(early)), early, backdrop));
+            check("CT40c a later (false) takes it back", settle(() => takes(early)), who(lastRoot, early, backdrop));
             early.Overlay.Dispose();
             Thread.Sleep(500);
 
@@ -649,6 +765,50 @@ internal static partial class NewApi
             Thread.Sleep(400);
             Program.DestroyProbeWindow(backdrop);
             Thread.Sleep(300);
+
+            // ---------------------------------------------------------------
+            // F. The HUD as a game has it: owned by a game window. In the parts
+            // before, the HUDs had no owner and the probe's backdrop stood
+            // right under them. An interactive HUD is not alone at its place:
+            // the browser process keeps a top-level window of its own there,
+            // which is not click-through. A click that goes through the HUD
+            // must find the game, not that window.
+            // ---------------------------------------------------------------
+            gameWindow = Program.CreateBackdrop();
+            PropertyInfo gameProperty = hostType().GetProperty("GameWindow", BindingFlags.NonPublic | BindingFlags.Static);
+            gameProperty.SetValue(null, gameWindow);
+            Program.Focus(gameWindow);
+            Hud owned = open("HudClickThroughOwned", hudOptions());
+            IntPtr owner = GetWindow(owned.Window, GW_OWNER);
+            bool ownedTakes = takes(owned);
+            check("CT70 an interactive HUD made while the library knows a game window is owned by it and takes the mouse",
+                gameWindow != IntPtr.Zero && owner == gameWindow && ownedTakes,
+                "owner: " + (owner == IntPtr.Zero ? "none" : owner == gameWindow ? "the game window" : describe(owner))
+                    + ", under the point: " + who(lastRoot, owned, IntPtr.Zero));
+            owned.Overlay.SetClickThrough(true);
+            bool toGame = settle(() => (lastRoot = rootAt(pointIn(owned))) == gameWindow);
+            check("CT71 SetClickThrough(true): the click finds the game window",
+                gameWindow != IntPtr.Zero && toGame,
+                who(lastRoot, owned, IntPtr.Zero) + "; at the point, front first: " + stackAt(pointIn(owned), owned, IntPtr.Zero));
+            owned.Overlay.SetClickThrough(false);
+            check("CT72 (false) takes it back", settle(() => takes(owned)), who(lastRoot, owned, IntPtr.Zero));
+            owned.Overlay.Dispose();
+            Thread.Sleep(500);
+            gameProperty.SetValue(null, IntPtr.Zero);
+            Program.DestroyProbeWindow(gameWindow);
+            Thread.Sleep(300);
+            gameWindow = IntPtr.Zero;
+
+            // Not judged: what the click finds when the HUD has no owner and no
+            // window of the probe stands under the point. It is the browser's
+            // doing, and the reason for the three rows above.
+            Hud bare = open("HudClickThroughBare", hudOptions());
+            bare.Overlay.SetClickThrough(true);
+            settle(() => !takes(bare));
+            Console.WriteLine("MEASUREMENT CT73 an interactive HUD without an owner and with no window of the probe under the point, click-through on: the click finds ["
+                + who(rootAt(pointIn(bare)), bare, IntPtr.Zero) + "]");
+            bare.Overlay.Dispose();
+            Thread.Sleep(400);
 
             if (inconclusive)
             {

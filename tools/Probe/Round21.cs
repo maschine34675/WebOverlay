@@ -29,7 +29,8 @@ using WebOverlay;
 //
 //   Probe.exe shutdown-owner-blocked                 the whole suite: starts itself once per
 //                                                    scenario, one line per row, exit code =
-//                                                    number of failed rows
+//                                                    number of rows that failed or were
+//                                                    not judged
 //   Probe.exe shutdown-owner-blocked scenario=SOB1   one scenario, as the suite starts it;
 //                                                    prints its measurements and a
 //                                                    SOBRESULT line, no verdict
@@ -57,6 +58,11 @@ internal static partial class NewApi
             public string Owner;      // blocked | pumping | normal-dispose | dispose-first | dispose-late
             public string Title;
             public bool Judged = true;
+            // For the counterproofs of SOB13: what else happens around the three calls.
+            // other-process | other-thread | gave-up | uia-client (someone else sends
+            // the owner a message) | overlay-waits (the overlay thread itself sends and
+            // waits).
+            public string Disturb = "";
         }
 
         private static readonly Scenario[] Scenarios =
@@ -87,6 +93,16 @@ internal static partial class NewApi
                 Title = "the interactive HUD holds the mouse capture when Shutdown() arrives, and a second HUD" },
             new Scenario { Id = "SOB17", Layout = "ihud+hud", Active = "ihud", Owner = "describe",
                 Title = "OverlayHost.DescribeInputState() called on the game's thread, an interactive HUD active (not blocked, not stopping)" },
+            new Scenario { Id = "SOB18", Layout = "panel+hud", Active = "panel", Owner = "ops-blocked", Disturb = "other-process",
+                Title = "counterproof for SOB13: the same three calls while another process asks the blocked owner for the length of its title and waits for the answer" },
+            new Scenario { Id = "SOB19", Layout = "panel+hud", Active = "panel", Owner = "ops-blocked", Disturb = "overlay-waits",
+                Title = "counterproof for SOB13: the same three calls, and then the overlay thread itself sends the blocked owner a message and waits" },
+            new Scenario { Id = "SOB20", Layout = "panel+hud", Active = "panel", Owner = "ops-blocked", Disturb = "other-thread",
+                Title = "counterproof for SOB13: the same three calls while another thread sends the blocked owner an application message and waits, and the owner sends itself one while it answers" },
+            new Scenario { Id = "SOB21", Layout = "panel+hud", Active = "panel", Owner = "ops-blocked", Disturb = "gave-up",
+                Title = "counterproof for SOB13: the same three calls after another process's send to the blocked owner ran into its own time limit" },
+            new Scenario { Id = "SOB22", Layout = "panel+hud", Active = "panel", Owner = "ops-blocked", Disturb = "uia-client",
+                Title = "counterproof for SOB13: the same three calls while a UI Automation client in another process asks for the blocked owner's element" },
             new Scenario { Id = "SOB10", Layout = "panel+hud", Active = "panel", Owner = "dispose-first", Judged = false,
                 Title = "the consumer disposes the active panel, Shutdown follows at once" },
             new Scenario { Id = "SOB11", Layout = "panel+hud", Active = "panel", Owner = "dispose-late", Judged = false,
@@ -98,6 +114,11 @@ internal static partial class NewApi
         private const int WithinMs = 1500;     // an overlay thread that ends in this time was not held up
         private const int OwnerWaitMs = 3000;  // how long the stand-in waits before it dispatches
         private const int HealthyLimitMs = 3000;
+        // SOB13: the three changes are on the window 7 to 17 ms after the calls, and the
+        // overlay thread answers a posted call in a millisecond or two. A thread that
+        // waits for the owner for longer than this limit shows in one of the two times.
+        // A shorter wait shows in neither.
+        private const int OverlayAnswerLimitMs = 500;
 
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private const int WM_APP = 0x8000;
@@ -133,10 +154,16 @@ internal static partial class NewApi
         // stand-in things once the foreground window has gone with its thread.
         private static bool sentSeenWhileAlive;
         private static long sentSeenAt = -1;
+        // The probe's clock at the first sight of a pending sent message, whatever the scenario.
+        private static long sentFirstSeenClock = -1;
         private static int sentActivation, postedActivation;
-        // Every message another thread or process sent to a window of the stand-in's
-        // thread, read by a hook of that thread as the message is delivered.
-        private static int foreignSent;
+        // Every message another thread sent to a window of the stand-in's thread, of
+        // this process or of another, read by a hook of that thread as the message is
+        // delivered: how many, how many of them are what other programs ask a window
+        // (isAskedByOthers) and how many are not. The second list is what the
+        // stand-in's thread sent itself while it handled one of them.
+        private static int foreignSent, foreignQuestions, foreignOthers, nestedSent;
+        private static readonly List<string> nestedSentOrder = new List<string>();
         private static readonly List<string> foreignSentOrder = new List<string>();
         private static readonly Dictionary<string, int> foreignSentCount = new Dictionary<string, int>();
         private static readonly HookProc callWndHook = onCallWnd;
@@ -155,8 +182,40 @@ internal static partial class NewApi
         {
             string only = null;
             for (int i = 1; i < args.Length; i++)
+            {
                 if (args[i].StartsWith("scenario=", StringComparison.Ordinal))
                     only = args[i].Substring("scenario=".Length);
+                else if (args[i].StartsWith("send=", StringComparison.Ordinal))
+                {
+                    // The counterproofs' stand-in for another program: one message to the
+                    // stand-in game window of the scenario that started this process, sent
+                    // with a time limit. send=<window>,<message>,<limit in ms>
+                    string[] part = args[i].Substring("send=".Length).Split(',');
+                    SendMessageTimeout(new IntPtr(long.Parse(part[0], CultureInfo.InvariantCulture)), uint.Parse(part[1], CultureInfo.InvariantCulture),
+                        IntPtr.Zero, IntPtr.Zero, 0, uint.Parse(part[2], CultureInfo.InvariantCulture), out _);
+                    Environment.Exit(0);
+                }
+                else if (args[i].StartsWith("uia=", StringComparison.Ordinal))
+                {
+                    // The counterproofs' accessibility client: asks UI Automation for the
+                    // element of the stand-in game window and for its name, class and
+                    // control type. uia=<window>
+                    // The scenario may end, and its window with it, while a call is under way.
+                    try
+                    {
+                        var automation = (IUIAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e")));
+                        IUIAutomationElement element = automation.ElementFromHandle(
+                            new IntPtr(long.Parse(args[i].Substring("uia=".Length), CultureInfo.InvariantCulture)));
+                        element.GetCurrentPropertyValue(30005 /* UIA_NamePropertyId */);
+                        element.GetCurrentPropertyValue(30012 /* UIA_ClassNamePropertyId */);
+                        element.GetCurrentPropertyValue(30003 /* UIA_ControlTypePropertyId */);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    Environment.Exit(0);
+                }
+            }
             if (only == null)
             {
                 Environment.Exit(RunSuite(args));
@@ -252,7 +311,7 @@ internal static partial class NewApi
                         : "";
                     seen.Add(id + " sent-flag while the overlay thread lived=" + r.Get("sentSeenWhileAlive") + " sent=" + r.Get("sentActivation") + later);
                     if (r.Get("sentSeenWhileAlive") != "False" || r.Num("sentActivation") != 0)
-                        bad.Add(id + " a sent message reached or waited for the stand-in (" + r.Get("activationLog") + "; all sent by others: " + r.Get("foreignSentLog") + ")");
+                        bad.Add(id + " a sent message reached or waited for the stand-in (" + r.Get("activationLog") + "; received from other threads: " + r.Get("foreignSentLog") + ")");
                 }
                 rows.Add(("SOB6", bad.Count == 0 ? "PASS" : "FAIL",
                     "no sent message waited for the blocked stand-in while the overlay thread lived, and no activation message was delivered afterwards ("
@@ -262,16 +321,45 @@ internal static partial class NewApi
             rows.Add(HealthyRow(res("SOB7")));
             rows.Add(NormalDisposeRow(res("SOB8")));
             rows.Add(OpsRow(res("SOB13")));
+            // SOB18, SOB20 and SOB22 are judged on the message each one staged, by name:
+            // on a desktop where another program asks windows things, that program's
+            // messages may be in the same run and must not stand in for the staged one.
+            // SOB19 is judged on the overlay thread not running the posted call, SOB21
+            // on nothing having been delivered.
+            rows.Add(CounterRow(res("SOB18"), "PASS",
+                r => r.Get("sentSeen") == "True" && fromOthers(r).Contains("WM_GETTEXTLENGTH to the game window (the sender waits)")
+                    && r.Num("foreignOthers") == 0 && r.Get("overlayAnswered") == "True",
+                "what another program asks a window is named and does not fail the row"));
+            rows.Add(CounterRow(res("SOB19"), "FAIL", r => r.Get("overlayAnswered") == "False",
+                "an overlay thread that waits for the owner fails the row"));
+            rows.Add(CounterRow(res("SOB20"), "INCONCLUSIVE",
+                r => r.Get("sentSeen") == "True" && fromOthers(r).Contains("0x804D to the game window (the sender waits) x1")
+                    && sentItself(r).Contains("0x804E to the game window x1") && !fromOthers(r).Contains("0x804E")
+                    && r.Get("overlayAnswered") == "True",
+                "a waiting message that no other program asks a window is not passed over, and what the owner sent itself while answering is not counted as another's"));
+            // Nothing may have been delivered here. When another program's messages
+            // arrived in the same run, what the row read is not the staged case.
+            rows.Add(CounterRow(res("SOB21"), "INCONCLUSIVE", r => r.Get("sentSeen") == "True" && r.Num("foreignSent") == 0,
+                "a message that waited and was never delivered leaves the row not judged",
+                r => r.Num("foreignSent") > 0
+                    ? "messages from other threads were delivered in this run, so a wait of which nothing is delivered is not what the row read"
+                    : null));
+            rows.Add(CounterRow(res("SOB22"), "PASS",
+                r => r.Get("sentSeen") == "True" && fromOthers(r).Contains("WM_GETOBJECT to the game window (the sender waits)")
+                    && r.Num("foreignOthers") == 0 && r.Get("overlayAnswered") == "True",
+                "what an accessibility client sends is named and does not fail the row"));
             rows.Add(CallsRow(res("SOB14")));
             rows.Add(CopyRow(res("SOB15")));
             rows.Add(CaptureRow(res("SOB16")));
             rows.Add(DescribeRow(res("SOB17")));
 
             Console.WriteLine();
-            int failed = 0;
+            int failed = 0, notJudged = 0;
             foreach (var row in rows)
             {
-                if (row.verdict != "PASS")
+                if (row.verdict == "INCONCLUSIVE")
+                    notJudged++;
+                else if (row.verdict != "PASS")
                     failed++;
                 Console.WriteLine(row.id + " " + row.verdict + " " + row.text);
             }
@@ -288,8 +376,9 @@ internal static partial class NewApi
                     : "invalid (" + r.Get("reason") + ")") + " (not judged: the plugin's quit signal is not in the probe)");
             }
             Console.WriteLine();
-            Console.WriteLine("shutdown-owner-blocked: " + rows.Count + " rows, " + failed + " failed");
-            return failed;
+            Console.WriteLine("shutdown-owner-blocked: " + rows.Count + " rows, " + failed + " failed"
+                + (notJudged == 0 ? "" : ", " + notJudged + " inconclusive"));
+            return failed + notJudged;
         }
 
         private static (string id, string verdict, string text) EndedRow(ChildResult r)
@@ -317,17 +406,93 @@ internal static partial class NewApi
                 + " windows): the overlay thread ended " + r.Num("endedMs") + " ms after Shutdown(), " + r.Num("windowsAfter400") + " window(s) left at +400 ms");
         }
 
+        // A counterproof passes when SOB13's reading of the disturbed run is the one
+        // named, and for the reason the disturbance is about. notStaged names a run
+        // in which the staged case was not what happened; such a run judges nothing,
+        // whatever SOB13's reading of it is (the reading stays in the row's text).
+        private static (string id, string verdict, string text) CounterRow(ChildResult r, string expected, Func<ChildResult, bool> reason, string shows,
+            Func<ChildResult, string> notStaged = null)
+        {
+            if (!r.Valid)
+                return (r.S.Id, "INVALID", r.S.Title + ": " + (r.NoResult ? "no result" : r.Get("reason")));
+            var inner = OpsRow(r);
+            string detail = " [" + inner.text.Substring(inner.text.IndexOf("): ", StringComparison.Ordinal) + 3) + "]";
+            string spoiled = notStaged?.Invoke(r);
+            if (spoiled != null)
+                return (r.S.Id, "INCONCLUSIVE", r.S.Title + ": " + spoiled + detail);
+            bool pass = inner.verdict == expected && reason(r);
+            return (r.S.Id, pass ? "PASS" : "FAIL", r.S.Title + ": SOB13's reading of this run is " + inner.verdict + " (expected " + expected + ": " + shows
+                + ")" + detail);
+        }
+
+        // The two halves of foreignLog's text: what other threads sent, and what the
+        // stand-in's thread sent itself while it handled that.
+        private const string SentItselfMark = "; handling them the stand-in's thread sent itself ";
+
+        private static string fromOthers(ChildResult r)
+        {
+            string log = r.Get("foreignSentLog");
+            int cut = log.IndexOf(SentItselfMark, StringComparison.Ordinal);
+            return cut < 0 ? log : log.Substring(0, cut);
+        }
+
+        private static string sentItself(ChildResult r)
+        {
+            string log = r.Get("foreignSentLog");
+            int cut = log.IndexOf(SentItselfMark, StringComparison.Ordinal);
+            return cut < 0 ? "" : log.Substring(cut + SentItselfMark.Length);
+        }
+
+        // What the row is about is this process: the three changes reach the window
+        // and the overlay thread runs a posted call while the stand-in does not
+        // dispatch. Both are read directly. A sent message that waits for the
+        // stand-in meanwhile used to fail the row, and on a desktop where another
+        // program asks windows things it is not this process's. The hook cannot say
+        // who sent a message, only that another thread did, so the row goes by the
+        // overlay thread itself: the three changes are on the window within the
+        // limit, and the thread runs a posted call at once. A thread that sent and
+        // still waits cannot run it. With that established, what other programs ask
+        // a window (isAskedByOthers) is named once the stand-in dispatches, and the
+        // row passes. Any other message from another thread, or a wait of which
+        // nothing was delivered, leaves the row not judged. What the row cannot
+        // see: a wait of the overlay thread that is shorter than the limit and
+        // whose message is one of those kinds, or was never delivered while such
+        // messages of another program were.
         private static (string id, string verdict, string text) OpsRow(ChildResult r)
         {
             string head = r.S.Title;
             if (!r.Valid)
                 return (r.S.Id, "INVALID", head + ": " + (r.NoResult ? "no result" : r.Get("reason")));
-            bool pass = r.Get("boundsApplied") == "True" && r.Get("shapeApplied") == "True" && r.Get("clickThroughApplied") == "True"
-                && r.Get("sentSeen") == "False" && r.Num("sentActivation") == 0 && r.Get("threadAlive") == "True";
-            return (r.S.Id, pass ? "PASS" : "FAIL", head + " (active=" + r.Get("activeIs") + "): bounds applied=" + r.Get("boundsApplied")
+            bool applied = r.Get("boundsApplied") == "True" && r.Get("shapeApplied") == "True" && r.Get("clickThroughApplied") == "True"
+                && r.Get("threadAlive") == "True";
+            bool waited = r.Get("sentSeen") == "True";
+            string answered = r.Get("overlayAnswered");
+            // A build without OverlayHost.Post cannot be asked: the row then stands on
+            // no message having waited at all, as it did before.
+            bool free = (answered == "True" && r.Num("overlayAnswerMs") <= OverlayAnswerLimitMs) || (answered == "n/a" && !waited);
+            // The changes themselves must not have taken long either: a wait inside one
+            // of the three calls that is over before the posted call is measured shows here.
+            bool quick = r.Num("opsMs") <= OverlayAnswerLimitMs;
+            long questions = r.Num("foreignQuestions"), others = r.Num("foreignOthers");
+            string verdict = !applied || !quick || !free || r.Num("sentActivation") != 0 ? "FAIL"
+                : waited && (others > 0 || questions <= 0) ? "INCONCLUSIVE"
+                : "PASS";
+            string freeText = answered == "n/a"
+                ? "the overlay thread could not be asked (no OverlayHost.Post in this build)"
+                : "the overlay thread ran a posted call while the owner still did not dispatch=" + answered
+                    + (answered == "True" ? " (" + r.Get("overlayAnswerMs") + " ms)" : "");
+            long from = r.Num("sentSeenFromCallsMs");
+            string waitedText = !waited ? ""
+                : " (first seen " + Math.Abs(from) + " ms " + (from < 0 ? "before" : "after")
+                    + " the three calls began; received from other threads once the owner dispatched: " + r.Get("foreignSentLog")
+                    + (verdict == "PASS" ? "; only what other programs ask a window, and the overlay thread was not held meanwhile"
+                        : verdict != "INCONCLUSIVE" ? ""
+                        : others > 0 ? "; not only what other programs ask a window, and nothing says who sent the rest"
+                        : "; nothing was delivered that says what waited") + ")";
+            return (r.S.Id, verdict, head + " (active=" + r.Get("activeIs") + "): bounds applied=" + r.Get("boundsApplied")
                 + " shape applied=" + r.Get("shapeApplied") + " click-through applied=" + r.Get("clickThroughApplied")
-                + " (" + r.Get("opsMs") + " ms), a sent message waited for the owner=" + r.Get("sentSeen") + ", sent activation messages="
-                + r.Get("sentActivation"));
+                + " (" + r.Get("opsMs") + " ms), " + freeText + ", a sent message waited for the owner=" + r.Get("sentSeen") + waitedText
+                + ", sent activation messages=" + r.Get("sentActivation"));
         }
 
         private static (string id, string verdict, string text) NormalDisposeRow(ChildResult r)
@@ -440,7 +605,13 @@ internal static partial class NewApi
                     r.TimedOut = true;
                     try { child.Kill(true); } catch { }
                 }
-                child.WaitForExit();
+                // Also the end of the redirected output, which a process the scenario
+                // started may still hold open: with a bound.
+                using (var limit = new CancellationTokenSource(15000))
+                {
+                    try { child.WaitForExitAsync(limit.Token).GetAwaiter().GetResult(); }
+                    catch (OperationCanceledException) { }
+                }
             }
             lock (text) r.Output = text.ToString();
             r.NoResult = true;
@@ -715,13 +886,7 @@ internal static partial class NewApi
             facts["sentActivation"] = sentActivation.ToString(CultureInfo.InvariantCulture);
             facts["postedActivation"] = postedActivation.ToString(CultureInfo.InvariantCulture);
             facts["foreignSent"] = foreignSent.ToString(CultureInfo.InvariantCulture);
-            lock (foreignSentCount)
-            {
-                var parts = new List<string>();
-                foreach (string what in foreignSentOrder)
-                    parts.Add(what + " x" + foreignSentCount[what].ToString(CultureInfo.InvariantCulture));
-                facts["foreignSentLog"] = parts.Count == 0 ? "none" : string.Join(", ", parts);
-            }
+            facts["foreignSentLog"] = foreignLog();
             lock (ownerLog)
                 facts["activationLog"] = ownerLog.Count == 0 ? "none" : string.Join(",", ownerLog);
             if (stagedCopy != IntPtr.Zero)
@@ -729,11 +894,13 @@ internal static partial class NewApi
             Say("RESULT endedWhile=" + endedWhile + " endedMs=" + facts["endedMs"] + " windowsAfter150/400=" + windowsAfter150 + "/" + windowsAfter400
                 + " sentSeen=" + sentSeen + " (while the overlay thread lived=" + sentSeenWhileAlive + ", first at " + sentSeenAt + " ms)"
                 + " sentActivation=" + sentActivation + " postedActivation=" + postedActivation + " log=" + facts["activationLog"]
-                + " sent by others=" + foreignSent + " [" + facts["foreignSentLog"] + "]");
+                + " received from other threads=" + foreignSent + " [" + facts["foreignSentLog"] + "]");
             Finish("OK", "");
         }
 
         private static volatile bool opsDone;
+        // Until when the stand-in of the ops scenarios stays blocked at the latest (the probe's clock).
+        private static long blockUntil;
 
         // The calls reachable at shutdown that change a window
         // without activating it, made on the active panel while the stand-in
@@ -748,10 +915,48 @@ internal static partial class NewApi
             Thread.Sleep(300);
             if (phase != "blocked")
                 Invalid("the stand-in did not block");
+            // The counterproofs: something else that waits for the stand-in, begun
+            // before the calls so that it is pending when they are made.
+            switch (scenario.Disturb)
+            {
+                case "other-process":
+                    startSender(0x000E /* WM_GETTEXTLENGTH */, 8000);
+                    if (!SpinUntil(() => sentSeen, 8000))
+                        Invalid("the other process's message did not arrive");
+                    break;
+                case "other-thread":
+                    new Thread(() => SendMessageTimeout(gameWindow, WM_APP + 77, IntPtr.Zero, IntPtr.Zero, 0, 8000, out _)) { IsBackground = true }.Start();
+                    if (!SpinUntil(() => sentSeen, 8000))
+                        Invalid("the other thread's message did not arrive");
+                    break;
+                case "uia-client":
+                    startOther("uia=" + gameWindow.ToInt64().ToString(CultureInfo.InvariantCulture));
+                    if (!SpinUntil(() => sentSeen, 8000))
+                        Invalid("the UI Automation client's first message did not arrive");
+                    break;
+                case "gave-up":
+                    using (Process sender = startSender(0x0000 /* WM_NULL */, 60))
+                        if (!sender.WaitForExit(8000) || !sentSeen)
+                            Invalid("the other process's send did not run into its limit, or was never pending");
+                    break;
+            }
+            // The stand-in must still be blocked now and stay so for the reading: a
+            // disturbance that took long to stage must not be read as the library's doing.
+            if (phase != "blocked")
+                Invalid("the stand-in stopped blocking before the calls");
+            Interlocked.Exchange(ref blockUntil, Clock.ElapsedMilliseconds + 6000);
             long t0 = Clock.ElapsedMilliseconds;
             panel.SetBounds(before.left + 60, before.top + 40, before.right - before.left + 20, before.bottom - before.top + 20);
             panel.SetShape(new[] { new OverlayRegion(0, 0, 100, 100) });
             panel.SetClickThrough(true);
+            if (scenario.Disturb == "overlay-waits")
+            {
+                // What the three calls must not do, done on purpose behind them: a send to
+                // the stand-in from the overlay thread, with a limit longer than the
+                // stand-in's block so that the child still ends.
+                MethodInfo post = hostType.GetMethod("Post", BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(Action) }, null);
+                post.Invoke(null, new object[] { (Action)(() => SendMessageTimeout(gameWindow, 0x0000 /* WM_NULL */, IntPtr.Zero, IntPtr.Zero, 0, 8000, out _)) });
+            }
             bool bounds = false, shape = false, through = false;
             SpinUntil(() =>
             {
@@ -766,15 +971,99 @@ internal static partial class NewApi
             facts["shapeApplied"] = shape.ToString();
             facts["clickThroughApplied"] = through.ToString();
             facts["threadAlive"] = overlayThread.IsAlive.ToString();
+            // The direct reading: with the three changes on the window and the stand-in
+            // still not dispatching, the overlay thread runs a posted call. A thread
+            // that waits for the stand-in in a send does not. A build without
+            // OverlayHost.Post cannot be asked.
+            if (hostType.GetMethod("Post", BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(Action) }, null) == null)
+                facts["overlayAnswered"] = "n/a";
+            else
+            {
+                long a0 = Clock.ElapsedMilliseconds;
+                bool answered = true;
+                try { onOverlay(() => { }); }
+                catch (InvalidOperationException) { answered = false; }
+                facts["overlayAnswered"] = (answered && phase == "blocked").ToString();
+                facts["overlayAnswerMs"] = (Clock.ElapsedMilliseconds - a0).ToString(CultureInfo.InvariantCulture);
+            }
             opsDone = true;
             long start = Clock.ElapsedMilliseconds;
             while (!ownerDone && Clock.ElapsedMilliseconds - start < 8000)
                 Thread.Sleep(5);
             facts["sentSeen"] = sentSeen.ToString();
+            facts["sentSeenFromCallsMs"] = sentSeen ? (sentFirstSeenClock - t0).ToString(CultureInfo.InvariantCulture) : "";
             facts["sentActivation"] = sentActivation.ToString(CultureInfo.InvariantCulture);
-            Say("RESULT bounds=" + bounds + " shape=" + shape + " clickThrough=" + through + " in " + facts["opsMs"] + " ms; sentSeen=" + sentSeen
-                + " sentActivation=" + sentActivation);
+            facts["foreignSent"] = foreignSent.ToString(CultureInfo.InvariantCulture);
+            facts["foreignQuestions"] = foreignQuestions.ToString(CultureInfo.InvariantCulture);
+            facts["foreignOthers"] = foreignOthers.ToString(CultureInfo.InvariantCulture);
+            facts["nestedSent"] = nestedSent.ToString(CultureInfo.InvariantCulture);
+            facts["foreignSentLog"] = foreignLog();
+            Say("RESULT bounds=" + bounds + " shape=" + shape + " clickThrough=" + through + " in " + facts["opsMs"] + " ms; overlayAnswered="
+                + facts["overlayAnswered"] + "; sentSeen=" + sentSeen + " (" + facts["sentSeenFromCallsMs"] + " ms from the calls) sentActivation="
+                + sentActivation + " received from other threads: " + facts["foreignSentLog"]);
             Finish("OK", "");
+        }
+
+        // Every kind of message the hook saw another thread send to the stand-in's
+        // thread, with whether its sender waited and how often, and after it what the
+        // stand-in's thread sent itself while it handled them.
+        private static string foreignLog()
+        {
+            lock (foreignSentCount)
+            {
+                var parts = new List<string>();
+                foreach (string what in foreignSentOrder)
+                    parts.Add(what + " x" + foreignSentCount[what].ToString(CultureInfo.InvariantCulture));
+                string text = parts.Count == 0 ? "none" : string.Join(", ", parts);
+                if (nestedSentOrder.Count == 0)
+                    return text;
+                var own = new List<string>();
+                foreach (string what in nestedSentOrder)
+                    own.Add(what + " x" + foreignSentCount[what].ToString(CultureInfo.InvariantCulture));
+                return text + SentItselfMark + string.Join(", ", own);
+            }
+        }
+
+        // The counterproofs' other program: this executable once more, as a process of
+        // its own that sends the stand-in game window one message (send=) or asks UI
+        // Automation for its element (uia=).
+        private static Process startOther(string argument)
+        {
+            string exe = Environment.ProcessPath;
+            var info = new ProcessStartInfo { FileName = exe, UseShellExecute = false, CreateNoWindow = true };
+            if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                info.ArgumentList.Add(Environment.GetCommandLineArgs()[0]);
+            info.ArgumentList.Add("shutdown-owner-blocked");
+            info.ArgumentList.Add(argument);
+            return Process.Start(info);
+        }
+
+        private static Process startSender(uint message, int limitMs) =>
+            startOther("send=" + gameWindow.ToInt64().ToString(CultureInfo.InvariantCulture) + ","
+                + message.ToString(CultureInfo.InvariantCulture) + "," + limitMs.ToString(CultureInfo.InvariantCulture));
+
+        // UI Automation's client interface, as far as the counterproof needs it: the
+        // methods before the one called only hold their place in the order.
+        [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomation
+        {
+            void CompareElementsUnused();
+            void CompareRuntimeIdsUnused();
+            void GetRootElementUnused();
+            IUIAutomationElement ElementFromHandle(IntPtr window);
+        }
+
+        [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUIAutomationElement
+        {
+            void SetFocusUnused();
+            void GetRuntimeIdUnused();
+            void FindFirstUnused();
+            void FindAllUnused();
+            void FindFirstBuildCacheUnused();
+            void FindAllBuildCacheUnused();
+            void BuildUpdatedCacheUnused();
+            [return: MarshalAs(UnmanagedType.Struct)] object GetCurrentPropertyValue(int propertyId);
         }
 
         private static void runNormalDispose()
@@ -1145,6 +1434,28 @@ internal static partial class NewApi
         private static bool isActivationMessage(uint m) =>
             m == 0x0046 || m == 0x0047 || m == 0x001C || m == 0x0086 || m == 0x0006 || m == 0x0281 || m == 0x0282 || m == 0x0007;
 
+        // What programs of a desktop send to windows that are not theirs, to ask them
+        // something. Measured: a UI Automation client that asks for a window's
+        // element and three of its properties (SOB22) sends the window WM_GETOBJECT,
+        // the registered message UiaServerConnection_HookMessage and
+        // CB_GETCOMBOBOXINFO; the accessibility client that runs on the second
+        // machine sends WM_GETTEXT as well. While it handles these, the window's own
+        // thread sends itself WM_GETOBJECT, WM_GETTEXTLENGTH and WM_GETTEXT, which
+        // are counted apart. Not measured, on the list as the same kind of
+        // question: WM_GETTEXTLENGTH from another thread (SOB18 stages it), WM_NULL
+        // and WM_GETICON.
+        private static bool isAskedByOthers(uint m) =>
+            m == 0x0000 || m == 0x000D || m == 0x000E || m == 0x003D || m == 0x007F || m == 0x0164
+            || (m >= 0xC000 && registeredName(m) == "UiaServerConnection_HookMessage");
+
+        // The name a registered message was registered with: the atom table it lives
+        // in is the one of the clipboard formats.
+        private static string registeredName(uint m)
+        {
+            var name = new StringBuilder(96);
+            return GetClipboardFormatName(m, name, 96) > 0 ? name.ToString() : "";
+        }
+
         private static string messageName(uint m)
         {
             switch (m)
@@ -1162,7 +1473,10 @@ internal static partial class NewApi
                 case 0x000E: return "WM_GETTEXTLENGTH";
                 case 0x003D: return "WM_GETOBJECT";
                 case 0x007F: return "WM_GETICON";
-                default: return "0x" + m.ToString("X4");
+                case 0x0164: return "CB_GETCOMBOBOXINFO";
+                default:
+                    string registered = m >= 0xC000 ? registeredName(m) : "";
+                    return registered != "" ? "'" + registered + "'" : "0x" + m.ToString("X4");
             }
         }
 
@@ -1173,6 +1487,12 @@ internal static partial class NewApi
                 if (msg == WM_APP + 1)
                 {
                     ownerSequence();
+                    return IntPtr.Zero;
+                }
+                if (msg == WM_APP + 77)
+                {
+                    // SOB20: a send of its own while it handles another thread's message.
+                    SendMessageTimeout(hwnd, WM_APP + 78, IntPtr.Zero, IntPtr.Zero, 0, 1000, out _);
                     return IntPtr.Zero;
                 }
                 if (msg == WM_APP + 2)
@@ -1210,23 +1530,39 @@ internal static partial class NewApi
                 return;
             if (!sentSeen && shutdownAt >= 0)
                 sentSeenAt = Clock.ElapsedMilliseconds - shutdownAt;
+            if (!sentSeen)
+                sentFirstSeenClock = Clock.ElapsedMilliseconds;
             sentSeen = true;
             if (alive)
                 sentSeenWhileAlive = true;
         }
 
-        // WH_CALLWNDPROC on the stand-in's thread: wParam is zero for a message that
-        // another thread sent. lParam points at a CWPSTRUCT (lParam, wParam, message,
-        // hwnd). Posted messages do not pass here.
+        // WH_CALLWNDPROC on the stand-in's thread. lParam points at a CWPSTRUCT
+        // (lParam, wParam, message, hwnd). Posted messages do not pass here. The
+        // hook's wParam was measured, and it is the reverse of what the documentation
+        // of CallWndProc says: 1 for a message another thread sent, of this process
+        // or of another, a plain send and a notify alike, and 0 for one the
+        // stand-in's own thread sent. InSendMessageEx is not zero while the thread
+        // handles another thread's message: for such a message it says whether the
+        // sender waits, and a wParam of 0 with it is what the thread sent itself
+        // while answering. Until this was measured the hook kept the messages with a
+        // wParam of 0 and so listed the thread's own.
         private static IntPtr onCallWnd(int code, IntPtr wParam, IntPtr lParam)
         {
             try
             {
-                if (code >= 0 && counting && wParam == IntPtr.Zero && lParam != IntPtr.Zero)
+                uint how = code >= 0 && counting && lParam != IntPtr.Zero ? InSendMessageEx(IntPtr.Zero) : 0;
+                if (how != 0)
                 {
                     uint message = (uint)Marshal.ReadInt32(lParam, 2 * IntPtr.Size);
                     IntPtr target = Marshal.ReadIntPtr(lParam, 3 * IntPtr.Size);
-                    foreignSent++;
+                    bool fromOther = wParam != IntPtr.Zero;
+                    if (fromOther)
+                    {
+                        foreignSent++;
+                        if (isAskedByOthers(message)) foreignQuestions++;
+                        else foreignOthers++;
+                    }
                     string to = "the game window";
                     if (target != gameWindow)
                     {
@@ -1234,14 +1570,19 @@ internal static partial class NewApi
                         GetClassName(target, cls, 64);
                         to = "a '" + cls + "' window";
                     }
-                    string what = messageName(message) + " to " + to;
+                    // 0x1 is a plain send, 0x8 that it was answered already: only then does a sender wait.
+                    string what = messageName(message) + " to " + to
+                        + (!fromOther ? "" : (how & 0x9) == 0x1 ? " (the sender waits)" : " (nobody waits)");
+                    if (!fromOther)
+                        nestedSent++;
+                    List<string> order = fromOther ? foreignSentOrder : nestedSentOrder;
                     lock (foreignSentCount)
                     {
                         if (foreignSentCount.TryGetValue(what, out int n))
                             foreignSentCount[what] = n + 1;
-                        else if (foreignSentOrder.Count < 16)
+                        else if (order.Count < 16)
                         {
-                            foreignSentOrder.Add(what);
+                            order.Add(what);
                             foreignSentCount[what] = 1;
                         }
                     }
@@ -1284,9 +1625,12 @@ internal static partial class NewApi
             if (s.Owner == "ops-blocked" || s.Owner == "calls-blocked")
             {
                 // No quit here: the stand-in only stops dispatching, while the test thread makes calls.
+                // It stays blocked until that thread is done. ops-blocked: at most 20 s from
+                // here, then runOps sets the limit to 6 s after the three calls.
+                // calls-blocked: at most 6 s from here.
+                Interlocked.Exchange(ref blockUntil, Clock.ElapsedMilliseconds + (s.Owner == "ops-blocked" ? 20000 : 6000));
                 phase = "blocked";
-                long b0 = Clock.ElapsedMilliseconds;
-                while (!opsDone && Clock.ElapsedMilliseconds - b0 < 6000)
+                while (!opsDone && Clock.ElapsedMilliseconds < Interlocked.Read(ref blockUntil))
                 {
                     sampleQueue();
                     Thread.Sleep(1);
@@ -1421,6 +1765,9 @@ internal static partial class NewApi
         [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] private static extern uint GetQueueStatus(uint flags);
         [DllImport("user32.dll")] private static extern bool InSendMessage();
+        [DllImport("user32.dll")] private static extern uint InSendMessageEx(IntPtr reserved);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClipboardFormatNameW")]
+        private static extern int GetClipboardFormatName(uint format, StringBuilder name, int max);
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc p, IntPtr l);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, int cmd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder s, int n);

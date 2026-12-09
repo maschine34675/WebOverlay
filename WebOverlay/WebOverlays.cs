@@ -87,6 +87,7 @@ namespace WebOverlay
                 FreeCursorWhileShown = options.FreeCursorWhileShown,
                 ClickThroughWhenUnfocused = options.ClickThroughWhenUnfocused,
                 ClickThroughWhileGameHoldsMouse = options.ClickThroughWhileGameHoldsMouse,
+                RecoverStuckCursor = options.RecoverStuckCursor,
                 AllowDownloads = options.AllowDownloads,
                 StartHidden = options.StartHidden,
                 VirtualHosts = copy(options.VirtualHosts),
@@ -702,6 +703,42 @@ namespace WebOverlay
         /// Arrived in 1.13.0.
         /// </summary>
         public bool ClickThroughWhileGameHoldsMouse { get; set; }
+
+        /// <summary>
+        /// For an <see cref="Interactive"/> HUD whose page uses image cursors
+        /// (<c>cursor: url(...)</c>): when the browser goes on naming a cursor
+        /// image it has already freed, and has announced nothing newer for
+        /// 100 ms, send it one mouse move to a point just outside the page and
+        /// one back to where the pointer is. The browser then announces the
+        /// cursor of the position again, and the pointer shows the cursor the
+        /// page asked for instead of an older image or the arrow. Measured
+        /// after a button release that coincides with the pointer crossing to
+        /// another cursor region; without this the wrong cursor can stay for
+        /// seconds.
+        ///
+        /// The cost: at that moment the page sees the pointer leave and come
+        /// back. Counted on a test page per recovery: one <c>mouseleave</c>
+        /// and one <c>mouseenter</c> on the root element and on the element
+        /// under the pointer, one <c>mouseout</c> and one <c>mouseover</c>,
+        /// one <c>pointerleave</c> and one <c>pointerenter</c>, and one
+        /// <c>mousemove</c> at the pointer's position. The element under the
+        /// pointer matched <c>:hover</c> before and after; whether a style
+        /// flickers in between was not measured. The enter follows the leave
+        /// within about a millisecond (0.4 to 1.2 ms measured), and the pair
+        /// comes roughly 100 to 200 ms after a button release, or while the
+        /// pointer rests, so a handler that closes something on leave can
+        /// wait a few tens of milliseconds and do nothing if the enter has
+        /// come. At most three such pairs are sent for one run of freed
+        /// names, never two within 500 ms, none while a mouse button is held
+        /// and none within 50 ms after one was released. Only pages with
+        /// image cursors are expected to be affected: a system cursor is not
+        /// freed, and a page that uses only system cursors is not expected to
+        /// see this (not measured for every keyword). With false the cursor
+        /// can stay on the previous image until the page's cursor changes
+        /// again. On by default; only meaningful for an
+        /// <see cref="Interactive"/> window. Arrived in 1.14.0.
+        /// </summary>
+        public bool RecoverStuckCursor { get; set; } = true;
 
         /// <summary>
         /// Build the window and load the page, but do not show the window

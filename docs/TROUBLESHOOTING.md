@@ -78,6 +78,15 @@ the game holds it and takes clicks while the cursor is free, and
 `SetClickThrough(bool)` lets the mod decide (see
 [API.md](API.md#click-through-at-run-time)).
 
+**A tool finds a window of class `Chrome_WidgetWin_1` titled `about:blank`
+at the place of a HUD.** That is the browser's own top-level window, not the
+library's (the library's windows have the class `WebOverlayWindow`). The
+browser creates it for an interactive HUD, at the HUD's rectangle, below every
+application window and just above the desktop. A click through a click-through
+HUD goes to the game window when a game window lies under it; it finds the
+browser's window only where nothing else does. Measured on runtime
+158.0.4370.61 only; see [API.md](API.md#click-through-at-run-time).
+
 ## The cursor flickers, or a framed window cannot be pointed at
 
 A framed overlay takes the foreground, and a game that captures the mouse
@@ -118,21 +127,25 @@ browser (see [API.md](API.md#the-mouse-cursor)); a window's cursor is the
 browser's own. In 1.13.0 a CSS image cursor (`cursor: url(...)`) could turn
 into the arrow for seconds, stuck, also across hiding and showing the HUD
 again, and the pointer could be missing for single frames. Both were the
-library's, and both are fixed after 1.13.0: update before looking further.
+library's, and both are fixed in 1.14.0: update before looking further.
 
-What is left is the browser's, and the library cannot change it:
+What can be left is the browser's. The library ends the worst of it itself,
+and does not prevent it:
 
 - **The page's cursor arrives late.** The browser announces a change about
   350 ms after the pointer reaches the element (measured with posted moves).
   Over a resting pointer the HUD now follows the page
   the moment the browser says so.
-- **A stale image can stay for seconds.** While the browser itself goes on
-  naming a handle it has freed, the image it announced last stays on screen
-  until the browser announces the next one; a mouse move alone does not
-  replace it. With the change this state did not come up by itself (no episode
-  in three random walks of 180 s). It was measured only when the probe ran the
-  old 1.13.0 sequence on top of the library as a provocation, for up to about
-  13 s. That is the browser not announcing, not the arrow bug.
+- **A stale image for a moment, or after a click.** Sometimes, after a mouse
+  button release that coincides with the pointer crossing to another cursor
+  region, the browser names an image it has already freed and then announces
+  nothing. The library notices when that has lasted 100 ms and sends the browser
+  a mouse move outside the page and one back (the recovery, option
+  `RecoverStuckCursor`, on by default). What you see: the previous image for about
+  100 to 160 ms, up to about 430 ms once in the measurements, when the state
+  comes back within half a second of a recovery, then the page's cursor. Seconds only
+  happen with the option off, and 1.13.0 had them. A cursor that is wrong for
+  much longer than that with the option on is worth a report.
 - **`cursor: none` and a fully transparent image show the arrow.** The cursor
   cannot be hidden over an interactive HUD, see the API chapter for why.
 - **The cursor is the game's, not the page's, while click-through is on, the
@@ -140,17 +153,49 @@ What is left is the browser's, and the library cannot change it:
   click-through is switched off with the pointer resting over the HUD, the
   cursor stays what the window underneath had set until the pointer moves.
 
-To see what the library does, switch **Diagnostics / Log cursor state** on (not
-*Log page problems*): the first time the
+**My page sees `mouseleave` although the pointer did not leave**, or a menu
+or tooltip closes right after a click on the HUD, or a hover animation
+restarts a moment after a click. That is the recovery: it moves the browser's
+pointer out of the page and back, and the page sees one `mouseleave` and one
+`mouseenter` on the root element and on the element under the pointer, about a
+millisecond apart (measured: 0.4 to 1.2 ms in ten pairs), also `mouseout` and
+`mouseover` on the document, `pointerleave` and `pointerenter` on the root
+element, and one `mousemove` at the same position (none for the point outside
+the page), roughly 100 to 200 ms after a button release. It was not measured
+whether a `:hover` style is visibly lost between the leave and the enter, nor
+what elements deeper in the hover chain see. It only
+happens in an interactive HUD, and only when the browser names a cursor without
+a system cursor id (a page that uses only the standard system cursors is not
+affected; it was measured with CSS image cursors, not with the keyword cursors
+the browser draws from its own bitmaps). It is rare: 19
+times in 4,525 presses of a probe that clicks far more often than a player.
+Confirm it with **Diagnostics / Log cursor state** on: every recovery writes
+one line,
+
+> overlay 'title': the browser has named a freed cursor for 112 ms; sending a mouse move outside the page and back (attempt 1 of 3). The page sees a mouseleave and a mouseenter.
+
+with the title of your overlay and the milliseconds the name lasted. A
+`mouseleave` at the same moment as such a line is the recovery. Then either
+make the page tolerate the pair (on `mouseleave` do not act at once: wait a
+few tens of milliseconds with a timer and do nothing if a `mouseenter` has come
+in the meantime, since the enter of a recovery follows about a millisecond
+after the leave; keep the state in the script, not in `:hover`), or set
+`RecoverStuckCursor = false` in the
+overlay's options, at the price that the cursor can stay on the previous image
+until the page's cursor changes again.
+
+To see what else the library does, switch **Diagnostics / Log cursor state**
+on (not *Log page problems*): the first time the
 library shows its own copy of an image cursor because the browser still names
 one it has already freed, it writes one line, "the browser named a cursor it
 had already freed; showing the library's own copy of it", for that handle. One
 such line now and then is the library working as designed; a stream of them
 is worth a report (with the line, what the page was doing, and for how long
 the wrong cursor stayed). A mod author
-can read two private counters of the window object by reflection (the number
-of answers that found a freed handle named, and of those that showed the
-copy), the way the probe does.
+can read three private counters of the window object by reflection (the
+number of answers that found a freed handle named, those that showed the
+copy, and the recoveries sent: `cursorFreedNames`, `cursorCopiesShown`,
+`cursorNudges`), the way the probe does.
 
 ## Fonts look wrong
 

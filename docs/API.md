@@ -127,7 +127,7 @@ hold the shared thread while it runs.
 | `DevTools` | false | Allow F12 developer tools and browser accelerator keys. |
 | `Opacity` | 1.0 | Whole-window fade, 0.15-1.0. |
 | `Transparent` | false | HUD: unpainted pixels show the game (see [RECIPES.md](RECIPES.md#translucency-and-huds)). |
-| `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). The keyboard and the foreground stay with the game; before 1.13.0 a click took them. A file input in the page is the exception, as are the other popups of the browser: see [Popups, file inputs and DevTools](#popups-file-inputs-and-devtools-in-an-interactive-hud). The cursor over it is the one the page asks for, CSS image cursors included since 1.13.0; `cursor: none` and a fully transparent image cursor are not honoured: the cursor cannot be hidden over an interactive HUD (see [The mouse cursor](#the-mouse-cursor)). |
+| `Interactive` | false | The HUD receives mouse input - clickable glass (see [RECIPES.md](RECIPES.md#translucency-and-huds)). The keyboard and the foreground stay with the game; before 1.13.0 a click took them. A file input in the page is the exception, as are the other popups of the browser: see [Popups, file inputs and DevTools](#popups-file-inputs-and-devtools-in-an-interactive-hud). The cursor over it is the one the page asks for, CSS image cursors included since 1.13.0; `cursor: none` and a fully transparent image cursor are not honoured: the cursor cannot be hidden over an interactive HUD (see [The mouse cursor](#the-mouse-cursor)). A page with image cursors can see a recovery that the library makes (`RecoverStuckCursor`, 1.14.0). |
 | `AllowedOrigins` | null | Extra origins allowed for navigation and messages. An iframe may also always go to `about:blank` and `about:srcdoc` (after 1.13.0, see [Frames that load nothing](#frames-that-load-nothing)). |
 | `RememberBounds` | true | Reopen at the position and size the player left the window at, across sessions. |
 | `PersistenceKey` | assembly/title | Storage key for the remembered bounds. |
@@ -137,6 +137,7 @@ hold the shared thread while it runs.
 | `FreeCursorWhileShown` | false | Hand the cursor back while this overlay is up and the game is unfocused. |
 | `ClickThroughWhenUnfocused` | false | Let the mouse reach the game while the game is in front - needed for a panel over the middle of the screen; a HUD uses `ClickThroughWhileGameHoldsMouse` instead (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-mouse-stops-turning-the-player)). |
 | `ClickThroughWhileGameHoldsMouse` | false | For an `Interactive` HUD: let the mouse through to the game while the game holds it (cursor locked, the player looking around) and take clicks while the cursor is free. The HUD's counterpart of `ClickThroughWhenUnfocused`, which does nothing for a HUD (see [Click-through at run time](#click-through-at-run-time)). 1.13.0. |
+| `RecoverStuckCursor` | true | For an `Interactive` HUD whose page uses CSS image cursors: when the browser keeps naming a cursor image it has already freed, send it one mouse move just outside the page and one back, so that the pointer shows the page's cursor again. The page sees the pointer leave and come back: one `mouseleave` and one `mouseenter` (on the root element and on the element under the pointer), about a millisecond apart, and one `mousemove` at the same position, roughly 100 to 200 ms after a button release. `false` switches it off. See [The mouse cursor](#the-mouse-cursor). 1.14.0. |
 | `VirtualHosts` | null | Folders served as `https://<host>/`, so the page can load real files (see [RECIPES.md](RECIPES.md#pages-with-real-files)). |
 | `AllowDownloads` | false | Let pages start downloads. Blocked by default, each blocked download one warning naming the URL: a page over a game has no business writing files to the player's disk (see [Downloads](#downloads)). On a pre-2021 runtime downloads stay browser-managed either way, and the log says so. 1.10.0. |
 | `StartHidden` | false | Build the window and load the page, but never show the window until `Show()`. `Ready` and `PageLoaded` arrive while it is hidden; `VisibilityChanged` says nothing until a real transition (see [Starting hidden](#starting-hidden)). 1.13.0. |
@@ -222,7 +223,12 @@ The shutdown silence is meant to begin when Unity announces the quit
 library's own `OnDestroy` runs. That is the design; how Unity orders that
 event against a mod's own `OnApplicationQuit` and `OnDestroy` is still to be
 confirmed in the game, so dispose in `OnDestroy` as before and do not start
-anything from a quit handler of your own. While the library is stopping it
+anything from a quit handler of your own. From the quit signal on,
+`WebOverlays.IsAvailable` is false and `Create` returns null, `Show`, `Hide`
+and `Toggle` do nothing, `IsVisible` keeps the value it had until `Dispose`,
+and no event, visibility answer or script result arrives. A null from `Create`
+or a missing answer at that point means the game is quitting: a watchdog on a
+request must not open a fallback then. While the library is stopping it
 also leaves your overlay windows to the operating system instead of
 destroying them: `Dispose()` still frees everything, only the window itself
 goes with the thread a moment later.
@@ -353,6 +359,14 @@ What the switch does, each point measured in `hud-clickthrough`:
   runs on the main thread only posts the change; writing a style from there
   makes the main thread wait for the overlay thread, which it did while holding
   the lock the overlay thread takes to unregister a window.
+- With the game window known to the library (measured with a stand-in game
+  window in the probe, row 411) the HUD is owned by it, and a click through
+  the HUD finds that window. For an interactive HUD the browser also keeps a
+  top-level window of its own (class `Chrome_WidgetWin_1`, title
+  `about:blank`) at the HUD's rectangle. It is not the library's window and
+  it sits under every application window, just above the desktop, so a click
+  finds it only where no other window lies under the HUD (row 412). Measured
+  on runtime 158.0.4370.61; other runtime versions were not measured.
 
 ## Starting hidden
 
@@ -750,32 +764,121 @@ What to expect from the page's side, measured on runtime 158 (rows 130-140 and
   covered: when click-through is switched off while the pointer rests over the
   HUD, the cursor stays what the window underneath had set until the pointer
   moves.
-- **A handle the browser has freed changes nothing.** The browser frees the
-  handle it announced when it announces the next one, and it can go on naming
-  a freed one for a while (why it does that is not known; in a 180 s random walk on a VM with posted
-  moves, rows 350-351: 7 to 11 answers in 11,250 with this change, and 762
-  to 1,584 with 1.13.0, where it also went on for seconds). A freed handle is not a new announcement:
-  if it is still the cursor on screen it stays, and if the HUD has shown
-  something else since, the HUD shows its own copy of that image, made when the
-  browser announced it. A freed handle that comes with a system cursor id gets
-  that system cursor. The arrow is shown only when there is nothing else the
-  browser has announced: no copy of that image either. A page's image cursor
-  therefore no longer turns into the arrow for seconds.
-- The handles belong to the browser and are set as they are: the HUD does not
-  show a copy while the browser's handle is alive (measured, the browser then
-  announces the next image cursor about 0.8 s late). The one private copy is
-  of the last image cursor announced, is replaced by the next and destroyed
-  when the overlay is disposed, and a few hundred changes leave no GDI or USER
-  object behind.
+- **The rule: the cursor on screen is the browser's own handle while that
+  handle lives; the library's copy is the fallback; nothing is NULL.** The
+  browser frees the handle it announced when it announces the next one, and
+  it can go on naming a freed one for a while. A freed handle is not a new
+  announcement: if it is still the cursor on screen it stays, and if the HUD
+  has shown something else since, the HUD shows its own copy of that image,
+  made when the browser announced it. A freed handle that comes with a system
+  cursor id gets that system cursor. The arrow is shown only when there is
+  nothing else the browser has announced: no copy of that image either. The
+  copy is private to the HUD: one, of the last image cursor announced,
+  replaced by the next and destroyed when the overlay is disposed, and a few
+  hundred changes leave no GDI or USER object behind. A healthy browser names
+  a freed handle for a moment as well (a millisecond or less in nearly every
+  case; in a 180 s random walk on a VM with posted moves, rows 350-351, 7 to
+  11 reads of 11,250 naming a freed handle on the build of those rows, before
+  the recovery existed, and 762 to 1,584 with 1.13.0).
+- **What the browser sometimes does after a click.** After a mouse button
+  release that coincides with the pointer crossing to another cursor region,
+  it sometimes announces an image handle that it frees within a millisecond,
+  and then announces nothing, although the pointer moves on. The browser goes
+  on naming the freed handle until the next change of cursor region. Without
+  the recovery below the pointer then shows the previous image, or the arrow
+  when there is no copy, for as long as that lasts: in the probe's walks, which
+  freeze the pointer while it happens, for the whole freeze (1 s or 12 s), and
+  in a player's trace 5.9 s, 6.6 s and 12.2 s. Why the browser does this is not
+  known. How the library found it is in
+  [INTERNALS.md](INTERNALS.md#how-it-works-and-why-it-looks-like-this).
+- **What the library does about it: the recovery.** When the browser has named
+  the same freed handle for 100 ms and announced nothing newer, the library
+  sends the browser one mouse move to a point just outside the page and one
+  back to where the pointer is. The browser then announces the cursor of the
+  position again, with a live handle, and the pointer shows what the page
+  asked for. The library looks at the state when it answers for the cursor and
+  with a timer of its own, since a resting pointer sends no messages. The move
+  back goes to the last position the page was sent. Once the page has been
+  told that the pointer left (or the window was hidden or made
+  click-through), that position is no longer where the pointer is, so the
+  move back then goes to where the system says the pointer is (and nothing
+  is sent if that is not over the window; row 404, `CC48`). Per
+  onset the wrong cursor still shows for about 100 to 160 ms: the recovery ends
+  the state, it does not prevent it.
+- **What the page sees.** The pointer leaves the page and comes back, without
+  the player doing it. Counted per recovery (`CC35b`, row 405: five recoveries
+  on a staged state, listeners added by the probe for the row and removed
+  after it, the pointer resting on an element with an image cursor):
+  - on the root element one `mouseleave`, one `mouseenter`, one `pointerleave`
+    and one `pointerenter`;
+  - on the element under the pointer one `mouseleave` and one `mouseenter`;
+  - on the document (bubbling) one `mouseout` and one `mouseover`;
+  - one `mousemove`, at the pointer's position. No `mousemove` came for the
+    point outside the page: none with coordinates outside the viewport in any
+    run;
+  - the element under the pointer matched `:hover` before the recoveries and
+    after them.
+
+  The `mouseenter` follows the `mouseleave` about a millisecond later on the
+  page's own clock (`performance.now`): 0.60, 0.70 and 0.90 ms (shortest,
+  median, longest of 5 pairs) in a run on a VM, 0.40, 0.90 and 1.20 ms on a
+  second machine with a real display (5 pairs). `CC35` (row 386) counted one
+  `mouseleave` and one `mouseenter` on the root element on a staged state, and
+  `CCR11` (row 388), with real clicks, the page counted as many `mouseleave`
+  as there were recoveries and none while a button was down. Its `mouseenter`
+  count was equal to the `mouseleave` count in three of the final runs and one
+  higher in the others; the one more is the pointer's first entry at the start
+  of the walk, not a recovery. Not measured: elements deeper in the hover
+  chain than the one under the pointer and the root (only those two were
+  counted), whether a `:hover` style is visibly lost between the leave and the
+  enter (whether a frame is drawn in between), and the game.
+
+  When it comes: the state begins about 22 ms after a button release and the
+  library waits 100 ms, so roughly 100 to 200 ms after a button release (the
+  release of the click, not its press), or while the pointer rests. What that
+  can do to a page: a menu or a tooltip that opens on click and closes on
+  `mouseleave` closes right after it opened, a hover animation restarts, a
+  `:hover` style can flicker (not measured). The `mouseenter` comes about a
+  millisecond after the `mouseleave` and a `mousemove` at the same position
+  follows. A page can use that, see "Switching it off".
+- **When it is not sent.** With a mouse button down that the window saw go
+  down (asked again after 100 ms); within 50 ms after a button went up; more
+  than three times for one stuck state; within 500 ms of the window's last one;
+  when the pointer is not over the visible window; while the window is hidden
+  or closed or the game is quitting; and with the option off. The bound that
+  always holds is the spacing: at most two a second per window. The cap of
+  three is per stuck state, and a state ends with every answer that is not
+  the same freed name, so a browser that falls back into the state after each
+  recovery starts a new one each time. In the measurements that happened only
+  after a new click.
+- **Which pages.** Only a page whose cursor is a handle without a system cursor
+  id, and that handle freed. The standard system cursors (`pointer`, `text`,
+  ...) come with an id and are never affected, so a page that uses only them
+  is not affected. It was measured with CSS image cursors (`cursor: url(...)`);
+  not measured are the CSS keyword cursors that the browser draws from its own
+  bitmaps. The option has an effect only in an interactive HUD, the one window
+  in which the library sets the cursor.
+- **Switching it off.** `OverlayOptions.RecoverStuckCursor = false`. Nothing
+  of the above then runs (no timer, no record), the library sends the page no such pair,
+  and the cursor can stay on the previous image until the page's cursor changes
+  again, seconds in the measurements. A page that wants to tolerate the pair
+  instead can wait on `mouseleave`: do not act at once, wait a few tens of
+  milliseconds (a timer) and do nothing if a `mouseenter` has come in the
+  meantime. The `mouseenter` of a recovery follows the `mouseleave` about a
+  millisecond later (0.4 to 1.2 ms in ten pairs), so the timer finds it
+  there; a pointer that really left and is back within that time is over the
+  page again anyway. Keeping state in script instead of `:hover` helps as
+  well.
+  [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-pointer-over-a-hud-shows-the-arrow-instead-of-the-pages-image-cursor-or-is-gone-for-a-moment)
+  says how to tell it from a real leave.
 - **Nothing hides the cursor.** The HUD never sets a NULL cursor, not even for
-  an instant (that is a fact of the code; a display shows it only with a real
-  pointer, and this build has not been run with one). 1.13.0 cleared the cursor before setting a handle that was
-  already the thread's cursor, to find out whether it was alive, and on a real
-  display the pointer was missing for single frames (281-289 samples of one
-  millisecond without a cursor in 150 s of random movement over image
-  cursors, measured with `GetCursorInfo` on a second machine with an
-  experimental build, not yet measured with this one). Whether a handle is alive is told
-  by `SetCursor` itself.
+  an instant. Measured with the real pointer on a second machine, `GetCursorInfo`
+  read 1 ms apart over a random walk of 150 s: the final build had 0 samples
+  without a cursor (of 687 changes of the shown cursor), 1.13.0 had 170 (281
+  to 289 in earlier runs), because it cleared the cursor before setting a
+  handle that was already the thread's cursor. With real clicks the final
+  build had 0 samples in every run. Whether a handle is alive is told by
+  `SetCursor` itself.
 - **`cursor: none` is not honoured; the HUD shows the arrow.** The browser
   answers `none` with no handle and system id 0, and measured with a real
   mouse (runtime 158.0.4370.61, row 140, `CIR4`) it went on giving that same
@@ -805,15 +908,67 @@ What to expect from the page's side, measured on runtime 158 (rows 130-140 and
   posted moves the browser did not always announce the move from an image
   cursor back onto an area with the default cursor, so the HUD kept the
   earlier cursor there. Under a real mouse the way back from an image cursor
-  was announced (row 140, `CIR2`); the way back from `none` was not.
+  was announced (row 140, `CIR2`); the way back from `none` was not. After a
+  mouse button release the browser's own update of the cursor came about 22 ms
+  later with a real pointer.
+
+What the recovery changed, measured on a second machine with a real pointer
+and the real left button, on the probe's page of image cursors (rows 387-389,
+`CCR10` to `CCR12`). The probe clicks far more often than a player does, and
+every press is followed by a change of cursor region in the same 16 ms tick,
+which is the order that provokes the state; the runs differ in length (150 s
+or 300 s) and in how fast they click.
+
+| Build | Runs | Presses | Stuck episodes | Longest freed run or episode | Recoveries |
+|---|---|---|---|---|---|
+| Final, `RecoverStuckCursor` on | 5 | 4,525 | 0 | 112.2 to 112.6 ms in three runs, 431.3 ms in a fourth, 0.0 ms in the fifth | 19 |
+| Final, `RecoverStuckCursor` on, the batch that confirmed the final library | 3 | 2,659 | 0 | 191.9, 112.6 and 250.9 ms | 16 |
+| Final, `RecoverStuckCursor` off | 3 | 2,318 | 18 | 12.0 s (the probe's walk waits at most 12 s) | 0 |
+| 1.13.0 | 1 (fast clicks) | 2,779 | 24 | 12.5 s | none |
+
+A stuck episode is the same freed handle named for 500 ms or more. The 431 ms
+run is the spacing at work: a state that came back within 500 ms of a recovery
+waited for the rest of the 500 ms. In the two 300 s fast-click runs on the probe's
+usual page the cursor on screen was the page's in 73.7 and 73.5% of the reads
+with the recovery on (79.1% in the 150 s fast run with image cursors
+everywhere), 44.3 and 58.2% with it off and 34.2% on 1.13.0 (`CCR12`, a measurement that gives the
+browser no grace for its own 22 ms delay, so it does not reach 100% on any
+build). The page counted 19 `mouseleave` for the 19 recoveries and none with
+a button down. The longest stretch of reads in which the cursor on screen was
+not the one the page asks for where the pointer is (`CCR13`, row 390, which
+gives the browser no grace either): with the recovery on 128.2, 155.6, 39.1,
+112.2 and 160.3 ms in the five runs, so at most 160.3 ms; with the option off
+56.7 ms (a run without an episode), 12,047.8 ms and 12,077.3 ms; 1.13.0
+12,265.0 ms. The 12 s are the probe's limit. Without clicks, in 150 s of random movement, there was no
+stuck episode on the final build and none on 1.13.0, and 1.13.0 left the
+pointer without a cursor in 170 samples (see "Nothing hides the cursor").
+
+The five runs of the first row are from the build before the last one-line
+change to the library (FAULT-TESTS.md describes it); the confirming batch,
+the second row, ran the final library. In its three runs the cursor on screen
+was the page's in 88.5, 73.1
+and 78.9% of the reads. The page counted 16 `mouseleave` for the 16
+recoveries (3, 12 and 1), none with a button down. The longest stretches of
+wrong reads were 128.1, 156.2 and 127.2 ms.
+
+Limits. Nothing here has run in the game: the measurements are on two
+machines, with stand-in windows and the probe's own page, on runtime
+158.0.4370.61. The cause inside the browser is not known, and the recovery
+does not prevent the state (about 100 to 160 ms of the wrong cursor per
+onset). How often the state begins in real use is not known; the rates above
+are for the probe's clicking. The cost to the page is the pair of events
+described above. When click-through is switched off while the pointer already
+rests over the HUD, the cursor follows only with the next mouse move.
 
 What is measured and what is not: the rows of the probe mode `cursor-churn`
-(340-362 and 370) run without a pointer and judge what the thread's cursor is after
-each answer, with the freed handle staged and with the old sequence of 1.13.0
-as a provocation; that nothing is ever without a cursor on the display, and
-that the pointer follows a page under a real pointer, needs a real display and
-is `cursor-churn-real` (rows 363-369), run by a person on a second machine and
-not yet run with this build. Nothing here has been run in the game.
+(340-362, 370, 375, 377, 378-386 and 392-405, the last ones the sub-mode
+`cursor-churn recovery`, row 391) run without a pointer and judge what the thread's cursor
+is after each answer, with the freed handle staged and with the old sequence of
+1.13.0 as a provocation. That nothing is ever without a cursor on the display,
+that the pointer follows a page under a real pointer, the clicks and the
+captured drag need a real display and are `cursor-churn-real` (rows 363-369,
+376 and 387-390), run by a person on a second machine with the final build
+and with 1.13.0 as the counterproof. Nothing has been run in the game.
 
 ## Popups, file inputs and DevTools in an interactive HUD
 

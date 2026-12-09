@@ -326,6 +326,29 @@ namespace WebOverlay
         // the copy.
         private int cursorFreedNames;
         private int cursorCopiesShown;
+        // Recovery from a browser that goes on naming a freed cursor (see
+        // applyCursor). Overlay thread only. The record is the freed handle
+        // the browser names, the cursorChanges value when it was first seen,
+        // when (Stopwatch ticks, 0 for none), and how many nudges it got.
+        // stuckLastNudge is when the last nudge of any record went. cursorNudges
+        // counts all nudges, always, for the probe.
+        private IntPtr stuckHandle;
+        private int stuckChanges;
+        private long stuckSince;
+        private int stuckNudges;
+        private long stuckLastNudge;
+        private int cursorNudges;
+        // When a mouse button last went up (Stopwatch ticks, 0 for never).
+        private long lastButtonUp;
+        // Set by showCursor to the freed handle it found, or left at zero.
+        private IntPtr freedSeen;
+        // The last mouse message forwarded to the page (not the wheel's, which
+        // carries screen coordinates): where the pointer is as far as the page
+        // knows, and the MK_* flags it had.
+        private bool haveMouse;
+        private int lastMouseX;
+        private int lastMouseY;
+        private int lastMouseKeys;
         // True from a mouse message with a point inside the client area that
         // reached this window while it was visible (moves and button messages:
         // the system routes those by position, or to the window that holds the
@@ -700,6 +723,8 @@ namespace WebOverlay
                 ReleaseCapture();
             mouseButtonsDown = 0;
             pointerOver = false;
+            haveMouse = false;
+            clearStuckRecord();
             // The system's own leave notification may or may not still come;
             // either way the next move arms tracking again.
             trackingMouseLeave = false;
@@ -835,6 +860,7 @@ namespace WebOverlay
                 // longer happen. The window goes with the thread anyway.
                 pointerOver = false;
                 trackingMouseLeave = false;
+                clearStuckRecord();
                 if (!OverlayHost.Stopping)
                     ShowWindow(window, SW_HIDE);
                 setVisible(false, !OverlayHost.Stopping);
@@ -3743,6 +3769,11 @@ namespace WebOverlay
             trackingMouseLeave = false;
             ShowWindow(window, SW_HIDE);
             bool changed = setVisible(false);
+            // After the controller and the window are hidden, so nothing that
+            // they deliver on the way can start a record again.
+            KillTimer(window, CursorTimerId);
+            clearStuckRecord();
+            haveMouse = false;
             // Hand the keyboard back to the game, not to whatever sits behind.
             // A HUD does not take it on its own - the keyboard guard and the
             // window's WM_MOUSEACTIVATE answer see to that - but the game's
@@ -3813,6 +3844,10 @@ namespace WebOverlay
                 // which says nothing about where the pointer is. A message that
                 // is still dispatched after Hide does not count either.
                 pointerOver = isVisible && pointInClient(x, y);
+                haveMouse = true;
+                lastMouseX = x;
+                lastMouseY = y;
+                lastMouseKeys = virtualKeys;
             }
             if (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP)
             {
@@ -3835,6 +3870,7 @@ namespace WebOverlay
                 case WM_RBUTTONUP:
                 case WM_MBUTTONUP:
                 case WM_XBUTTONUP:
+                    lastButtonUp = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (mouseButtonsDown > 0 && --mouseButtonsDown == 0)
                         ReleaseCapture();
                     break;
@@ -3922,6 +3958,11 @@ namespace WebOverlay
         {
             endDrag();
             closed = true;
+            // Not while the game quits: the window is then left to the thread
+            // exit, and the timer handler returns for Stopping anyway.
+            if (window != IntPtr.Zero && !OverlayHost.Stopping)
+                KillTimer(window, CursorTimerId);
+            clearStuckRecord();
             bool wasVisible = isVisible;
             isVisible = false;
             // A Show still waiting for the browser view is answered before
@@ -4409,9 +4450,13 @@ namespace WebOverlay
                 // is gone, and a straggler of the browser may still call.
                 if (closed || compositionController == IntPtr.Zero)
                     return WebView2Api.S_OK;
-                // The handle first: it is alive here - the browser frees it when
-                // it announces the next one - and the order matters, reading the
-                // system id before it broke two rows of cursor-image.
+                // The handle first: it is usually alive here - the browser frees
+                // it when it announces the next one - but after a button
+                // release it was measured freed within a millisecond of the
+                // announcement, sometimes already when the library selects it
+                // right after this read (see applyCursor), and the order
+                // matters: reading the system id before it broke two rows of
+                // cursor-image.
                 IntPtr handle = IntPtr.Zero;
                 int hr = WebView2Api.Method<WebView2Api.GetPointerDelegate>(
                     compositionController, WebView2Api.Composition_GetCursor)(compositionController, out handle);
@@ -4446,6 +4491,12 @@ namespace WebOverlay
                 // destroyed object that is kept alive, until another one
                 // replaces it.
                 destroyCursorCopy(previousCopy, false);
+                // A pointer that rests gets no WM_SETCURSOR, so nothing would
+                // notice that the handle just announced is already dead. Look
+                // at it again shortly.
+                if (options.RecoverStuckCursor && hr == WebView2Api.S_OK && handle != IntPtr.Zero
+                    && cursorId == 0 && pointerOver && isVisible)
+                    armCursorTimer(RestCheckMilliseconds);
                 return WebView2Api.S_OK;
             });
             WebView2Api.Method<WebView2Api.AddEventDelegate>(
@@ -4484,17 +4535,16 @@ namespace WebOverlay
         /// announced. The browser's own handle is set whenever it is alive,
         /// not a copy of it: that handle is what the browser itself would set,
         /// and the copy exists only for the one case in which that handle
-        /// cannot be shown. A handle
-        /// the browser has freed is not a new
+        /// cannot be shown. A handle the browser has freed is not a new
         /// announcement, so it never changes what is shown: if it is still on
         /// screen it stays, and if it is gone the library shows its own copy
-        /// of that image, made when the browser announced it (the handle is
-        /// alive when CursorChanged is delivered and freed when the next one
-        /// is; the browser can go on naming it for a while, and with it
-        /// cleared to NULL first - as 1.13.0 did - for seconds). Nothing
-        /// ever sets a NULL cursor: that clear turned a freed image into the
-        /// arrow and, on a real display, left the pointer without a cursor
-        /// for single frames.
+        /// of that image, made when the browser announced it. The handle is
+        /// usually alive when CursorChanged is delivered and freed when the
+        /// next one is, and the browser can go on naming it for a while after
+        /// that (with it cleared to NULL first, as 1.13.0 did, for seconds).
+        /// Nothing ever sets a NULL cursor: that clear turned a freed image
+        /// into the arrow and, on a real display, left the pointer without a
+        /// cursor for single frames.
         ///
         /// Whether a handle is alive is told by SetCursor itself, which never
         /// replaces a live cursor with a dead one (FAULT-TESTS rows 340-344).
@@ -4523,11 +4573,212 @@ namespace WebOverlay
         /// system cursor CursorChanged last reported, the only path before
         /// get_Cursor was bound, and ends at the arrow.
         ///
-        /// Two counters are always kept (cursorFreedNames, cursorCopiesShown),
-        /// and one diagnostic line is written the first time the copy is shown
-        /// for a handle.
+        /// The handle is not always alive when CursorChanged is delivered.
+        /// Measured with a real pointer (runtime 158.0.4370.61, a page of
+        /// image cursors, real clicks over 150 s): about 22 ms after a
+        /// button release, when the pointer crosses to another cursor region
+        /// in the same moment, the browser sometimes announces a handle that
+        /// it frees within about a millisecond (alive when the library
+        /// copies it, gone when the library selects it right after), and
+        /// then announces nothing more: it has moved on to a cursor it never
+        /// announced, and get_Cursor goes on returning the freed handle. What
+        /// is shown is then the old image or the arrow, the wrong cursor.
+        /// That happened up to 4 times in 150 s of real clicks without the
+        /// recovery. It lasts until the page's cursor next changes, 5.9 to
+        /// 12.2 s in a player's session; on a page with an image cursor in
+        /// every region it lasted 102 s and 145 s in two runs, although the
+        /// pointer went on changing regions.
+        ///
+        /// What ended it every time (35 of 35 with real clicks) is a mouse
+        /// move to a point outside the page followed at once by a move back
+        /// to where the pointer is: the browser then announces twice, the
+        /// arrow for the outside point 0.2 to 0.8 ms later and the cursor of
+        /// the position, with a live handle, 0.7 to 1.5 ms after the pair. A
+        /// leave alone does not end it, and under a held button (the capture)
+        /// neither does the outside move. The page sees the pointer leave and
+        /// come back, which is why OverlayOptions.RecoverStuckCursor can
+        /// switch it off. Counted per nudge on the probe's page (row CC35b):
+        /// one mouseleave and one mouseenter on the root element and on the
+        /// element under the pointer, one mouseout and one mouseover, one
+        /// pointerleave and one pointerenter, one mousemove at the pointer's
+        /// position and none for the point outside, the enter about a
+        /// millisecond after the leave (0.4 to 1.2 ms in ten pairs). It is
+        /// made (nudgeStuckCursor) only for a freed name that has lasted
+        /// 100 ms with no newer announcement, because a healthy browser names
+        /// a freed handle for a moment as well (1.2% of image announcements,
+        /// median 0.1 to 0.2 ms per run, nothing seen between 1 and 100 ms):
+        /// acting at first sight gave 39 nudges in 150 s of real clicks,
+        /// waiting 100 ms gave one in each of three runs. noteFreedName keeps
+        /// the record and its one-shot timer; the timer is also armed after
+        /// an announced image, because a resting pointer gets no WM_SETCURSOR
+        /// and nothing else would look. No nudge is sent within 50 ms after a
+        /// button went up, as a precaution, since the state begins in that
+        /// window: one of 19 nudges sent within 50 ms of a release (14.8 ms
+        /// after it, in a build that still cleared the cursor to NULL) was
+        /// followed by an image that was freed again within 20 ms, and the
+        /// next nudge, 167 ms later, ended it. Nudges are at least 500 ms
+        /// apart whatever the record, and at most three are sent for one
+        /// record. A record starts again with the next freed name, so only
+        /// the 500 ms spacing bounds a browser that is stuck again after
+        /// every nudge. The move back goes to the last position the page was
+        /// sent, or, once the page was told the pointer left (WM_MOUSELEAVE,
+        /// Hide, click-through), to where the system says the pointer is;
+        /// if that is not over the window, nothing is sent.
+        ///
+        /// Three counters are always kept (cursorFreedNames,
+        /// cursorCopiesShown, cursorNudges), one diagnostic line is written
+        /// the first time the copy is shown for a handle, and one for every
+        /// nudge.
         /// </summary>
         private void applyCursor()
+        {
+            freedSeen = IntPtr.Zero;
+            showCursor();
+            noteFreedName(freedSeen);
+        }
+
+        /// <summary>
+        /// Keeps the record of the freed name the browser goes on naming:
+        /// zero (an answer that was not a freed name) clears it, a handle or
+        /// an announcement different from the record's starts a new one and
+        /// arms the timer for the persistence time, and the same one after
+        /// that time is nudged.
+        /// </summary>
+        private void noteFreedName(IntPtr freed)
+        {
+            if (freed == IntPtr.Zero)
+            {
+                clearStuckRecord();
+                return;
+            }
+            if (!options.RecoverStuckCursor)
+            {
+                clearStuckRecord();
+                return;
+            }
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (stuckSince == 0 || stuckHandle != freed || stuckChanges != cursorChanges)
+            {
+                stuckHandle = freed;
+                stuckChanges = cursorChanges;
+                stuckSince = now;
+                stuckNudges = 0;
+                armCursorTimer((uint)StuckPersistMilliseconds);
+                return;
+            }
+            long lasted = ticksToMilliseconds(now - stuckSince);
+            if (lasted < StuckPersistMilliseconds)
+            {
+                armCursorTimer((uint)Math.Max(1, StuckPersistMilliseconds - lasted));
+                return;
+            }
+            nudgeStuckCursor(now, lasted);
+        }
+
+        private void clearStuckRecord()
+        {
+            stuckHandle = IntPtr.Zero;
+            stuckChanges = 0;
+            stuckSince = 0;
+            stuckNudges = 0;
+            // stuckLastNudge stays: the spacing of nudges is the window's, not
+            // the record's. A nudge itself makes the browser announce, which
+            // clears the record, and a browser that goes dead again after each
+            // nudge would otherwise be nudged every 150 ms.
+        }
+
+        private static long ticksToMilliseconds(long ticks) =>
+            ticks * 1000 / System.Diagnostics.Stopwatch.Frequency;
+
+        /// <summary>
+        /// Arms the one-shot cursor timer. Never while the game quits: the
+        /// window is then left for the thread exit and nothing may be added
+        /// to it. SetTimer on this thread's own window does not wait for
+        /// another thread. There is one timer id and so one pending deadline:
+        /// arming replaces it, and every firing looks at the record again and
+        /// arms what is still due.
+        /// </summary>
+        private void armCursorTimer(uint milliseconds)
+        {
+            if (closed || OverlayHost.Stopping || window == IntPtr.Zero)
+                return;
+            SetTimer(window, CursorTimerId, milliseconds, IntPtr.Zero);
+        }
+
+        /// <summary>
+        /// The recovery: a move to a point outside the page and one back to
+        /// where the pointer is (see applyCursor). Only with the pointer over
+        /// the visible window and no button down; with a button down it is
+        /// asked again later, because under the capture the outside move does
+        /// not help and would disturb a drag.
+        /// </summary>
+        private void nudgeStuckCursor(long now, long lasted)
+        {
+            if (!options.RecoverStuckCursor || closed || OverlayHost.Stopping || !isVisible
+                || !pointerOver || compositionController == IntPtr.Zero || window == IntPtr.Zero)
+                return;
+            if (mouseButtonsDown != 0)
+            {
+                armCursorTimer((uint)StuckPersistMilliseconds);
+                return;
+            }
+            if (stuckNudges >= StuckMaxNudges)
+                return;
+            if (lastButtonUp != 0)
+            {
+                // Also for a retry: whatever falls due inside the quiet time
+                // is asked again for the rest of it.
+                long afterUp = ticksToMilliseconds(now - lastButtonUp);
+                if (afterUp < ButtonUpQuietMilliseconds)
+                {
+                    armCursorTimer((uint)Math.Max(1, ButtonUpQuietMilliseconds - afterUp));
+                    return;
+                }
+            }
+            if (stuckLastNudge != 0)
+            {
+                long since = ticksToMilliseconds(now - stuckLastNudge);
+                if (since < StuckRetryMilliseconds)
+                {
+                    armCursorTimer((uint)Math.Max(1, StuckRetryMilliseconds - since));
+                    return;
+                }
+            }
+            if (!GetClientRect(window, out WebView2Api.RECT client))
+                return;
+            int x, y;
+            if (haveMouse && pointInClient(lastMouseX, lastMouseY))
+            {
+                x = lastMouseX;
+                y = lastMouseY;
+            }
+            else
+            {
+                var point = new POINT();
+                if (!GetCursorPos(out point))
+                    return;
+                ScreenToClient(window, ref point);
+                if (!pointInClient(point.x, point.y))
+                    return;
+                x = point.x;
+                y = point.y;
+            }
+            int keys = lastMouseKeys & ~(MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2);
+            // The record and the timer first: the calls below may deliver
+            // announcements before they return.
+            stuckNudges++;
+            stuckLastNudge = now;
+            cursorNudges++;
+            if (stuckNudges < StuckMaxNudges)
+                armCursorTimer((uint)StuckRetryMilliseconds);
+            OverlayHost.LogDiagnostic("overlay '" + title + "': the browser has named a freed cursor for "
+                + lasted + " ms; sending a mouse move outside the page and back (attempt "
+                + stuckNudges + " of " + StuckMaxNudges + "). The page sees a mouseleave and a mouseenter.");
+            sendMouse((int)WM_MOUSEMOVE, keys, 0, client.right + NudgeMargin, client.bottom + NudgeMargin);
+            sendMouse((int)WM_MOUSEMOVE, keys, 0, x, y);
+        }
+
+        private void showCursor()
         {
             IntPtr handle = IntPtr.Zero;
             int hr = -1;
@@ -4557,6 +4808,10 @@ namespace WebOverlay
                 }
                 if (freedName)
                 {
+                    // The three answers below (still on screen, the copy, the
+                    // arrow) are what the recovery looks at; a system cursor
+                    // named alongside is a live answer and is not.
+                    freedSeen = handle;
                     // Still on screen: it stays.
                     if (onThread)
                         return;
@@ -4690,6 +4945,17 @@ namespace WebOverlay
                             followGameWindow();
                             return IntPtr.Zero;
                         }
+                        if (wParam.ToInt64() == CursorTimerId)
+                        {
+                            // One-shot: stopped first, so whatever the check
+                            // arms again is the only timer left.
+                            KillTimer(hwnd, CursorTimerId);
+                            if (closed || OverlayHost.Stopping)
+                                return IntPtr.Zero;
+                            if ((pointerOver && isVisible) || GetCapture() == window)
+                                applyCursor();
+                            return IntPtr.Zero;
+                        }
                         break;
                     case WM_MOUSEACTIVATE:
                         // A click into a HUD reaches the page, but it never
@@ -4732,6 +4998,13 @@ namespace WebOverlay
                         {
                             trackingMouseLeave = false;
                             pointerOver = false;
+                            // The page is told the pointer left, so the place it
+                            // was last sent is no longer where the pointer is. A
+                            // recovery that falls due when the pointer comes back
+                            // (WM_SETCURSOR arrives before the mouse move) then
+                            // asks the system for the position instead of
+                            // sending the page back to where the pointer left.
+                            haveMouse = false;
                             sendMouse(WebView2Api.MouseEventLeave, 0, 0, 0, 0);
                             return IntPtr.Zero;
                         }
@@ -4968,6 +5241,35 @@ namespace WebOverlay
         private const int MinimumWidth = 200;
         private const int MinimumHeight = 150;
         private const int TrackTimerId = 1;
+        private const int CursorTimerId = 2;
+        // How long the browser must have named the same freed handle, with
+        // no newer announcement, before it counts as stuck. Measured: a
+        // healthy browser frees a handle a moment before it delivers the next
+        // announcement (1.2% of image announcements, median 0.1 to 0.2 ms per
+        // run, nothing seen between 1 and 100 ms); acting at first sight gave
+        // 39 nudges in 150 s of real clicks, waiting 100 ms gave one in each
+        // of three runs.
+        private const long StuckPersistMilliseconds = 100;
+        // At least this long between two nudges of one window, whatever the
+        // record, and the delay of the retry timer after a nudge.
+        private const long StuckRetryMilliseconds = 500;
+        private const int StuckMaxNudges = 3;
+        // No nudge this soon after a button went up, as a precaution. The
+        // state begins about 22 ms after a release when the pointer moves to
+        // another cursor region in that time. Of 19 nudges sent within 50 ms
+        // of a release (in a build that still cleared the cursor to NULL)
+        // one, 14.8 ms after the release, was followed by an image that was
+        // freed again within 20 ms; the next nudge, 167 ms later, ended it.
+        private const long ButtonUpQuietMilliseconds = 50;
+        // A pointer that rests gets no WM_SETCURSOR, so after an announcement
+        // of an image the handle is looked at once more after this long.
+        private const uint RestCheckMilliseconds = 50;
+        private const int NudgeMargin = 40;
+        private const int MK_LBUTTON = 0x0001;
+        private const int MK_RBUTTON = 0x0002;
+        private const int MK_MBUTTON = 0x0010;
+        private const int MK_XBUTTON1 = 0x0020;
+        private const int MK_XBUTTON2 = 0x0040;
         private const uint TrackIntervalMilliseconds = 500;
         private const int OutboxLimit = 100;
         private const uint SWP_NOZORDER = 0x0004;

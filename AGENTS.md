@@ -45,7 +45,14 @@ Read it, copy a template, stop reading documentation.
   self-signed HTTPS server (SPT's) with `AcceptCertificates` and a pin, its origin
   also in `AllowedOrigins`, instead of a loopback proxy; send objects and arrays
   over `overlay.send` as they are (they arrive as JSON text, before 1.13.0 as
-  `[object Object]`); `cursor: url(...)` works in an interactive HUD,
+  `[object Object]`); `cursor: url(...)` works in an interactive HUD
+  (in 1.13.0 itself an image cursor could turn into the arrow for seconds and
+  the pointer could vanish for single frames; that is fixed in 1.14.0, so a
+  page that uses image cursors should require that one; after a click the
+  page can see the pointer leave and come back (one `mouseleave` and one
+  `mouseenter`, about a millisecond apart, and one `mousemove` at the same
+  position) from the recovery, and `RecoverStuckCursor = false` switches that
+  off),
   but `cursor: none` and a fully transparent image cursor show the arrow: the
   cursor cannot be hidden there.
 - Poll hotkeys with `Input.GetKeyDown` plus your own modifier check.
@@ -121,7 +128,9 @@ Read it, copy a template, stop reading documentation.
   window pops up while the game quits. Dispose and leave. The silence is
   meant to start at the game's quit signal (`Application.quitting`), earlier
   than the library's own `OnDestroy`, so do not start anything from a quit
-  handler of your own or from Update frames after it.
+  handler of your own or from Update frames after it: `Create` returns null
+  and `IsAvailable` is false by then, and that is the quit, not a reason for a
+  fallback.
 - Never post in a loop faster than the library's overlay thread drains -
   about 9,600 commands a second. Each overlay has a share of the command
   queue (1,024 waiting commands); past it your commands are dropped with a

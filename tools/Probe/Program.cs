@@ -460,7 +460,7 @@ internal static class Program
         check("G5 the display-only HUD is click-through", hitRoot == backdrop, "hit " + who);
 
         hud.Dispose();
-        DestroyWindow(backdrop);
+        closeProbeWindow(backdrop);
         Thread.Sleep(300);
         finish();
     }
@@ -497,7 +497,7 @@ internal static class Program
         check("I2 a real mouse click reaches the HTML button", clicked, "clicked=" + clicked);
 
         hud.Dispose();
-        DestroyWindow(backdrop);
+        closeProbeWindow(backdrop);
         Thread.Sleep(300);
         finish();
     }
@@ -614,7 +614,7 @@ internal static class Program
             hitRoot == hudWindow ? "hit THE HUD ITSELF" : hitRoot == backdrop ? "hit backdrop" : "hit other");
 
         hud.Dispose();
-        DestroyWindow(backdrop);
+        closeProbeWindow(backdrop);
         Thread.Sleep(300);
         finish();
     }
@@ -672,9 +672,10 @@ internal static class Program
     private static int backdropClicks;
 
     /// <summary>
-    /// The backdrop lives on this thread, and its window procedure only runs
-    /// when someone dispatches. Without this the counter stays at zero however
-    /// the click was routed - which says nothing about the overlay.
+    /// Waits, dispatching for the calling thread. The backdrop used to live on
+    /// this thread, where its window procedure only ran while someone
+    /// dispatched. It has a thread of its own now (createProbeWindow), so this
+    /// is a wait that also keeps the caller's own windows answering.
     /// </summary>
     internal static void PumpBackdrop(int milliseconds)
     {
@@ -758,7 +759,7 @@ internal static class Program
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr window, IntPtr region, bool redraw);
 
-    internal static void DestroyProbeWindow(IntPtr window) => DestroyWindow(window);
+    internal static void DestroyProbeWindow(IntPtr window) => closeProbeWindow(window);
 
     internal static void SendRealClick(int x, int y) => sendRealClick(x, y);
 
@@ -878,13 +879,53 @@ internal static class Program
 
     private static WndProcDelegateP backdropProc;
 
+    /// <summary>
+    /// A window of the probe on a thread of its own that dispatches. It stands
+    /// for what lies under an overlay in a game, and a game's window answers.
+    /// The probe's main thread does not dispatch while a mode runs. Windows
+    /// puts a window of class 'Ghost' in the place of a top-level window whose
+    /// thread does not answer (documented as after five seconds, not measured
+    /// here), and a click through the overlay then finds that ghost instead of
+    /// the backdrop: seen in hud-clickthrough, row CT40b, on the second
+    /// machine, mostly when the mode ran right after shutdown-owner-blocked.
+    /// Why that order matters was not measured.
+    /// </summary>
     private static IntPtr createProbeWindow(string className, uint brush, int x, int y, int w, int h)
+    {
+        IntPtr created = IntPtr.Zero;
+        var ready = new ManualResetEventSlim(false);
+        new Thread(() =>
+        {
+            created = createProbeWindowHere(className, brush, x, y, w, h);
+            ready.Set();
+            while (GetMessageP(out MSGP message, IntPtr.Zero, 0, 0) > 0)
+            {
+                TranslateMessageP(ref message);
+                DispatchMessageP(ref message);
+            }
+        }) { IsBackground = true, Name = "probe window" }.Start();
+        ready.Wait();
+        return created;
+    }
+
+    /// <summary>
+    /// DestroyWindow only works on the window's own thread, and a probe window
+    /// has one of its own: ask it to close and wait until it has.
+    /// </summary>
+    private static void closeProbeWindow(IntPtr window)
+    {
+        SendMessageTimeoutP(window, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero, 0, 3000, out _);
+    }
+
+    private static IntPtr createProbeWindowHere(string className, uint brush, int x, int y, int w, int h)
     {
         if (backdropProc == null)
             backdropProc = (hw, m, wp, lp) =>
             {
                 if (m == 0x0201)
                     System.Threading.Interlocked.Increment(ref backdropClicks);
+                if (m == 0x0002 /* WM_DESTROY */)
+                    PostQuitMessage(0);     // the window's thread ends with it
                 return DefWindowProc(hw, m, wp, lp);
             };
         var wc = new WNDCLASSEXP
@@ -1047,8 +1088,19 @@ internal static class Program
     private static extern IntPtr CreateWindowExP(uint exStyle, string className, string title, uint style,
         int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
 
-    [DllImport("user32.dll")]
+    // The W entry: the windows are registered and created with the W calls, and
+    // the A procedure read their title as one-byte text and kept its first letter.
+    [DllImport("user32.dll", EntryPoint = "DefWindowProcW")]
     private static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "GetMessageW")]
+    private static extern int GetMessageP(out MSGP message, IntPtr hwnd, uint min, uint max);
+
+    [DllImport("user32.dll")]
+    private static extern void PostQuitMessage(int exitCode);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+    private static extern IntPtr SendMessageTimeoutP(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetModuleHandleW")]
     private static extern IntPtr GetModuleHandleP(string module);

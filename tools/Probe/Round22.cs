@@ -26,8 +26,10 @@ using WebOverlay;
 //                                        rests on, with cursors the probe creates itself
 //   Probe.exe cursor-churn freed         rows CC12-CC16, a freed handle the browser still names, alone
 //   Probe.exe cursor-churn capture       rows CC25 and CC26, the cursor while the mouse capture is held and the pointer is outside
-//   Probe.exe cursor-churn walk [--seconds 180] [--seed 31] [--no-freeze]
+//   Probe.exe cursor-churn walk [--seconds 180] [--seed 31] [--no-freeze] [--old-sequence] [--no-recovery] [--bg-image]
 //                                        the random walk of row CC15, longer, one line of numbers
+//   Probe.exe cursor-churn recovery [--leg-seconds 240] [--rest-attempts 12]
+//                                        rows CC27-CC48, the recovery from a browser that goes on naming a freed cursor
 //
 // No input of any kind is sent. A move is a WM_MOUSEMOVE posted to the probe's
 // own overlay window, forwarded to the browser exactly as a real one is; what
@@ -43,6 +45,14 @@ using WebOverlay;
 // from a script:
 //
 //   Probe.exe cursor-churn-real --yes-real-input [--harvest 150] [--lifecycle 15] [--capture 10]
+//                                [--clicks [--one-in 12] [--hold-min 3] [--hold-max 24]] [--bg-image] [--no-recovery]
+//
+// --clicks makes the harvest press the real left button (SendInput) now and then: with probability 1 in --one-in per
+// tick on an image region it presses, holds it for --hold-min to --hold-max ticks (16 ms each), lets it go and takes the
+// next region in the same tick, which is the order that provokes the browser's stuck cursor. The page then swaps the two
+// image cursors while an image box is pressed (:active). --bg-image gives the plain page area image A as its cursor, so
+// that every cursor is an image. --no-recovery creates the HUD with RecoverStuckCursor off (the counterproof). The
+// page counts mouseleave and mouseenter on its root element, which is what a nudge of the library looks like to it.
 //
 // --capture N is the captured drag of rows CCR8 and CCR9: it presses and releases the real left button (SendInput), N
 // times, and given alone it is the only part that runs.
@@ -90,6 +100,11 @@ internal static partial class NewApi
         private static double scale = 1.0;
         private static int failedRows, inconclusiveRows;
         private static bool realMode;
+        private static bool clickMode, bgImage, noRecovery;
+        private static int clickOneIn = 12, clickHoldMin = 3, clickHoldMax = 24;
+        // What the page reports about its root element (message "pe=leaves,enters,leavesWithAButtonDown"): the
+        // browser sees a nudge of the library as one mouseleave and one mouseenter there.
+        private static long pageLeaves, pageEnters, pageLeavesWithButtons;
         private static readonly Stopwatch clock = Stopwatch.StartNew();
         private static readonly Dictionary<IntPtr, Kind> known = new Dictionary<IntPtr, Kind>();
 
@@ -113,13 +128,23 @@ internal static partial class NewApi
         {
             string a = png(Color.FromArgb(230, 40, 40), HotAX, HotAY);
             string b = png(Color.FromArgb(40, 90, 230), HotBX, HotBY);
-            return "<!doctype html><html><body style='margin:0;height:100vh;overflow:hidden;background:rgba(30,30,30,0.5)'>"
+            string clickStyle = clickMode
+                ? "<style>#imga:active{cursor:url(data:image/png;base64," + b + ") " + HotBX + " " + HotBY + ",auto !important}"
+                    + "#imgb:active{cursor:url(data:image/png;base64," + a + ") " + HotAX + " " + HotAY + ",auto !important}</style>"
+                : "";
+            string bodyCursor = bgImage ? ";cursor:url(data:image/png;base64," + a + ") " + HotAX + " " + HotAY + ",auto" : "";
+            return "<!doctype html><html><body style='margin:0;height:100vh;overflow:hidden;background:rgba(30,30,30,0.5)" + bodyCursor + "'>"
+                + clickStyle
                 + box("imga", BoxA, "cursor:url(data:image/png;base64," + a + ") " + HotAX + " " + HotAY + ",auto")
                 + box("imgb", BoxB, "cursor:url(data:image/png;base64," + b + ") " + HotBX + " " + HotBY + ",auto")
                 + box("hand", BoxHand, "cursor:pointer")
                 + box("none", BoxNone, "cursor:none")
                 + box("ghost", BoxGhost, "cursor:url(data:image/png;base64," + transparentPng() + ") 0 0,auto")
-                + "<script>window.chrome.webview.postMessage('dpr=' + window.devicePixelRatio);</script></body></html>";
+                + "<script>window.chrome.webview.postMessage('dpr=' + window.devicePixelRatio);"
+                + "(function(){var l=0,e=0,b=0,r=document.documentElement;"
+                + "function s(){window.chrome.webview.postMessage('pe='+l+','+e+','+b);}"
+                + "r.addEventListener('mouseleave',function(ev){l++;if(ev.buttons!==0)b++;s();});"
+                + "r.addEventListener('mouseenter',function(){e++;s();});document.addEventListener('mousemove',function(ev){if(window.__pm){window.chrome.webview.postMessage('pm='+ev.clientX+','+ev.clientY);}});})();</script></body></html>";
         }
 
         private static string box(string id, int[] r, string style) =>
@@ -161,7 +186,10 @@ internal static partial class NewApi
 
         private static bool bringUp(string title)
         {
-            overlay = WebOverlays.Create(title, new OverlayOptions { Transparent = true, Interactive = true, Width = 600, Height = 340 });
+            var options = new OverlayOptions { Transparent = true, Interactive = true, Width = 600, Height = 340 };
+            // Absent in a build from before the recovery: the probe then runs against it unchanged.
+            typeof(OverlayOptions).GetProperty("RecoverStuckCursor")?.SetValue(options, !noRecovery);
+            overlay = WebOverlays.Create(title, options);
             if (overlay == null)
             {
                 Console.WriteLine("FAIL create returned null");
@@ -169,6 +197,9 @@ internal static partial class NewApi
             }
             bool loaded = false, failed = false;
             double dpr = 0;
+            Interlocked.Exchange(ref pageLeaves, 0);
+            Interlocked.Exchange(ref pageEnters, 0);
+            Interlocked.Exchange(ref pageLeavesWithButtons, 0);
             overlay.Failed += () => failed = true;
             overlay.PageLoaded += () => loaded = true;
             overlay.MessageReceived += m =>
@@ -176,6 +207,17 @@ internal static partial class NewApi
                 if (m.StartsWith("dpr=") && double.TryParse(m.Substring(4), System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture, out double d))
                     dpr = d;
+                else if (m.StartsWith("pm=")) { string[] q = m.Substring(3).Split(','); if (q.Length == 2 && double.TryParse(q[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double px) && double.TryParse(q[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double py)) { lastPmX = px; lastPmY = py; } }
+                else if (m.StartsWith("pe="))
+                {
+                    string[] parts = m.Substring(3).Split(',');
+                    if (parts.Length == 3 && long.TryParse(parts[0], out long l) && long.TryParse(parts[1], out long e) && long.TryParse(parts[2], out long b))
+                    {
+                        Interlocked.Exchange(ref pageLeaves, l);
+                        Interlocked.Exchange(ref pageEnters, e);
+                        Interlocked.Exchange(ref pageLeavesWithButtons, b);
+                    }
+                }
             };
             overlay.LoadHtml(pageHtml());
             wait(() => (loaded && dpr > 0) || failed, 25000);
@@ -340,6 +382,21 @@ internal static partial class NewApi
         }
 
         private static int changes() => privateInt("cursorChanges");
+
+        // The library's nudge counter: -1 in a build from before the recovery.
+        private static int nudges() => privateInt("cursorNudges");
+
+        // Switches the recovery on the live window (its options object is the window's own copy). False when this
+        // build has no such option.
+        private static bool setRecover(bool on)
+        {
+            object options = windowObject?.GetType().GetField("options", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(windowObject);
+            PropertyInfo p = typeof(OverlayOptions).GetProperty("RecoverStuckCursor");
+            if (options == null || p == null)
+                return false;
+            p.SetValue(options, on);
+            return true;
+        }
 
         private static long ms(long ticks) => ticks * 1000 / Stopwatch.Frequency;
 
@@ -555,6 +612,7 @@ internal static partial class NewApi
                 r.Hr = slot<GetPointer>(7)(composition, out r.Named);
                 slot<GetUInt>(8)(composition, out r.Sys);
                 r.NamedKind = classify(r.Named, out r.Alive);
+                r.Last = lastAnnounced();
                 r.After = GetCursor();
                 r.AfterKind = classify(r.After, out _);
             });
@@ -669,7 +727,7 @@ internal static partial class NewApi
         // A new region every 20-400 ms, a read every 16 ms. With freeze the pointer stays where it is while the browser
         // names a freed handle (for 12 s at most), so that a stuck name is not cured by the next move, the way a
         // resting hand does not cure it either.
-        private static List<Rd> walk(int seconds, int seed, bool freeze, Action<Rd> each = null)
+        private static List<Rd> walk(int seconds, int seed, bool freeze, Action<Rd> each = null, Func<bool> stop = null)
         {
             park();
             read(Kind.Arrow);
@@ -693,6 +751,8 @@ internal static partial class NewApi
                 Rd r = read(cur);
                 rs.Add(r);
                 each?.Invoke(r);
+                if (stop != null && stop())
+                    break;
                 if (r.NamedKind == Kind.Dead)
                 {
                     if (deadH != r.Named) { deadH = r.Named; deadStart = r.T; }
@@ -1262,16 +1322,74 @@ internal static partial class NewApi
                 + "; named afterwards: " + hist(named2) + "; skipped because the browser did not name A's image: " + skipped);
         }
 
-        // CC11: the random walk. The stuck state of the browser (a freed handle named for seconds) is what it is about.
+        // Waits until neither the library's nudge counter nor the page's leave and enter counts have changed for 700 ms
+        // (a retry timer of the library may still be running when a walk ends, and the page's reports arrive late).
+        private static void settleCounters()
+        {
+            long deadline = Environment.TickCount64 + 6000, lastChange = Environment.TickCount64;
+            long prevPage = -1; int prevNudges = -2;
+            while (Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(50);
+                long page = Interlocked.Read(ref pageLeaves) * 1000003 + Interlocked.Read(ref pageEnters);
+                int n = nudges();
+                if (page != prevPage || n != prevNudges)
+                {
+                    prevPage = page;
+                    prevNudges = n;
+                    lastChange = Environment.TickCount64;
+                }
+                else if (Environment.TickCount64 - lastChange >= 700)
+                    return;
+            }
+        }
+
+        // What the library and the page counted between two points of a run.
+        private struct Counts
+        {
+            public int Nudges, Freed;
+            public long Leaves, Enters, LeavesWithButtons;
+        }
+
+        private static Counts countsNow() => new Counts
+        {
+            Nudges = nudges(),
+            Freed = privateInt("cursorFreedNames"),
+            Leaves = Interlocked.Read(ref pageLeaves),
+            Enters = Interlocked.Read(ref pageEnters),
+            LeavesWithButtons = Interlocked.Read(ref pageLeavesWithButtons),
+        };
+
+        private static Counts since(Counts a)
+        {
+            Counts b = countsNow();
+            return new Counts { Nudges = a.Nudges < 0 || b.Nudges < 0 ? -1 : b.Nudges - a.Nudges, Freed = a.Freed < 0 || b.Freed < 0 ? -1 : b.Freed - a.Freed, Leaves = b.Leaves - a.Leaves, Enters = b.Enters - a.Enters, LeavesWithButtons = b.LeavesWithButtons - a.LeavesWithButtons };
+        }
+
+        private static string countsText(Counts c) =>
+            "library nudges " + (c.Nudges < 0 ? "n/a (this build has no recovery)" : c.Nudges.ToString()) + ", page mouseleave " + c.Leaves + " (with a button down " + c.LeavesWithButtons + "), page mouseenter " + c.Enters
+            + ", freed-name answers of the library " + (c.Freed < 0 ? "n/a" : c.Freed.ToString());
+
+        // CC11 and CC29: the random walk, without the wrapper, so the healthy library. The stuck state of the browser (a
+        // freed handle named for seconds) is what CC11 is about. CC29 is the other side of the recovery: a healthy browser
+        // names a freed handle for a moment too (the handle is freed shortly before the next announcement arrives), and a
+        // recovery that acts on those would send the page a mouseleave and a mouseenter for nothing.
         private static void walkRow(int seconds)
         {
             long gdi0 = GetGuiResources(GetCurrentProcess(), 0), user0 = GetGuiResources(GetCurrentProcess(), 1);
+            Counts c0 = countsNow();
             List<Rd> rs = walk(seconds, 31, true);
             Stat s = stat(rs);
-            Thread.Sleep(500);
+            settleCounters();
+            Counts c = since(c0);
             row("CC11", s.StuckEpisodes == 0 && s.NullAfter == 0 && 100.0 * s.CorrectShown / Math.Max(1, s.Reads) >= 80 && s.LongestWrongMs <= 2000,
-                "random walk over A, B and the plain page (a new region every 20-400 ms, a read every 16 ms, the pointer frozen while the browser names a freed handle): no stuck episode (the same freed handle named for 500 ms or more), no answer without a cursor, the shown cursor is the page's in at least 80% of the reads and no wrong stretch lasts longer than 2 s. Measured on the unchanged library: 8-9 stuck episodes per 180 s and 58-73% right",
+                "random walk over A, B and the plain page (a new region every 20-400 ms, a read every 16 ms, the pointer frozen while the browser names a freed handle): no stuck episode (the same freed handle named for 500 ms or more), no answer without a cursor, the shown cursor is the page's in at least 80% of the reads and no wrong stretch lasts longer than 2 s. Without the wrapper this walk does not provoke the stuck state on every machine (it showed none in 60 s on the development machine with the recovery off and with 1.13.0); the provoked walk is CC27/CC28, and this row guards the healthy case",
                 line(s) + "; GDI " + gdi0 + " -> " + GetGuiResources(GetCurrentProcess(), 0) + ", USER " + user0 + " -> " + GetGuiResources(GetCurrentProcess(), 1));
+            int freedSeen = s.NamedDead;
+            string verdict = c.Leaves != 0 || c.Nudges > 0 ? "FAIL" : freedSeen == 0 && c.Freed <= 0 ? "INCONCLUSIVE" : "PASS";
+            row("CC29", verdict,
+                "the same walk without the wrapper (the healthy browser): the recovery sends no nudge and the page sees no mouseleave, while freed names do occur for a moment. The row can only fail a threshold that is too short if the walk met at least one freed name (a read naming one, or one the library counted), otherwise it is INCONCLUSIVE",
+                "reads naming a freed handle " + freedSeen + " of " + s.Reads + " (longest run " + f(s.LongestDeadRunMs) + " ms), " + countsText(c));
         }
 
         // CC12: whether the browser's own handle can be destroyed from here. It cannot (measured), so the freed state of
@@ -1303,6 +1421,43 @@ internal static partial class NewApi
                 detail ?? "the browser never named a live image handle for A in four attempts");
         }
 
+        private static string spread(long[] ticks)
+        {
+            Array.Sort(ticks);
+            Func<long, string> us = t => (t * 1000000.0 / Stopwatch.Frequency).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            return "min " + us(ticks[0]) + ", median " + us(ticks[ticks.Length / 2]) + ", 99th " + us(ticks[ticks.Length * 99 / 100]) + ", max " + us(ticks[ticks.Length - 1]) + " us over " + ticks.Length + " calls";
+        }
+
+        // CC12b: what the two getters cost. A getter that answers from a value the client library holds in this process
+        // takes well under a microsecond; one that asked the browser process would take tens of microseconds.
+        private static void getterCostRow()
+        {
+            park(700);
+            settleOn(Kind.A, out _);
+            long[] a = new long[4000], b = new long[4000];
+            IntPtr named = IntPtr.Zero;
+            uint sys = 0;
+            onOverlayThread(() =>
+            {
+                GetPointer getCursor = slot<GetPointer>(7);
+                GetUInt getId = slot<GetUInt>(8);
+                for (int i = 0; i < a.Length; i++)
+                {
+                    long t = Stopwatch.GetTimestamp();
+                    getCursor(composition, out named);
+                    a[i] = Stopwatch.GetTimestamp() - t;
+                }
+                for (int i = 0; i < b.Length; i++)
+                {
+                    long t = Stopwatch.GetTimestamp();
+                    getId(composition, out sys);
+                    b[i] = Stopwatch.GetTimestamp() - t;
+                }
+            });
+            row("CC12b", "MEASUREMENT", "what get_Cursor and get_SystemCursorId cost on the overlay's thread, the pointer resting on an image box (well under a microsecond: answered from what the client library holds in this process, not by a call into the browser process)",
+                "get_Cursor: " + spread(a) + "; get_SystemCursorId: " + spread(b) + "; named " + h(named) + ", system id " + sys);
+        }
+
         // A stand-in for the browser's answer: a COM object of the probe's own with the two getters of the composition
         // controller. For the length of one piece of work on the overlay thread - where CursorChanged is delivered and no
         // real announcement can come between two calls - it takes the place of the controller in the library's field,
@@ -1318,7 +1473,7 @@ internal static partial class NewApi
         private static IntPtr standIn, standInHandle;
         private static uint standInId;
 
-        private static int standInNamedHandle(IntPtr self, out IntPtr value) { value = standInHandle; return 0; }
+        private static int standInNamedHandle(IntPtr self, out IntPtr value) { value = standInHandle; standInReads++; return 0; }
 
         private static int standInNamedId(IntPtr self, out uint value) { value = standInId; return 0; }
 
@@ -1544,6 +1699,9 @@ internal static partial class NewApi
         // itself (if the thread's cursor is the named handle: SetCursor(NULL), then SetCursor(named)).
         private static void provocationRows(int seconds)
         {
+            // The recovery is off for these two rows: they are about how a freed name is displayed, and the recovery
+            // would end the very state they look at (CC27-CC48 are about the recovery).
+            bool hadOption = setRecover(false);
             oldSequence = true;
             Interlocked.Exchange(ref oldClears, 0);
             int freed = 0, nulls = 0, arrowForImage = 0, mismatch = 0, imagesNamed = 0;
@@ -1582,11 +1740,11 @@ internal static partial class NewApi
                     rounds++;
                 }
             }
-            finally { oldSequence = false; }
+            finally { oldSequence = false; if (hadOption) setRecover(true); }
             Stat s = stat(rs);
             long clears = Interlocked.Read(ref oldClears);
             row("CC22", clears < 1000 || imagesNamed < 1000 ? "INCONCLUSIVE" : nulls == 0 && arrowForImage == 0 && mismatch == 0 ? "PASS" : "FAIL",
-                "the way 1.13.0 provoked it: the probe's wrapper runs the old sequence (SetCursor(NULL) when the thread's cursor is the named handle, then SetCursor(named)) before the library answers WM_SETCURSOR, in the random walk, the pointer frozen while a freed handle is named. After every answer the thread's cursor is never NULL, never the arrow while the browser named an image, and is an image of the kind the browser named (a freed one still on screen counts, by the kind it had when it was seen alive). Judged when the wrapper ran the old sequence (cleared the thread's cursor) at least 1,000 times and at least 1,000 answers named an image, otherwise it provoked too little and the row is INCONCLUSIVE; the freed handle itself is judged by the staged rows CC13-CC16",
+                "with the recovery off, the way 1.13.0 provoked it: the probe's wrapper runs the old sequence (SetCursor(NULL) when the thread's cursor is the named handle, then SetCursor(named)) before the library answers WM_SETCURSOR, in the random walk, the pointer frozen while a freed handle is named. After every answer the thread's cursor is never NULL, never the arrow while the browser named an image, and is an image of the kind the browser named (a freed one still on screen counts, by the kind it had when it was seen alive). Judged when the wrapper ran the old sequence (cleared the thread's cursor) at least 1,000 times and at least 1,000 answers named an image, otherwise it provoked too little and the row is INCONCLUSIVE; the freed handle itself is judged by the staged rows CC13-CC16",
                 rounds + " rounds of the walk; answers naming a freed handle " + freed + " of " + imagesNamed + " naming an image; the wrapper cleared the thread cursor " + Interlocked.Read(ref oldClears) + " times; after the answer: NULL " + nulls
                 + ", arrow for an image " + arrowForImage + ", wrong kind " + mismatch + (notes.Count > 0 ? "; first: " + string.Join("; ", notes) : "") + "; " + line(s));
             int freed1 = privateInt("cursorFreedNames"), copies1 = privateInt("cursorCopiesShown");
@@ -1595,17 +1753,735 @@ internal static partial class NewApi
                 freed1 < 0 ? "this build has no counters" : "freed-name answers +" + (freed1 - freed0) + " (the probe counted " + freed + "), copy shown +" + (copies1 - copies0));
         }
 
+        // ---- CC27-CC31: the recovery from a browser that goes on naming a freed cursor -----------------------------------
+
+        private sealed class Leg
+        {
+            public Stat S;
+            public Counts C;
+            public long Clears;
+            public bool HasOption;
+            public int Seconds;
+        }
+
+        // One walk with the probe's wrapper (the old sequence of 1.13.0, which provokes the stuck state) and the recovery
+        // switched on or off on the live window.
+        // The stuck state starts by chance (control legs on the development VM met their first episode after 30 to 180 s, one of seven none in 240 s), so a leg is walked in rounds of 30 s
+        // until it has what it is for: the control until it has an episode, the recovery leg until it has three nudges or
+        // an episode, at most maxSeconds. The length is part of the numbers the row reports.
+        private static Leg legRun(bool wrapper, bool recover, int maxSeconds, int seed, Func<Stat, int, bool> enough)
+        {
+            var leg = new Leg { HasOption = setRecover(recover) };
+            Thread.Sleep(300);
+            Interlocked.Exchange(ref oldClears, 0);
+            Counts c0 = countsNow();
+            oldSequence = wrapper;
+            var rs = new List<Rd>();
+            try
+            {
+                for (int round = 0; leg.Seconds < maxSeconds; round++)
+                {
+                    rs.AddRange(walk(30, seed + round, true));
+                    leg.Seconds += 30;
+                    if (enough(stat(rs), nudges()))
+                        break;
+                }
+            }
+            finally { oldSequence = false; }
+            leg.S = stat(rs);
+            settleCounters();
+            leg.C = since(c0);
+            leg.Clears = Interlocked.Read(ref oldClears);
+            setRecover(true);
+            return leg;
+        }
+
+        private static string legText(Leg l) =>
+            l.Seconds + " s, the wrapper cleared the thread's cursor " + l.Clears + " times; " + countsText(l.C) + "; " + line(l.S);
+
+        // CC27 and CC28: the same provoked walk with the recovery off (the control) and on. The control decides whether the
+        // recovery row can be judged: a walk that provoked no stuck episode shows nothing.
+        private static void recoveryRows(int seconds)
+        {
+            Leg off = legRun(true, false, seconds, 7, (s, n) => s.StuckEpisodes >= 1);
+            int nudges0 = nudges();
+            Leg on = legRun(true, true, seconds, 8, (s, n) => s.StuckEpisodes >= 1 || n - nudges0 >= 3);
+            int offNudges = Math.Max(0, off.C.Nudges), onNudges = Math.Max(0, on.C.Nudges);
+            string offVerdict = off.C.Leaves != 0 || offNudges != 0 ? "FAIL" : off.S.StuckEpisodes >= 1 ? "PASS" : "INCONCLUSIVE";
+            row("CC28", offVerdict,
+                "control for CC27, the same provoked walk (the probe's wrapper runs 1.13.0's old sequence; the pointer is frozen while a freed handle is named, up to 12 s) with RecoverStuckCursor switched off: at least one stuck episode (the same freed handle named for 500 ms or more), no nudge and no mouseleave on the page. Without an episode the walk provoked nothing and CC27 cannot be judged"
+                + (off.HasOption ? "" : " (this build has no such option: the walk runs as it is)"),
+                legText(off));
+            string onVerdict;
+            string why = "";
+            if (!on.HasOption)
+            {
+                onVerdict = "FAIL";
+                why = "this build has no recovery; ";
+            }
+            else if (off.S.StuckEpisodes < 1)
+            {
+                onVerdict = "INCONCLUSIVE";
+                why = "the control (CC28) showed no stuck episode, so this walk provoked nothing; ";
+            }
+            else if (on.S.StuckEpisodes >= 1)
+                onVerdict = "FAIL";
+            else if (onNudges < 1)
+            {
+                onVerdict = "INCONCLUSIVE";
+                why = "the walk with the recovery on met no stuck state that lasted 100 ms, so there was nothing to recover; ";
+            }
+            else
+                onVerdict = on.C.Leaves == onNudges && on.C.LeavesWithButtons == 0 ? "PASS" : "FAIL";
+            row("CC27", onVerdict,
+                "the same provoked walk with the recovery on (the default): no stuck episode of 500 ms or more, at least one nudge, exactly as many mouseleave events on the page as nudges, and every one of them with no button down. Judged only when the control CC28 shows an episode"
+                + (on.HasOption ? "" : " (this build has no recovery; against it this row fails, which is the counterproof)"),
+                why + legText(on));
+        }
+
+        // CC30: a pointer at rest. A stuck name is provoked with the wrapper, then the probe stops: no posted move and no
+        // WM_SETCURSOR, only peeks at what the browser names. The library's own timer has to find the freed name and nudge.
+        private static void restRow(int attempts)
+        {
+            bool has = setRecover(true);
+            int recovered = 0, transient = 0, failed = 0, unexplained = 0, noOnset = 0;
+            var notes = new List<string>();
+            for (int a = 0; a < attempts && recovered < 2; a++)
+            {
+                bool found = false;
+                Rd seen = default;
+                Interlocked.Exchange(ref oldClears, 0);
+                oldSequence = true;
+                try
+                {
+                    // The walk stops once the same freed handle has been named for 40 ms of reads: most freed names are gone
+                    // within a millisecond and say nothing about a stuck state.
+                    IntPtr deadNow = IntPtr.Zero; long deadSince = 0;
+                    walk(30, 41 + a, true, r =>
+                    {
+                        if (r.NamedKind != Kind.Dead) { deadNow = IntPtr.Zero; return; }
+                        if (r.Named != deadNow) { deadNow = r.Named; deadSince = r.T; }
+                        if (!found && msF(r.T - deadSince) >= 40) { found = true; seen = r; oldSequence = false; }
+                    }, () => found);
+                }
+                finally { oldSequence = false; }
+                if (!found)
+                {
+                    noOnset++;
+                    continue;
+                }
+                Counts cs0 = countsNow();
+                int n0 = nudges();
+                long t0 = seen.T;
+                bool live = false;
+                double liveAt = double.NaN;
+                for (; msF(Stopwatch.GetTimestamp() - t0) < 450; )
+                {
+                    Rd p = peek();
+                    if (p.NamedKind != Kind.Dead)
+                    {
+                        live = true;
+                        liveAt = msF(p.T - t0);
+                        break;
+                    }
+                    Thread.Sleep(5);
+                }
+                Thread.Sleep(150);
+                settleCounters();
+                int dn = nudges() - n0;
+                Counts cd = since(cs0);
+                string note = "attempt " + (a + 1) + ": freed name seen, " + (live ? "live again after " + f(liveAt) + " ms" : "still freed at 450 ms") + ", nudges +" + dn;
+                if (live && dn == 0 && liveAt < 100) { transient++; note += " (a transient)"; }
+                else if (live && dn == 1 && liveAt <= 400)
+                {
+                    // One nudge is one mouseleave and one mouseenter on the page. A move outside without the one back would
+                    // still end the stuck name but leave the browser believing the pointer is outside.
+                    note += ", page mouseleave " + cd.Leaves + " and mouseenter " + cd.Enters;
+                    if (cd.Leaves == 1 && cd.Enters == 1) recovered++;
+                    else { failed++; note += " (the nudge did not reach the page as one leave and one enter)"; }
+                }
+                else if (!live) { failed++; note += dn == 0 ? " (the timer did not complete the recovery)" : " (a nudge was sent and the name stayed freed)"; }
+                else { unexplained++; note += " (unexplained)"; }
+                if (notes.Count < 8) notes.Add(note);
+                settleCounters();
+                park();
+            }
+            string verdict = failed > 0 ? "FAIL" : recovered >= 1 && unexplained == 0 ? "PASS" : "INCONCLUSIVE";
+            row("CC30", verdict,
+                "a pointer at rest: a stuck name is provoked with the wrapper, then nothing is posted and no WM_SETCURSOR is sent (only peeks); within 400 ms the browser names a live handle again and the library's nudge counter rose by exactly one, so its own timer completed the recovery, and the page saw exactly one mouseleave and one mouseenter. The walk stops when the same freed handle has been named for 40 ms of reads (most freed names are gone within a millisecond); one that is gone within 100 ms without a nudge is still counted as a transient and not as a recovery; with no attempt that recovered by a nudge the row is INCONCLUSIVE. The row cannot tell the library's 50 ms look after an announced image from the 100 ms timer of a freed name it has seen: both end in the same nudge"
+                + (has ? "" : " (this build has no recovery; against it a freed name is expected to stay)"),
+                "recovered by the timer " + recovered + ", transients " + transient + ", not recovered " + failed + ", unexplained " + unexplained + ", attempts without a freed name in 30 s " + noOnset + "; " + string.Join("; ", notes));
+        }
+
+        // CC31: no nudge within 50 ms after a button went up. The library's nudge is called directly (the stuck state itself
+        // cannot be made to order, and the real release that begins it is not posted here): right after a button-up the
+        // call sends nothing, 80 ms later the same call sends. The second call is the control: it shows that nothing else
+        // held the first one back.
+        private static void quietRow()
+        {
+            MethodInfo nudge = windowObject?.GetType().GetMethod("nudgeStuckCursor", BindingFlags.NonPublic | BindingFlags.Instance);
+            MethodInfo clear = windowObject?.GetType().GetMethod("clearStuckRecord", BindingFlags.NonPublic | BindingFlags.Instance);
+            if (nudge == null || clear == null)
+            {
+                row("CC31", "FAIL", "no nudge within 50 ms after a button went up", "this build has no recovery");
+                return;
+            }
+            bool has = setRecover(true);
+            park(600);
+            int[] box = BoxP;
+            int x = (int)Math.Round((box[0] + box[2] / 2.0) * scale), y = (int)Math.Round((box[1] + box[3] / 2.0) * scale);
+            int n0 = nudges(), n1 = -1, n2 = -1;
+            onOverlayThread(() =>
+            {
+                clear.Invoke(windowObject, null);
+                SendMessage(window, WM_MOUSEMOVE, IntPtr.Zero, lp(x, y));
+                SendMessage(window, WM_LBUTTONDOWN, (IntPtr)1, lp(x, y));
+                SendMessage(window, WM_LBUTTONUP, IntPtr.Zero, lp(x, y));
+                nudge.Invoke(windowObject, new object[] { Stopwatch.GetTimestamp(), 200L });
+                n1 = nudges();
+            });
+            Thread.Sleep(80);
+            onOverlayThread(() =>
+            {
+                nudge.Invoke(windowObject, new object[] { Stopwatch.GetTimestamp(), 200L });
+                n2 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            string verdict = n1 != n0 ? "FAIL" : n2 == n0 + 1 ? "PASS" : "INCONCLUSIVE";
+            row("CC31", verdict,
+                "no nudge within 50 ms after a button went up: the nudge asked for right after a posted press and release sends nothing, and the same ask 80 ms later sends one (the control: if that one is not sent either, something else holds the nudge back and the row is INCONCLUSIVE)",
+                "nudges before " + n0 + ", right after the button-up " + n1 + ", 80 ms later " + n2 + (has ? "" : "; this build has no option"));
+        }
+
+        // ---- CC32-CC35: the library's rules, staged -------------------------------------------------------------------
+
+        private static FieldInfo wf(string name) => windowObject?.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance);
+
+        private static MethodInfo wm(string name) => windowObject?.GetType().GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance);
+
+        // CC32 to CC34 call the library's own noteFreedName with a made-up freed handle while the overlay thread is held in
+        // the probe's action, so no timer and no announcement of the browser runs between the calls and the times are the
+        // probe's own. Each has a control that shows the nudge does go out when nothing is in its way.
+        //   CC32: a name that has lasted 90 ms is not nudged, one that has lasted 130 ms is (the persistence time).
+        //   CC33: nothing is sent while a button is held; the same record is nudged once the button is up (the control).
+        //   CC34: two records in a row are not nudged less than 500 ms apart (the spacing belongs to the window, because the
+        //   nudge itself makes the browser announce, which clears the record).
+        private static void stagedRows()
+        {
+            MethodInfo note = wm("noteFreedName"), clear = wm("clearStuckRecord");
+            FieldInfo lastNudge = wf("stuckLastNudge"), lastUp = wf("lastButtonUp");
+            if (note == null || clear == null || lastNudge == null || lastUp == null)
+            {
+                foreach (string id in new[] { "CC32", "CC33", "CC34" })
+                    row(id, "FAIL", "the library's nudge rules, staged", "this build has no recovery");
+                return;
+            }
+            bool has = setRecover(true);
+            park(600);
+            int[] box = BoxP;
+            int x = (int)Math.Round((box[0] + box[2] / 2.0) * scale), y = (int)Math.Round((box[1] + box[3] / 2.0) * scale);
+            IntPtr dead = (IntPtr)0x7A57;
+            object[] arg = { dead };
+            // What earlier rows left behind is forgotten and the pointer is over the page.
+            Action stage = () =>
+            {
+                clear.Invoke(windowObject, null);
+                lastNudge.SetValue(windowObject, 0L);
+                lastUp.SetValue(windowObject, 0L);
+                SendMessage(window, WM_MOUSEMOVE, IntPtr.Zero, lp(x, y));
+            };
+
+            int a0 = -1, a1 = -1, a2 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                a0 = nudges();
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(90);
+                note.Invoke(windowObject, arg);
+                a1 = nudges();
+                Thread.Sleep(40);
+                note.Invoke(windowObject, arg);
+                a2 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            row("CC32", a1 != a0 ? "FAIL" : a2 == a0 + 1 ? "PASS" : "INCONCLUSIVE",
+                "persistence time: a freed name the browser has gone on naming for 90 ms is not nudged, the same name at 130 ms is (the control: if that is not nudged either, something else holds the nudge back and the row is INCONCLUSIVE). A persistence time of 90 ms or less fails this row, one between 91 and 100 ms is not caught, one above 130 ms makes it INCONCLUSIVE",
+                "nudges before " + a0 + ", at 90 ms " + a1 + ", at 130 ms " + a2 + (has ? "" : "; this build has no option"));
+
+            int c0 = -1, c1 = -1, c2 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                c0 = nudges();
+                SendMessage(window, WM_LBUTTONDOWN, (IntPtr)1, lp(x, y));
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110);
+                note.Invoke(windowObject, arg);
+                c1 = nudges();
+                SendMessage(window, WM_LBUTTONUP, IntPtr.Zero, lp(x, y));
+                // The quiet time after a release is CC31's; here only the held button is under test.
+                lastUp.SetValue(windowObject, 0L);
+                note.Invoke(windowObject, arg);
+                c2 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            row("CC33", c1 != c0 ? "FAIL" : c2 == c0 + 1 ? "PASS" : "INCONCLUSIVE",
+                "no nudge while a mouse button is held: a freed name that has lasted 110 ms with a posted button down is not nudged (under the capture the move outside does not help and would disturb a drag); the same record is nudged once the button is up (the control)",
+                "nudges before " + c0 + ", with the button down " + c1 + ", after the button-up " + c2 + (has ? "" : "; this build has no option"));
+
+            int b0 = -1, b1 = -1, b2 = -1, b3 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                b0 = nudges();
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110);
+                note.Invoke(windowObject, arg);
+                b1 = nudges();
+                // The announcement the nudge makes ends the record; the browser then names a dead handle again.
+                clear.Invoke(windowObject, null);
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110);
+                note.Invoke(windowObject, arg);
+                b2 = nudges();
+                Thread.Sleep(420);
+                note.Invoke(windowObject, arg);
+                b3 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            string v34 = b1 != b0 + 1 ? "INCONCLUSIVE" : b2 != b1 ? "FAIL" : b3 == b1 + 1 ? "PASS" : "INCONCLUSIVE";
+            row("CC34", v34,
+                "spacing across records: a first nudge, then (the record cleared, as the browser's announcement does) a new freed name that has lasted 110 ms is not nudged 110 ms after the first nudge; the same record is nudged 530 ms after it (the control). Without the spacing a browser that goes dead again after every nudge is nudged every 150 ms",
+                "nudges before " + b0 + ", first " + b1 + ", 110 ms after it " + b2 + ", 530 ms after it " + b3 + (has ? "" : "; this build has no option"));
+
+            // The pointer is over the page and the page has reported it before the count starts.
+            onOverlayThread(() => stage());
+            settleCounters();
+            Counts s0 = countsNow();
+            int d0 = -1, d1 = -1;
+            onOverlayThread(() =>
+            {
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110);
+                note.Invoke(windowObject, arg);
+                d1 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            d0 = s0.Nudges;
+            settleCounters();
+            Counts sd = since(s0);
+            row("CC35", d1 != d0 + 1 ? "INCONCLUSIVE" : sd.Leaves == 1 && sd.Enters == 1 ? "PASS" : "FAIL",
+                "what a nudge is to the page: one mouseleave and one mouseenter on its root element, so the pointer is inside for the browser again afterwards (a move outside without the one back leaves the browser believing the pointer is outside)",
+                "nudges +" + (d1 - d0) + ", " + countsText(sd) + (has ? "" : "; this build has no option"));
+        }
+
+        // ---- CC36-CC48 and CC35b: what the staged rows leave open: the limits, the clearing, the wiring, the option, the position and what the page sees ----
+        private static int standInReads;
+        private static double lastPmX = -1, lastPmY = -1;
+
+        // Runs a script in the page and waits for its result (JSON text), up to 3 s.
+        private static string pageScript(string code)
+        {
+            bool done = false; string got = null;
+            overlay.ExecuteScript(code, v => { got = v; done = true; });
+            wait(() => done, 3000);
+            return got;
+        }
+
+        private static void extraRows()
+        {
+            MethodInfo note = wm("noteFreedName"), clear = wm("clearStuckRecord");
+            FieldInfo lastNudge = wf("stuckLastNudge"), lastUp = wf("lastButtonUp"), ptr = wf("pointerOver"), chg = wf("cursorChanges");
+            if (note == null || clear == null || lastNudge == null || lastUp == null || ptr == null || chg == null)
+            {
+                row("CC36", "FAIL", "the library members the rows CC36-CC48 stage", "no members");
+                return;
+            }
+            setRecover(true);
+            park(600);
+            int[] box = BoxP;
+            int x = (int)Math.Round((box[0] + box[2] / 2.0) * scale), y = (int)Math.Round((box[1] + box[3] / 2.0) * scale);
+            object[] arg = { (IntPtr)0x7A57 };
+            Action stage = () =>
+            {
+                clear.Invoke(windowObject, null);
+                lastNudge.SetValue(windowObject, 0L);
+                lastUp.SetValue(windowObject, 0L);
+                SendMessage(window, WM_MOUSEMOVE, IntPtr.Zero, lp(x, y));
+            };
+            // CC36: at most three nudges for one record
+            int m0 = -1, m3 = -1, m4 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                m0 = nudges();
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110); note.Invoke(windowObject, arg);
+                Thread.Sleep(510); note.Invoke(windowObject, arg);
+                Thread.Sleep(510); note.Invoke(windowObject, arg);
+                m3 = nudges();
+                Thread.Sleep(510); note.Invoke(windowObject, arg);
+                m4 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            row("CC36", m3 != m0 + 3 ? "INCONCLUSIVE" : m4 == m3 ? "PASS" : "FAIL", "at most three nudges for one record (the fourth ask, 510 ms after the third, sends nothing)",
+                "nudges before " + m0 + ", after three asks " + m3 + ", after the fourth " + m4);
+            // CC37: no nudge with the pointer not over the window
+            int p0 = -1, p1 = -1, p2 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                p0 = nudges();
+                ptr.SetValue(windowObject, false);
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110); note.Invoke(windowObject, arg);
+                p1 = nudges();
+                ptr.SetValue(windowObject, true);
+                note.Invoke(windowObject, arg);
+                p2 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            row("CC37", p1 != p0 ? "FAIL" : p2 == p0 + 1 ? "PASS" : "INCONCLUSIVE", "no nudge with the pointer not over the window; control: the same record is nudged once it is",
+                "nudges before " + p0 + ", pointer away " + p1 + ", pointer back " + p2);
+            // CC38: a newer announcement restarts the record
+            int c0 = -1, c1 = -1, c2 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                c0 = nudges();
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(60);
+                chg.SetValue(windowObject, (int)chg.GetValue(windowObject) + 1);
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(60); note.Invoke(windowObject, arg);
+                c1 = nudges();
+                Thread.Sleep(60); note.Invoke(windowObject, arg);
+                c2 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            row("CC38", c1 != c0 ? "FAIL" : c2 == c0 + 1 ? "PASS" : "INCONCLUSIVE", "a newer announcement restarts the record: the same freed name 120 ms after the first sight but 60 ms after the announcement is not nudged; control 60 ms later is",
+                "nudges before " + c0 + ", at 60 ms after the announcement " + c1 + ", at 120 ms " + c2);
+            // CC42: releaseMouseForClickThrough clears the record
+            MethodInfo rel = wm("releaseMouseForClickThrough");
+            int k0 = -1, k1 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                k0 = nudges();
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110);
+                rel.Invoke(windowObject, null);
+                SendMessage(window, WM_MOUSEMOVE, IntPtr.Zero, lp(x, y));
+                note.Invoke(windowObject, arg);
+                k1 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            row("CC42", k1 == k0 ? "PASS" : "FAIL", "switching click-through on clears the record: a name first seen 110 ms before, then click-through on and the pointer back, is a new record, not nudged at once",
+                "nudges before " + k0 + ", after " + k1);
+            // CC43: Hide clears the record
+            MethodInfo hide = windowObject.GetType().GetMethod("Hide"), show = windowObject.GetType().GetMethod("Show");
+            int h0 = -1, h1 = -1; bool vis = false;
+            onOverlayThread(() =>
+            {
+                stage();
+                h0 = nudges();
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110);
+                hide.Invoke(windowObject, new object[] { null });
+                show.Invoke(windowObject, new object[] { null });
+                SendMessage(window, WM_MOUSEMOVE, IntPtr.Zero, lp(x, y));
+                vis = (bool)wf("isVisible").GetValue(windowObject) && (bool)wf("pointerOver").GetValue(windowObject);
+                note.Invoke(windowObject, arg);
+                h1 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            row("CC43", !vis ? "INCONCLUSIVE" : h1 == h0 ? "PASS" : "FAIL", "Hide clears the record: a name first seen 110 ms before, then Hide, Show and the pointer back, is a new record",
+                "nudges before " + h0 + ", after " + h1 + ", visible and pointer over again: " + vis);
+            // CC44: the second move of the nudge goes to where the pointer is. The page reports its mouse moves ("pm=")
+            // only while a row asks for it (window.__pm): a message for every move of every walk would be work on the
+            // overlay thread that those walks did not have when their numbers were measured.
+            pageScript("window.__pm=true;1");
+            lastPmX = -1; lastPmY = -1;
+            int q0 = -1, q1 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                q0 = nudges();
+                note.Invoke(windowObject, arg);
+                Thread.Sleep(110);
+                note.Invoke(windowObject, arg);
+                q1 = nudges();
+                clear.Invoke(windowObject, null);
+            });
+            settleCounters();
+            double ex = x / scale, ey = y / scale;
+            row("CC44", q1 != q0 + 1 ? "INCONCLUSIVE" : Math.Abs(lastPmX - ex) <= 1.5 && Math.Abs(lastPmY - ey) <= 1.5 ? "PASS" : "FAIL", "the nudge's second move lands where the pointer is: the page's last mousemove is at the staged point",
+                "expected " + f(ex) + "," + f(ey) + ", page's last mousemove " + f(lastPmX) + "," + f(lastPmY));
+
+            // CC48: the system reports the pointer gone (WM_MOUSELEAVE) and the window forgets where the page last saw
+            // it. What the pointer's return does first is WM_SETCURSOR, before any mouse move: a recovery that falls
+            // due at that moment must not send the page back to the place the pointer had left. With no real pointer
+            // over the HUD the library then finds no position and sends nothing. When the real pointer is over the HUD
+            // (a real desktop), a nudge is right, and the page's last mousemove must be where the real pointer is.
+            {
+                FieldInfo have = wf("haveMouse");
+                if (have == null)
+                    row("CC48", "FAIL", "after WM_MOUSELEAVE the window has forgotten the last position sent to the page", "this build has no such field");
+                else
+                {
+                    bool known = false, forgotten = false, realOver = false, moved = false;
+                    int e0 = -1, e1 = -1;
+                    double rx = -1, ry = -1;
+                    lastPmX = -1; lastPmY = -1;
+                    onOverlayThread(() =>
+                    {
+                        stage();
+                        known = (bool)have.GetValue(windowObject);
+                        SendMessage(window, WM_MOUSELEAVE, IntPtr.Zero, (IntPtr)OwnLeave);
+                        forgotten = !(bool)have.GetValue(windowObject);
+                        var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+                        realOver = GetCursorInfo(ref ci) && WindowFromPoint(new Point(ci.x, ci.y)) == window;
+                        if (realOver && GetWindowRect(window, out RECT wr))
+                        {
+                            rx = (ci.x - wr.left) / scale;
+                            ry = (ci.y - wr.top) / scale;
+                        }
+                        // What WM_SETCURSOR for the client area does when the pointer is back, without the move that follows.
+                        ptr.SetValue(windowObject, true);
+                        e0 = nudges();
+                        note.Invoke(windowObject, arg);
+                        Thread.Sleep(110);
+                        note.Invoke(windowObject, arg);
+                        e1 = nudges();
+                        clear.Invoke(windowObject, null);
+                        ptr.SetValue(windowObject, false);
+                        var cj = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+                        moved = !GetCursorInfo(ref cj) || cj.x != ci.x || cj.y != ci.y;
+                    });
+                    settleCounters();
+                    bool atReal = Math.Abs(lastPmX - rx) <= 1.5 && Math.Abs(lastPmY - ry) <= 1.5;
+                    string v48 = !known ? "INCONCLUSIVE" : !forgotten ? "FAIL"
+                        : !realOver ? (e1 == e0 ? "PASS" : "FAIL")
+                        : e1 != e0 + 1 || moved ? "INCONCLUSIVE" : atReal ? "PASS" : "FAIL";
+                    row("CC48", v48,
+                        "the system reports the pointer gone (WM_MOUSELEAVE): the window forgets the last position it sent to the page, and a recovery that falls due before the next mouse message (the pointer is back, WM_SETCURSOR came first, a freed name has lasted 110 ms) does not send the page back to the place the pointer had left. With no real pointer over the HUD it sends nothing; with the real pointer over it, the page's last mousemove is where the real pointer is (INCONCLUSIVE when the real pointer moved during the row)",
+                        "position known before the leave " + known + ", forgotten after it " + forgotten + ", nudges " + e0 + " -> " + e1
+                        + (realOver ? "; the real pointer is over the HUD at " + f(rx) + "," + f(ry) + " (the staged point is " + f(ex) + "," + f(ey) + "), the page's last mousemove " + f(lastPmX) + "," + f(lastPmY) + (moved ? ", the real pointer moved" : "")
+                            : "; the real pointer is not over the HUD"));
+                }
+            }
+            pageScript("window.__pm=false;1");
+
+            // CC35b: what a nudge is to the page, counted in detail by listeners the probe adds for this row and removes
+            // after it. Five nudges, each for a record of its own, the pointer resting on box A, an element of its own,
+            // so the row also shows what the element under the pointer gets and how long the pointer is "outside" for
+            // the page (from the root's mouseleave to its mouseenter).
+            {
+                const int Rounds = 5;
+                int ax = (int)Math.Round((BoxA[0] + BoxA[2] / 2.0) * scale), ay = (int)Math.Round((BoxA[1] + BoxA[3] / 2.0) * scale);
+                string install = "(function(){if(window.__px){return 0;}var c={rl:0,re:0,bl:0,be:0,pl:0,pe:0,mo:0,mv:0,mm:0,mx:0,last:'',tl:0,gaps:[],h:[]};window.__px=c;"
+                    + "var r=document.documentElement,a=document.getElementById('imga');"
+                    + "function on(t,n,f){t.addEventListener(n,f);c.h.push([t,n,f]);}"
+                    + "on(r,'mouseleave',function(){c.rl++;c.tl=performance.now();});"
+                    + "on(r,'mouseenter',function(){c.re++;if(c.tl){c.gaps.push(performance.now()-c.tl);c.tl=0;}});"
+                    + "on(a,'mouseleave',function(){c.bl++;});on(a,'mouseenter',function(){c.be++;});"
+                    + "on(r,'pointerleave',function(){c.pl++;});on(r,'pointerenter',function(){c.pe++;});"
+                    + "on(document,'mouseout',function(){c.mo++;});on(document,'mouseover',function(){c.mv++;});"
+                    + "on(document,'mousemove',function(e){c.mm++;if(e.clientX<0||e.clientY<0||e.clientX>=window.innerWidth||e.clientY>=window.innerHeight){c.mx++;c.last=e.clientX+' '+e.clientY;}});"
+                    + "return 1;})()";
+                string zero = "(function(){var c=window.__px;if(!c){return 0;}c.rl=c.re=c.bl=c.be=c.pl=c.pe=c.mo=c.mv=c.mm=c.mx=0;c.last='';c.tl=0;c.gaps=[];return 1;})()";
+                string read = "(function(){var c=window.__px;if(!c){return '';}var g=c.gaps.slice().sort(function(p,q){return p-q;});"
+                    + "function t(v){return v===undefined?'n/a':v.toFixed(2);}"
+                    + "return [c.rl,c.re,c.bl,c.be,c.pl,c.pe,c.mo,c.mv,c.mm,c.mx,(document.querySelector('#imga:hover')?1:0),g.length,t(g[0]),t(g[Math.floor(g.length/2)]),t(g[g.length-1])].join(',')+';'+c.last;})()";
+                string remove = "(function(){var c=window.__px;if(!c){return 0;}for(var i=0;i<c.h.length;i++){c.h[i][0].removeEventListener(c.h[i][1],c.h[i][2]);}window.__px=undefined;return 1;})()";
+                pageScript(install);
+                onOverlayThread(() =>
+                {
+                    clear.Invoke(windowObject, null);
+                    lastNudge.SetValue(windowObject, 0L);
+                    lastUp.SetValue(windowObject, 0L);
+                    SendMessage(window, WM_MOUSEMOVE, IntPtr.Zero, lp(ax, ay));
+                });
+                Thread.Sleep(400);
+                string before = (pageScript(read) ?? "").Trim('"');
+                pageScript(zero);
+                int g0 = nudges(), g1 = -1;
+                for (int round = 0; round < Rounds; round++)
+                {
+                    onOverlayThread(() =>
+                    {
+                        clear.Invoke(windowObject, null);
+                        lastNudge.SetValue(windowObject, 0L);
+                        note.Invoke(windowObject, arg);
+                        Thread.Sleep(110);
+                        note.Invoke(windowObject, arg);
+                        clear.Invoke(windowObject, null);
+                    });
+                    Thread.Sleep(150);
+                }
+                settleCounters();
+                g1 = nudges();
+                string got = (pageScript(read) ?? "").Trim('"');
+                pageScript(remove);
+                string[] halves = got.Split(';');
+                string[] n = halves[0].Split(',');
+                string[] nb = before.Split(';')[0].Split(',');
+                string text = n.Length < 15
+                    ? "the page did not report (" + got + ")"
+                    : "on the root element mouseleave " + n[0] + " and mouseenter " + n[1] + ", pointerleave " + n[4] + " and pointerenter " + n[5]
+                        + "; on the box under the pointer mouseleave " + n[2] + " and mouseenter " + n[3]
+                        + "; on the document mouseout " + n[6] + " and mouseover " + n[7]
+                        + "; mousemove " + n[8] + ", of them at a point outside the viewport " + n[9]
+                        + (halves.Length > 1 && halves[1].Length > 0 ? " (clientX clientY " + halves[1] + ")" : "")
+                        + "; the box matched :hover before the nudges " + (nb.Length >= 11 && nb[10] == "1" ? "yes" : "no") + " and after them " + (n[10] == "1" ? "yes" : "no")
+                        + "; from the root's mouseleave to its mouseenter (the page's own clock, " + n[11] + " pairs): shortest " + n[12] + " ms, median " + n[13] + " ms, longest " + n[14] + " ms";
+                row("CC35b", "MEASUREMENT",
+                    "what a nudge is to the page in detail, " + Rounds + " nudges with the pointer resting on box A: the events on the root element, on the element under the pointer and on the document, counted by listeners added for this row, and the time the pointer is outside for the page",
+                    "nudges +" + (g1 - g0) + "; " + text);
+            }
+
+            // CC45: the real5 fault's shape: the browser announces an image that is alive, frees it within a millisecond and names nothing
+            // after that, the pointer rests (no WM_SETCURSOR). Only the library's own look 50 ms later finds the freed name.
+            {
+                FieldInfo cf5 = windowObject.GetType().GetField("compositionController", BindingFlags.NonPublic | BindingFlags.Instance);
+                object callback = windowObject.GetType().GetField("cursorChangedCallback", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(windowObject);
+                IntPtr callbackPointer = (IntPtr)callback.GetType().GetField("Pointer", BindingFlags.Public | BindingFlags.Instance).GetValue(callback);
+                Delegate invoke = Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(callbackPointer), 3 * IntPtr.Size), typeof(InvokeEvent));
+                IntPtr fake5 = buildStandIn();
+                IntPtr real5 = IntPtr.Zero;
+                int z0 = -1, z1 = -1;
+                onOverlayThread(() =>
+                {
+                    stage();
+                    real5 = (IntPtr)cf5.GetValue(windowObject);
+                    IntPtr cur = makeCursor(HotAX, HotAY, 200);
+                    standInHandle = cur; standInId = 0;
+                    cf5.SetValue(windowObject, fake5);
+                    z0 = nudges();
+                    invoke.DynamicInvoke(callbackPointer, IntPtr.Zero, IntPtr.Zero);
+                    SetCursor(arrowH);
+                    DestroyIcon(cur);
+                });
+                Thread.Sleep(450);
+                onOverlayThread(() => { z1 = nudges(); cf5.SetValue(windowObject, real5); standInHandle = IntPtr.Zero; clear.Invoke(windowObject, null); });
+                settleCounters();
+                row("CC45", z1 == z0 + 1 ? "PASS" : z1 == z0 ? "FAIL" : "INCONCLUSIVE", "an announced image that is freed at once and a pointer at rest: the library's own look finds it and nudges once",
+                    "nudges +" + (z1 - z0));
+            }
+
+            // CC46: the cursor timer is one-shot: an announced live image is looked at once, 50 ms later, and not again
+            {
+                FieldInfo cf6 = windowObject.GetType().GetField("compositionController", BindingFlags.NonPublic | BindingFlags.Instance);
+                object cb6 = windowObject.GetType().GetField("cursorChangedCallback", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(windowObject);
+                IntPtr cp6 = (IntPtr)cb6.GetType().GetField("Pointer", BindingFlags.Public | BindingFlags.Instance).GetValue(cb6);
+                Delegate inv6 = Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(cp6), 3 * IntPtr.Size), typeof(InvokeEvent));
+                IntPtr fake6 = buildStandIn();
+                IntPtr real6 = IntPtr.Zero, cur6 = IntPtr.Zero;
+                int y1 = -1, y2 = -1;
+                onOverlayThread(() =>
+                {
+                    stage();
+                    real6 = (IntPtr)cf6.GetValue(windowObject);
+                    cur6 = makeCursor(HotAX, HotAY, 200);
+                    standInHandle = cur6; standInId = 0;
+                    cf6.SetValue(windowObject, fake6);
+                    standInReads = 0;
+                    inv6.DynamicInvoke(cp6, IntPtr.Zero, IntPtr.Zero);
+                });
+                Thread.Sleep(250);
+                onOverlayThread(() => { y1 = standInReads; });
+                Thread.Sleep(400);
+                onOverlayThread(() => { y2 = standInReads; cf6.SetValue(windowObject, real6); standInHandle = IntPtr.Zero; SetCursor(arrowH); DestroyIcon(cur6); clear.Invoke(windowObject, null); });
+                settleCounters();
+                row("CC46", y1 < 2 ? "INCONCLUSIVE" : y2 == y1 ? "PASS" : "FAIL", "the cursor timer is one-shot: after an announced live image the library looks once more and then no more",
+                    "getter reads at 250 ms " + y1 + ", at 650 ms " + y2);
+            }
+
+            // CC47: the option a consumer sets reaches the window
+            {
+                var o47 = new OverlayOptions { Transparent = true, Interactive = true, Width = 200, Height = 150 };
+                PropertyInfo p47 = typeof(OverlayOptions).GetProperty("RecoverStuckCursor");
+                p47.SetValue(o47, false);
+                IWebOverlay ov47 = WebOverlays.Create("CC47", o47);
+                object w47 = ov47?.GetType().GetField("window", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(ov47);
+                object opts47 = w47?.GetType().GetField("options", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(w47);
+                object v47 = opts47 == null ? null : p47.GetValue(opts47);
+                try { ov47?.Dispose(); } catch { }
+                row("CC47", v47 == null ? "INCONCLUSIVE" : (bool)v47 == false ? "PASS" : "FAIL", "RecoverStuckCursor=false given to Create reaches the window's own options", "window option " + (v47 ?? "n/a"));
+            }
+
+            // CC39-CC41 with the stand-in installed for a stretch in which the library's own timer runs
+            wiring("CC39", 0, true, true, 450, arg, stage, 1);
+            wiring("CC40", 32649, true, true, 450, arg, stage, 0);
+            // CC41: timer message with the pointer away: no read of the getters
+            FieldInfo controllerField = windowObject.GetType().GetField("compositionController", BindingFlags.NonPublic | BindingFlags.Instance);
+            IntPtr fake = buildStandIn();
+            IntPtr real = IntPtr.Zero;
+            onOverlayThread(() => { stage(); real = (IntPtr)controllerField.GetValue(windowObject); standInHandle = (IntPtr)0x7A57; standInId = 0; controllerField.SetValue(windowObject, fake); ptr.SetValue(windowObject, false); standInReads = 0; });
+            PostMessage(window, 0x0113, (IntPtr)2, IntPtr.Zero);
+            Thread.Sleep(80);
+            int r1 = standInReads;
+            onOverlayThread(() => { ptr.SetValue(windowObject, true); });
+            PostMessage(window, 0x0113, (IntPtr)2, IntPtr.Zero);
+            Thread.Sleep(80);
+            int r2 = standInReads;
+            onOverlayThread(() => { controllerField.SetValue(windowObject, real); standInHandle = IntPtr.Zero; clear.Invoke(windowObject, null); });
+            settleCounters();
+            row("CC41", r1 != 0 ? "FAIL" : r2 > 0 ? "PASS" : "INCONCLUSIVE", "the cursor timer reads the browser only with the pointer over the window; control: with it over, the same timer message reads",
+                "getter reads with the pointer away " + r1 + ", with it over " + r2);
+        }
+
+        private static void wiring(string id, uint sysId, bool a, bool b, int waitMs, object[] arg, Action stage, int expect)
+        {
+            FieldInfo controllerField = windowObject.GetType().GetField("compositionController", BindingFlags.NonPublic | BindingFlags.Instance);
+            MethodInfo clear = wm("clearStuckRecord");
+            IntPtr fake = buildStandIn();
+            IntPtr real = IntPtr.Zero;
+            int n0 = -1, n1 = -1;
+            onOverlayThread(() =>
+            {
+                stage();
+                real = (IntPtr)controllerField.GetValue(windowObject);
+                IntPtr cur = makeCursor(HotAX, HotAY, 200);
+                DestroyIcon(cur);
+                standInHandle = cur; standInId = sysId;
+                controllerField.SetValue(windowObject, fake);
+                n0 = nudges();
+                SendMessage(window, WM_SETCURSOR, window, (IntPtr)(HTCLIENT | ((int)WM_MOUSEMOVE << 16)));
+            });
+            Thread.Sleep(waitMs);
+            onOverlayThread(() => { n1 = nudges(); controllerField.SetValue(windowObject, real); standInHandle = IntPtr.Zero; standInId = 0; clear.Invoke(windowObject, null); });
+            settleCounters();
+            int d = n1 - n0;
+            row(id, d == expect ? "PASS" : d > expect && expect == 0 ? "FAIL" : d == 0 ? "FAIL" : "INCONCLUSIVE",
+                "the library's own wiring with a freed handle named by a stand-in for the browser for " + waitMs + " ms (system id " + sysId + "): " + (expect == 1 ? "its timer nudges once" : "a system cursor named alongside is no stuck name, no nudge"),
+                "nudges +" + d);
+        }
+
+
         // ---- entry -------------------------------------------------------------------------------------------
 
         internal static void Run(string[] args)
         {
             string sub = args.Length > 0 && !args[0].StartsWith("--") ? args[0] : "all";
-            if (sub != "all" && sub != "win32" && sub != "walk" && sub != "freed" && sub != "away" && sub != "close" && sub != "capture")
+            if (sub != "all" && sub != "win32" && sub != "walk" && sub != "freed" && sub != "away" && sub != "close" && sub != "capture" && sub != "recovery")
             {
-                Console.WriteLine("FAIL unknown cursor-churn sub-mode '" + sub + "' (none, win32, walk, freed, away, close, capture)");
+                Console.WriteLine("FAIL unknown cursor-churn sub-mode '" + sub + "' (none, win32, walk, freed, away, close, capture, recovery)");
                 Environment.Exit(2);
             }
-            watchdog(int.Parse(arg(args, "--watchdog", sub == "all" ? "900" : "600")));
+            watchdog(int.Parse(arg(args, "--watchdog", sub == "all" ? "1800" : "1200")));
+            noRecovery = flag(args, "--no-recovery");
+            bgImage = flag(args, "--bg-image");
             timeBeginPeriod(1);
             Console.WriteLine("== cursor-churn " + sub + " (library " + typeof(WebOverlays).Assembly.GetName().Version + ")");
             if (sub == "win32")
@@ -1615,6 +2491,7 @@ internal static partial class NewApi
                 if (!bringUp("CursorChurnFreed"))
                     Environment.Exit(1);
                 destroyabilityRow();
+                getterCostRow();
                 freedRows();
                 counterRow();
                 tearDown();
@@ -1634,6 +2511,17 @@ internal static partial class NewApi
                 realBrowserCaptureRow();
                 tearDown();
             }
+            else if (sub == "recovery")
+            {
+                if (!bringUp("CursorChurnRecovery"))
+                    Environment.Exit(1);
+                recoveryRows(int.Parse(arg(args, "--leg-seconds", "240")));
+                restRow(int.Parse(arg(args, "--rest-attempts", "12")));
+                quietRow();
+                stagedRows();
+                extraRows();
+                tearDown();
+            }
             else if (sub == "close")
             {
                 if (!bringUp("CursorChurnClose"))
@@ -1646,8 +2534,14 @@ internal static partial class NewApi
                     Environment.Exit(1);
                 int seconds = int.Parse(arg(args, "--seconds", "180"));
                 bool freeze = !flag(args, "--no-freeze");
+                oldSequence = flag(args, "--old-sequence");
+                Counts w0 = countsNow();
                 List<Rd> rs = walk(seconds, int.Parse(arg(args, "--seed", "31")), freeze);
-                row("CCW", "MEASUREMENT", "random walk, " + seconds + " s, pointer " + (freeze ? "frozen while a freed handle is named" : "never frozen"), line(stat(rs)));
+                oldSequence = false;
+                settleCounters();
+                row("CCW", "MEASUREMENT", "random walk, " + seconds + " s, pointer " + (freeze ? "frozen while a freed handle is named" : "never frozen")
+                    + (oldSequence || flag(args, "--old-sequence") ? ", with the wrapper's old sequence" : "") + (noRecovery ? ", RecoverStuckCursor off" : ""),
+                    line(stat(rs)) + "; " + countsText(since(w0)));
                 tearDown();
             }
             else
@@ -1669,11 +2563,27 @@ internal static partial class NewApi
                 realBrowserCaptureRow();
                 walkRow(int.Parse(arg(args, "--walk-seconds", "60")));
                 destroyabilityRow();
+                getterCostRow();
                 freedRows();
                 counterRow();
                 regressionRows();
                 provocationRows(int.Parse(arg(args, "--provoke-seconds", "40")));
                 closeRow();
+                // On a window of their own: after the rows above, in one process, the browser of the first window was
+                // measured to stay out of the stuck state for 240 s of the provocation on the second machine (the control CC28
+                // showed no episode and the rows were INCONCLUSIVE); a fresh window provoked it in most runs of the mode
+                // "recovery", but the stuck state is a lottery and one such run met none in 240 s.
+                if (!bringUp("CursorChurnRecovery"))
+                    row("CC27", "FAIL", "the recovery rows' own HUD came up", "see above");
+                else
+                {
+                    recoveryRows(int.Parse(arg(args, "--leg-seconds", "240")));
+                    restRow(int.Parse(arg(args, "--rest-attempts", "12")));
+                    quietRow();
+                    stagedRows();
+                    extraRows();
+                    tearDown();
+                }
             }
             finish();
         }
@@ -1792,7 +2702,7 @@ internal static partial class NewApi
 
         private static readonly object buttonLock = new object();
 
-        private static void releaseButton()
+        private static void releaseButton(bool quiet = false)
         {
             lock (buttonLock)
             {
@@ -1800,7 +2710,9 @@ internal static partial class NewApi
                     return;
                 bool sent = sendLeftButton(false);
                 buttonHeld = false;
-                Console.WriteLine("the left button was let go" + (sent ? "" : " (SendInput failed, release it by hand)"));
+                // A planned release of the click harvest is not reported one by one; one that failed always is.
+                if (!quiet || !sent)
+                    Console.WriteLine("the left button was let go" + (sent ? "" : " (SendInput failed, release it by hand)"));
             }
         }
 
@@ -1834,12 +2746,18 @@ internal static partial class NewApi
         {
             if (!flag(args, "--yes-real-input"))
             {
-                Console.WriteLine("cursor-churn-real drives the REAL pointer with SetCursorPos, for minutes. With --capture N it also presses and releases the REAL left button with SendInput (N cycles of a drag that starts on the HUD and ends on a window beside it). It is written for a person at a desktop that nobody else is using, and is not run by scripts.");
-                Console.WriteLine("Switches: --harvest S (random walk, seconds), --lifecycle N (cycles of the HUD's life), --capture N (cycles of a captured drag; given alone, only that part runs).");
+                Console.WriteLine("cursor-churn-real drives the REAL pointer with SetCursorPos, for minutes. With --capture N, and with --clicks in the harvest, it also presses and releases the REAL left button with SendInput (N cycles of a drag that starts on the HUD and ends on a window beside it; or clicks on the HUD's image boxes). It is written for a person at a desktop that nobody else is using, and is not run by scripts.");
+                Console.WriteLine("Switches: --harvest S (random walk, seconds), --lifecycle N (cycles of the HUD's life), --capture N (cycles of a captured drag; given alone, only that part runs), --clicks (the harvest presses and releases the REAL left button, with --one-in N, --hold-min T, --hold-max T), --bg-image, --no-recovery.");
                 Console.WriteLine("Run it again with --yes-real-input to confirm. Before every move, and before every button press, the probe checks that the window under the target point belongs to its own process, and stops if it does not. A button the probe holds is let go again on every way out.");
                 Environment.Exit(3);
             }
             realMode = true;
+            clickMode = flag(args, "--clicks");
+            bgImage = flag(args, "--bg-image");
+            noRecovery = flag(args, "--no-recovery");
+            clickOneIn = Math.Max(1, int.Parse(arg(args, "--one-in", "12")));
+            clickHoldMin = Math.Max(1, int.Parse(arg(args, "--hold-min", "3")));
+            clickHoldMax = Math.Max(clickHoldMin, int.Parse(arg(args, "--hold-max", "24")));
             int harvestSeconds = int.Parse(arg(args, "--harvest", "0"));
             int lifecycleCycles = int.Parse(arg(args, "--lifecycle", "0"));
             int captureCycles = int.Parse(arg(args, "--capture", "0"));
@@ -1877,6 +2795,12 @@ internal static partial class NewApi
         // system's own WM_SETCURSOR has been answered by then). The probe sends no WM_SETCURSOR. While the browser names a
         // freed handle the pointer stays in its region (up to 12 s), which is how a stuck name shows. The sampler asks the
         // system what is shown every millisecond, which is the only place a frame without a cursor can be seen.
+        // With --clicks the real left button is pressed on an image region (1 in clickOneIn per tick), held for a few
+        // ticks and let go, and the next region is taken in the same tick as the release. The press goes only through the
+        // guarded helpers, with the own-window check directly before it, and every way out lets the button go. While it is
+        // held the wanted cursor is the other image (the page swaps them for a pressed box), and the pointer stays in its
+        // region. No grace window is applied around a press or a release: the wanted cursor flips at that instant and the
+        // browser needs about 22 ms to announce the new one, so the share of right reads is lower with clicks.
         private static void realHarvest(int seconds, Func<int[], int, Point> at)
         {
             var rnd = new Random(31);
@@ -1884,51 +2808,124 @@ internal static partial class NewApi
             Kind cur = Kind.Arrow;
             var rs = new List<Rd>();
             resetSpy();
+            Counts counts0 = countsNow();
+            int downs = 0, ups = 0, skipped = 0, holdLeft = 0; long pressedAt = 0;
             long t0 = Stopwatch.GetTimestamp(), end = t0 + Stopwatch.Frequency * seconds, step16 = Stopwatch.Frequency * 16 / 1000;
             long nextSwitch = t0; IntPtr deadH = IntPtr.Zero; long deadStart = 0;
-            for (int k = 0; Stopwatch.GetTimestamp() < end; k++)
+            try
             {
-                long now = Stopwatch.GetTimestamp();
-                bool frozen = deadH != IntPtr.Zero && msF(now - deadStart) < 12000;
-                if (now >= nextSwitch && !frozen)
+                for (int k = 0; Stopwatch.GetTimestamp() < end; k++)
                 {
-                    Kind nk; do nk = regions[rnd.Next(3)]; while (nk == cur);
-                    cur = nk;
-                    nextSwitch = now + Stopwatch.Frequency * rnd.Next(20, 401) / 1000;
+                    long now = Stopwatch.GetTimestamp();
+                    bool frozen = deadH != IntPtr.Zero && msF(now - deadStart) < 12000;
+                    // The hold is counted in ticks, and also capped in time in case a tick stalls.
+                    if (buttonHeld && (--holdLeft <= 0 || msF(now - pressedAt) >= 700))
+                    {
+                        releaseButton(true);
+                        ups++;
+                        // The next region in this very tick.
+                        nextSwitch = now;
+                    }
+                    if (now >= nextSwitch && !frozen && !buttonHeld)
+                    {
+                        Kind nk; do nk = regions[rnd.Next(3)]; while (nk == cur);
+                        cur = nk;
+                        nextSwitch = now + Stopwatch.Frequency * rnd.Next(20, 401) / 1000;
+                    }
+                    Point p = at(boxOf(cur), k);
+                    moveReal(p.X, p.Y);
+                    if (clickMode && !buttonHeld && isImage(cur) && rnd.Next(clickOneIn) == 0)
+                    {
+                        // The own-window check right before the press, under the lock that guards the button.
+                        bool pressed = false;
+                        lock (buttonLock)
+                        {
+                            if (ownWindowAt(p.X, p.Y, out IntPtr pressRoot, out uint pressPid))
+                            {
+                                buttonHeld = true;
+                                pressed = sendLeftButton(true);
+                                if (!pressed)
+                                    buttonHeld = false;
+                            }
+                        }
+                        if (pressed)
+                        {
+                            downs++;
+                            holdLeft = rnd.Next(clickHoldMin, clickHoldMax + 1);
+                            pressedAt = Stopwatch.GetTimestamp();
+                        }
+                        else
+                            skipped++;
+                    }
+                    Thread.Sleep(8);
+                    Rd r = peek();
+                    r.Wanted = buttonHeld && isImage(cur) ? (cur == Kind.A ? Kind.B : Kind.A) : bgImage && cur == Kind.Arrow ? Kind.A : cur;
+                    r.Before = r.After;
+                    r.BeforeKind = r.AfterKind;
+                    rs.Add(r);
+                    if (r.NamedKind == Kind.Dead)
+                    {
+                        if (deadH != r.Named) { deadH = r.Named; deadStart = r.T; }
+                    }
+                    else
+                        deadH = IntPtr.Zero;
+                    sleepUntil(t0 + (k + 1) * step16);
                 }
-                Point p = at(boxOf(cur), k);
-                moveReal(p.X, p.Y);
-                Thread.Sleep(8);
-                Rd r = peek();
-                r.Wanted = cur;
-                r.Before = r.After;
-                r.BeforeKind = r.AfterKind;
-                rs.Add(r);
-                if (r.NamedKind == Kind.Dead)
-                {
-                    if (deadH != r.Named) { deadH = r.Named; deadStart = r.T; }
-                }
-                else
-                    deadH = IntPtr.Zero;
-                sleepUntil(t0 + (k + 1) * step16);
             }
+            finally
+            {
+                if (buttonHeld)
+                {
+                    releaseButton(true);
+                    ups++;
+                }
+            }
+            settleCounters();
+            Counts counts = since(counts0);
             List<(long T, IntPtr H, int Flags)> shown;
             lock (shownChanges) shown = shownChanges.ToList();
             int nulls = noCursorSamples(shown);
             Stat s = stat(rs);
             double share = 100.0 * s.CorrectShown / Math.Max(1, s.Reads);
+            if (clickMode)
+                Console.WriteLine("  clicks: " + downs + " presses, " + ups + " releases, " + skipped + " skipped (hold " + clickHoldMin + "-" + clickHoldMax + " ticks of 16 ms, 1 in " + clickOneIn + " per tick on an image region)");
             row("CCR1", nulls == 0,
-                "real pointer, random walk of " + seconds + " s: the system never shows the HUD without a cursor - no 1 ms sample of GetCursorInfo has hCursor 0 or CURSOR_SHOWING clear (1.13.0: 167-289 such samples in 150 s on the second machine, the NULL clear)",
+                "real pointer, random walk of " + seconds + " s" + (clickMode ? " with real clicks" : "") + ": the system never shows the HUD without a cursor - no 1 ms sample of GetCursorInfo has hCursor 0 or CURSOR_SHOWING clear (1.13.0, second machine: 167-289 such samples in 150 s without clicks and 19 and 21 with them, the NULL clear)",
                 nulls + " samples of " + shown.Count + " changes of the shown cursor; thread cursor NULL after " + Interlocked.Read(ref spyNullAfter) + " of " + Interlocked.Read(ref spyAnswers) + " system answers");
-            row("CCR2", s.StuckEpisodes == 0,
-                "real pointer, random walk: no stuck episode (the browser naming the same freed handle for 500 ms or more)",
-                "stuck episodes " + s.StuckEpisodes + ", reads naming a freed handle " + s.NamedDead + " of " + s.Reads + ", longest run " + f(s.LongestDeadRunMs) + " ms");
-            row("CCR3", share >= 90,
-                "real pointer, random walk: the cursor on the thread is the page's in at least 90% of the reads taken 8 ms after a move (the rest is the browser's own answer time; 96.1-96.2% on the second machine, 88.9% there with 1.13.0)",
-                f(share) + "%; " + line(s));
+            if (!clickMode)
+            {
+                row("CCR2", s.StuckEpisodes == 0,
+                    "real pointer, random walk: no stuck episode (the browser naming the same freed handle for 500 ms or more)",
+                    "stuck episodes " + s.StuckEpisodes + ", reads naming a freed handle " + s.NamedDead + " of " + s.Reads + ", longest run " + f(s.LongestDeadRunMs) + " ms");
+                row("CCR3", share >= 90,
+                    "real pointer, random walk: the cursor on the thread is the page's in at least 90% of the reads taken 8 ms after a move (the rest is the browser's own answer time; 96.1-96.4% on the second machine without clicks, 88.9% there with 1.13.0)",
+                    f(share) + "%; " + line(s));
+            }
             row("CCR4", "MEASUREMENT", "real pointer, random walk: what the window's own WM_SETCURSOR answers met",
                 "system answers " + Interlocked.Read(ref spyAnswers) + ", of them the thread's cursor was already the named handle " + Interlocked.Read(ref spySameBefore)
-                + ", the browser named a freed handle " + Interlocked.Read(ref spyFreedNamed) + " (1.13.0, second machine: 0-3 of 9375 in every configuration)");
+                + ", the browser named a freed handle " + Interlocked.Read(ref spyFreedNamed) + " (1.13.0, second machine, without clicks: 0 to 3 freed names; with real clicks 5,578 of 6,207 and 4,462 of 5,293 answers)");
+            if (!clickMode)
+                return;
+            // Rows of the click harvest. Reference numbers, second machine, 150 s of real clicks: 1.13.0 had 11 stuck episodes
+            // in both runs (251 and 324 presses) and showed the arrow for an image in 5,494 and 7,347 of 9,375 reads; build
+            // aa535a4 (no recovery) had 4 and 1 episodes (192 and 241 presses), the longest 12.0 s, and the arrow for an
+            // image in 133 and 164 reads; the final library with RecoverStuckCursor off had 2 (207 presses), 2 (835) and 0
+            // (247) episodes.
+            row("CCR10", downs < 60 ? "INCONCLUSIVE" : s.StuckEpisodes == 0 ? "PASS" : "FAIL",
+                "real pointer, random walk with real clicks (" + clickOneIn + "-in per tick on an image region, held " + clickHoldMin + "-" + clickHoldMax + " ticks, the next region in the tick of the release): no stuck episode (the browser naming the same freed handle for 500 ms or more). With fewer than 60 presses the walk provoked too little and the row is INCONCLUSIVE. Reference without the recovery, 150 s: build aa535a4 4 episodes (192 presses) and 1 (241), the longest 12.0 s; the final library with --no-recovery 2 (207), 2 (835) and 0 (247); 1.13.0 11 (251) and 11 (324)",
+                "stuck episodes " + s.StuckEpisodes + ", " + downs + " presses, " + ups + " releases, reads naming a freed handle " + s.NamedDead + " of " + s.Reads + ", longest run " + s.LongestDeadRun + " reads / " + f(s.LongestDeadRunMs) + " ms" + (noRecovery ? "; RecoverStuckCursor was off" : ""));
+            int nudgeCount = Math.Max(0, counts.Nudges);
+            row("CCR11", counts.LeavesWithButtons == 0 && (counts.Nudges < 0 ? counts.Leaves == 0 : counts.Leaves == nudgeCount),
+                "real pointer, the same walk: the page saw exactly as many mouseleave events on its root element as the library sent nudges, and none of them with a button down (a nudge is only sent with no button down; the pointer never leaves the HUD in this walk, so nothing else makes a leave)",
+                countsText(counts));
+            row("CCR12", "MEASUREMENT",
+                "real pointer, the same walk: the share of reads in which the cursor on the thread is the one the page asks for, with the wanted cursor flipping at the press and at the release (no grace window is applied; the browser needs about 22 ms to announce the new cursor, so about 88% was measured in the 1-in-12 walks on the second machine, 66 to 79% with 1-in-3 clicks and 91% with image cursors everywhere)",
+                f(share) + "%; " + line(s));
+            row("CCR13", "MEASUREMENT",
+                "real pointer, the same walk: the freed names and the wrong cursor",
+                "reads naming a freed handle " + s.NamedDead + " of " + s.Reads + ", longest run " + s.LongestDeadRun + " reads / " + f(s.LongestDeadRunMs) + " ms (stuck episodes " + s.StuckEpisodes + "), arrow shown for an image " + s.ArrowForImage + " of " + s.Reads
+                + " reads (1.13.0, second machine: 5,494 and 7,347 of 9,375; build aa535a4: 133 and 164), longest wrong stretch " + s.LongestWrongReads + " reads / " + f(s.LongestWrongMs) + " ms, nudges "
+                + (counts.Nudges < 0 ? "n/a (this build has no recovery)" : counts.Nudges.ToString()) + ", page mouseleave " + counts.Leaves + " (with a button down " + counts.LeavesWithButtons + "), page mouseenter " + counts.Enters);
         }
 
         // A window of the probe on the overlay thread, under and beside the HUD, that answers hit tests and sets a cross
