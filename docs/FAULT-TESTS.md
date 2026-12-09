@@ -140,37 +140,42 @@ far above them. In the thirteen runs of the suite with the final library on the
 VM on 2026-12-09 some times lay outside these ranges (`SOB2` up to 55 ms,
 `SOB7` 18 to 55 ms, `SOB8` 35 to 55 ms, `SOB12` up to 45 ms, `SOB10` up to
 43 ms, `SOB9` up to 40 ms, `SOB4` up to 29 ms, `SOB1` from 16 ms, `SOB3` up to
-15 ms), all far below the bound; in the fourteen runs on the second machine
-that day the three layouts that hung before the change ended 7 to 15 ms after
-`Shutdown()`. Three scenarios (`SOB1`, `SOB3`, `SOB12`) fail before the
+15 ms), all far below the bound; in the fourteen probe runs on the second
+machine that day the three layouts that hung before the change ended 7 to 15
+ms after `Shutdown()`. Three scenarios (`SOB1`, `SOB3`, `SOB12`) fail before the
 change; `SOB5` and `SOB6` are read off the same scenarios, so the five failed
 rows of the pre-change run are three independent failures counted five times.
 Only those three tell the old build from the new one: `SOB2`, `SOB4`, `SOB7`,
 `SOB8`, `SOB9` and `SOB13` pass on both, and no row exercises the other gates
 (`fail()` while stopping, `applyShow`, `createCore`, the drag and mouse paths)
 or the plugin's `Application.quitting` handler. Not proven by these rows: the
-`Application.quitting` handler (the probe has no Unity - `SOB11` shows the case
-it exists for, and how Unity orders the event against a mod's own
-`OnApplicationQuit` and `OnDestroy`) and the `ThreadAbortException` line of
-`OverlayHost.run` (the probe runs on CoreCLR, where `Thread.Abort` does not
-exist, and the thread waits in `GetMessage`, which an abort may not wake);
-both await the in-game test (quit by the window's close button and by
-`Application.Quit()`, with a panel and a HUD showing, a second mod's overlay
-and **Diagnostics / Log cursor state** on; the log should show the quit line
-before the destroy line
-and a short teardown time, and a test consumer should log its own
-`OnApplicationQuit` and `OnDestroy` beside them). Not measured: DevTools or a
-file dialog open on an overlay window at the quit. Measured outside the probe
-(a small program of its own, CoreCLR): a window of a thread that ends without
-destroying it is destroyed by Windows without its window procedure being
-entered (`WM_DESTROY` and `WM_NCDESTROY` counted 0, window gone after the
-thread ended); not measured under Mono. Rows 371-374 add `SOB14` to `SOB17` to this mode: the cursor
-and capture calls of the overlay thread against a blocked owner, a cursor copy and a held
-capture at the quit, and the call the quit diagnostics end with.
+`Application.quitting` handler (the probe has no Unity; `SOB11` shows the case
+that the early signal does not cover, which rows 413-420 cover with a bounded
+wait, and rows 327-339 do not call that wait) and the `ThreadAbortException`
+line of `OverlayHost.run` (the probe runs on CoreCLR, where `Thread.Abort` does
+not exist, and the thread waits in `GetMessage`, which an abort may not wake).
+The test in the running game could not show that line either: the library's
+catch for the thread abort writes no line, so that test does not show whether
+the catch was reached. What it shows, by a line of the test plugin, is that a
+thread abort ended a managed sleep that the test plugin had put on the overlay
+thread, in 4 sessions of 4 (one each with the released 1.13.0, with the build
+before the wait, with an early build of the wait and with the final sources).
+The library aborts no thread; the abort is taken to be the runtime's shutdown,
+which is not logged as such.
+How Unity orders the quit signals was measured in the game on a second machine,
+outside the probe; the section "What was measured in the running game" of
+`docs/INTERNALS.md` has the order and the results. Not measured: DevTools or a
+file dialog open on an overlay window at the quit. Measured outside the probe (a
+small program of its own, CoreCLR): a window of a thread that ends without
+destroying it is destroyed by Windows without its window procedure being entered
+(`WM_DESTROY` and `WM_NCDESTROY` counted 0, window gone after the thread ended);
+not measured under Mono. Rows 371-374 add `SOB14` to `SOB17` to this mode: the
+cursor and capture calls of the overlay thread against a blocked owner, a cursor
+copy and a held capture at the quit, and the call the quit diagnostics end with.
 Rows 406-410 add `SOB18` to `SOB22`, the counterproofs of how `SOB13` reads (row
 337), and the mode changed in three ways after those rows were first run. The
-probe only changed; the library did not. First, it now prints 20 judged rows
-(before: 15) and, as before, three lines that judge nothing (`SOB14b`
+probe only changed; the library did not. First, it then printed 20 judged rows
+(before: 15; now 28) and, as before, three lines that judge nothing (`SOB14b`
 MEASUREMENT, `SOB10` and `SOB11` MEASURE). Second, the count line reads
 "shutdown-owner-blocked: N rows, F failed", with ", M inconclusive" added when M
 is above 0, and the exit code is the number of rows that failed or were not
@@ -225,6 +230,54 @@ before and once after that change.
 Row 21 grew two assertions in v1.11.0 (Q3, Q4) and row 78 was re-proven there
 against a changed mechanism.
 
+Rows 413-420 are for the seventh change after v1.13.0 (`shutdown-owner-blocked`
+again: a consumer that disposes its active panel before `Application.quitting`
+leaves the overlay thread inside `DestroyWindow`, waiting for a game thread that
+no longer dispatches, which the stopping rule of rows 327-339 comes too late
+for, as `SOB11` (row 339) shows, and so the plugin's `stop()` now calls
+`OverlayHost.WaitForEndAtQuit()` after `Shutdown()`: a wait for the overlay
+thread to end, 250 ms that only wait and then, until 2000 ms in all, a loop that
+lets Windows deliver the messages other threads sent to the game's thread and
+removes no posted one). `SOB23` to `SOB30` call the library's own function from
+inside the stand-in's window procedure, on the VM, no input of any kind. The
+stand-in's thread is MTA and every row asserts it: on an STA thread the
+runtime's `Thread.Join` delivers sent messages by itself (measured), which would
+free the stuck thread without the library doing anything. The rows count every
+entry into the stand-in's window procedure while the wait runs, as sent or as
+posted, with its name; a marker message posted before the wait must stay queued
+and undispatched. Every row first reads the library's constants and FAILS when
+the bound lies outside 1000 to 3000 ms or the quiet stage outside 150 to 500 ms
+(mutation `m5c`, a bound of 5000 ms, fails eight rows through it). `SOB1` to
+`SOB22` do not call the wait, so they keep guarding the thread's own teardown;
+`SOB10` and `SOB11` say "no handshake called". Runs of
+the final library and probe, 2026-12-09, VM, three times:
+`shutdown-owner-blocked` 28 rows, 0 failed, exit 0 each (`SOB1` to `SOB22` as
+before: the thread ended 10 to 30 ms after `Shutdown()` in the six layouts,
+`SOB7` 20 to 35 ms). The released 1.13.0 DLL under the final probe (only the DLL
+swapped): "28 rows, 6 failed, 10 inconclusive", exit 16 (`SOB1`, `SOB3`,
+`SOB12`, `SOB5`, `SOB6` and `SOB16` fail as before; `SOB15`, `SOB17` and the
+eight new rows `SOB23` to `SOB30` are INCONCLUSIVE, "this build has no
+OverlayHost.WaitForEnd"). The build of the commit before this change (7e9ec98)
+under the final probe: "28 rows, 0 failed, 8 inconclusive", exit 8 (the eight
+new rows INCONCLUSIVE; `SOB11` 3034 ms). Nothing crashed in either.
+Counterproofs by mutation, each a copy of the library built alone and swapped
+into the probe: stage 2 as a plain `Join` without the peek (`m1`) fails `SOB23`
+(GaveUp after 2003.5 ms, no entry) and `SOB29`; no quiet stage (`m2`) fails
+`SOB24`, `SOB25` and `SOB26`; stage 2 that removes and dispatches (`m3`) fails
+`SOB23`, `SOB24`, `SOB27` and `SOB30`; no refusal on the overlay thread (`m7`)
+fails `SOB25` and `SOB29`; no check for a missing thread (`m21`) fails `SOB28`
+and `SOB29`; the once-only flag set after the wait instead of before it (`m27`)
+fails `SOB23` (a call made from inside the delivered message waited again, and
+the outer call gave up after 2257.4 ms) and `SOB29`; a stage 2 that sleeps 100
+ms instead of waiting for the message (`m28`) fails `SOB23`
+(EndedWhileDelivering after 1362.7 ms, which a limit of 1500 ms had let pass).
+Not proven by these rows, and not claimed: the plugin's call from
+`Application.quitting`, and what the game's own window procedure does with the
+delivered messages (the stand-in uses `DefWindowProc`); the log lines of
+`WaitForEndAtQuit` (no row reads them); the `Interrupted` outcome; a thread
+stuck in a browser call. Game results with this wait, on a second machine and
+outside the probe, are in the section "What was measured in the running game" of
+`docs/INTERNALS.md`.
 Rows 340-405 are for the cursor change after v1.13.0, which ships in 1.14.0:
 the cursor of an interactive HUD that the browser names a freed handle for is
 set at once under a resting pointer and never cleared to NULL (rows 340-370),
@@ -319,15 +372,17 @@ INCONCLUSIVE: `cursor-image` 18 rows, `cursor-image-real` 10, `hud-clickthrough`
 37 (with the probe before that change; after it 40 PASS and 1 MEASUREMENT, ALL
 PASS), `hud-clickthrough-real` 9, `hud-handback` 13, `visibility` 7 and
 `shutdown-quiet` 4.
-Not proven by these rows: the game (nothing of this release has run in it; the
-stand-in windows and the probe's own page of image cursors are what was
-measured), why the browser goes on naming a freed handle (the cause is not
-known; the freed handle is staged with a stand-in in `CC13`-`CC16` because the
-probe cannot destroy the browser's own; rows 378-405 depend on the natural
-state only where they say so), how often the state begins in real use (the
-probe's walks click far more often than a player and move to another cursor
-region in the tick of every release), and CSS cursor keywords that the browser
-draws from its own bitmaps (only CSS image cursors were measured; a page that
+Not proven by these rows: the game (the stand-in windows and the probe's own
+page of image cursors are what these rows measured; results from the running
+game, on a second machine, are in the section "What was measured in the running
+game" of `docs/INTERNALS.md`), why the browser goes on naming a freed handle
+(the cause is not known; the freed handle is staged with a stand-in in
+`CC13`-`CC16` because the probe cannot destroy the browser's own; rows 378-405
+depend on the natural state only where they say so), how often the state begins
+in real use (the probe's walks click far more often than a player and move to
+another cursor region in the tick of every release), and CSS cursor keywords
+that the browser draws from its own bitmaps (only CSS image cursors were
+measured; a page that
 uses only the standard system cursors is not affected). Rows that depend on a
 chance onset (`CC22`, `CC27`, `CC28`, `CC30`) can come out INCONCLUSIVE when the
 provocation provokes nothing, and the exit code counts that; the staged rows
@@ -759,7 +814,7 @@ row that claims more than the automation delivers is worse than no row.
 | 336 | `SOB8`: not stopping - `Dispose()` of the active panel during normal play, the stand-in dispatching, the HUD kept | the panel's window is gone 36-53 ms later (at once, not left for a thread exit), the overlay thread lives on, the host is not stopping, the HUD's window exists and the HUD answers `ExecuteScript("1+1")` with `2` | PASS before the change (38-60 ms, five runs) and with the change: the destroy is only skipped while the host is stopping |
 | 337 | `SOB13`: not stopping, the stand-in blocked in its window procedure (not shutting anything down): `SetBounds`, `SetShape` and `SetClickThrough(true)` on the active panel while the HUD exists; while the stand-in is still blocked, the probe then posts an empty call onto the overlay thread and measures whether it runs | all three reach the window (rectangle, region, `WS_EX_TRANSPARENT`) and together within 500 ms of the calls (7-17 ms measured), the overlay thread runs the posted call within 500 ms while the stand-in does not dispatch (a thread that still waits for the stand-in cannot run it), and none of the eight activation messages is sent to the stand-in: the calls reachable at shutdown that change a window without activating it do not wait for the game's thread. Reading, since the last change of the probe: FAIL when one of the three changes did not reach the window or the three together took longer than 500 ms, when the overlay thread is gone or did not run the posted call within 500 ms, or when one of the eight activation messages was sent to the stand-in. INCONCLUSIVE (not judged, counts in the exit code) when a sent message waited for the stand-in and either a message that is not on the list below came from another thread, or nothing was delivered that says what waited: the hook cannot say who sent a message, so the row does not guess. PASS otherwise: no sent message waited at all, or one did and what arrived from other threads once the stand-in dispatched was only what other programs ask a window. That list is fixed. `WM_GETOBJECT`, the registered message `UiaServerConnection_HookMessage` and `CB_GETCOMBOBOXINFO` were measured from a UI Automation client (row 410) and `WM_GETTEXT` from the client that runs on the second machine (row 334); `WM_GETTEXTLENGTH` (from another thread, staged by `SOB18`), `WM_NULL` and `WM_GETICON` are on it as the same kind of question and were not measured as such: `WM_NULL`, `WM_GETTEXT`, `WM_GETTEXTLENGTH`, `WM_GETOBJECT`, `WM_GETICON`, `CB_GETCOMBOBOXINFO` and the registered message `UiaServerConnection_HookMessage`. The text of the row shows "the overlay thread ran a posted call while the owner still did not dispatch=True (0 ms)" and, when a message waited, when it was first seen relative to the three calls and what arrived; when it passes after a wait, it ends "only what other programs ask a window, and the overlay thread was not held meanwhile". Against a build without `OverlayHost.Post` the overlay thread cannot be asked and the row stands, as before, on no message having waited. What it cannot show: who sent a message (only that another thread did), and a wait of the overlay thread shorter than 500 ms whose message either is on the list, or was never delivered in a run in which another program's questions were; on the VM, where no other program asks, the second case comes out INCONCLUSIVE and is noticed. Its counterproofs, which judge the reading itself, are rows 406-410 | PASS with the final probe: VM twice (the three changes on the window after 8 and 14 ms) and second machine three times (16 ms each), the posted call after 0 to 1 ms, and no sent message waited in the undisturbed scenario in any of the five runs; over all ten runs of the new row that day, which include two earlier builds of the probe, 7-14 ms on the VM, 16-17 ms on the second machine and 0-1 ms for the posted call. History: PASS before the change of the library (10-14 ms, three runs) and with it, under the first reading, which failed whenever any sent message waited for the stand-in. That reading passed in every run but one: on the second machine on 2026-12-09, in the batch that confirmed the final library, it failed once ("a sent message waited for the owner=True"); it was 1 run in 68 of the scenario that day (3 suite runs before it, the failing run, then 60 runs of the single scenario and 4 more suite runs), in the other 67 no sent message waited, and it did not come back. The first reading could not say who had sent the waiting message. Shown: an accessibility client's questions wait for a blocked window exactly like that (`SOB22`), such a client runs on that machine, and the row now reads the overlay thread directly. Not shown: that this client's message is what waited in the one failed run. Released 1.13.0 under the final probe (VM, only the DLL swapped): PASS. Counterproof on the library's side: four wrong builds of the library, each the final library with one added line that makes the overlay thread wait, with a time limit, on a message sent to the blocked game window (it is never delivered), each built in a copy and run once through the whole suite on the VM. Waiting 1000 ms before it writes the style: FAIL, the three changes on the window after 1007 ms (limit 500), the posted call ran after 1 ms; the thread is free again when the posted call is measured, so the posted call alone would not have failed this build, and that is what the judged time of the three changes is for. Waiting 1000 ms after it wrote the style: FAIL, the changes after 14 ms, the posted call ran only after 995 ms (limit 500); here the time of the three changes alone would not have failed it, and the posted call does. Waiting 3000 ms before it writes the style: FAIL, click-through not applied within the 2 s the row waits for it. Waiting 300 ms before it writes the style: INCONCLUSIVE, the changes after 309 ms, the call after 9 ms, a sent message waited and nothing was delivered that says what; 300 ms is under the row's limit, so the row does not FAIL, on the VM it is not judged and counts in the exit code (exit 1), and in the counterproofs `SOB18` and `SOB22` of that build, where a stranger's question is delivered in the same run, the reading was PASS. That build shows the limit of the row. In the three failing builds `SOB18`, `SOB20`, `SOB21` and `SOB22` fail as well (their expected reading is then not the one the row gives) and `SOB19` passes; no other row of the suite changes |
 | 338 | `SOB10`: MEASUREMENT - the consumer disposes the active panel and `Shutdown()` follows at once, in the same window procedure | the overlay thread ended 19-29 ms after `Shutdown()`: the queued `Dispose` ran after the host knew it was stopping, so the destroy was skipped. A race, not a promise - which of the two runs first is not decided | MEASUREMENT (3.03 s before the change, which hung; 19-29 ms with it - an inference from the timing, not observed directly) |
-| 339 | `SOB11`: MEASUREMENT - the consumer disposes the active panel, the stand-in then waits 300 ms without dispatching, and only then calls `Shutdown()` (a consumer whose `OnDestroy` runs before the library's, the library not yet told) | the overlay thread ended 3.03 s after `Shutdown()`, only once the stand-in dispatched, before and with the change: the `Dispose` ran while the host was not yet stopping, so the destroy was live. This is what the `Application.quitting` signal is for; the probe has no Unity and cannot raise it, so this case is **not proven** here and is awaiting the in-game test | MEASUREMENT (hangs before and with the change, by design of the probe) |
+| 339 | `SOB11`: MEASUREMENT - the consumer disposes the active panel, the stand-in then waits 300 ms without dispatching, and only then calls `Shutdown()` (a consumer whose `OnDestroy` runs before the library's, the library not yet told) | the overlay thread ended 3.03 s after `Shutdown()`, only once the stand-in dispatched, before and with the change: the `Dispose` ran while the host was not yet stopping, so the destroy was live and `Shutdown()` alone cannot help. The row calls no wait ("no handshake called"); the same situation with the bounded wait is row 413. In the game, on a second machine, with disposal before the quit was announced the game hung in 3 sessions of 3 with 1.13.0 and 5 of 5 with the build of 7e9ec98, and ended in 13 of 13 with the wait (8 final sources, 5 early build); see "What was measured in the running game" in `docs/INTERNALS.md` | MEASUREMENT (3031 to 3034 ms in the runs of the final probe; hangs by design of the probe, which calls `Shutdown()` only) |
 | 340 | `cursor-churn`, `CC1`: `SetCursor(h)` on the live handle `h` that is already the thread's cursor | returns `h` and changes nothing (`GetCursor` afterwards is `h`). This is the liveness test of the change: the return value is the handle while it lives | PASS on both builds, every run (it is a Win32 fact, not a property of the library) |
 | 341 | `CC2` (and `CC2b`): a cursor the probe made is destroyed while it is the thread's cursor | it stays the thread's cursor and stays on screen; `GetIconInfo` on it fails; `SetCursor(h)` returns NULL (last error 1402) and leaves the thread's cursor unchanged. `DestroyCursor` and `DestroyIcon` return FALSE for a cursor that is selected at the time, although it is destroyed (`CC2b`: both calls return TRUE and the cursor is gone when it is not selected) - so the library never takes the return value of a destroy as a sign that it failed | PASS on both builds, every run. The first version of the row required `TRUE` from the destroy call and failed on both builds; that was the row's mistake, measured in `CC2b` |
 | 342 | `CC3`: once another cursor has replaced the destroyed one | `SetCursor(h)` on the destroyed handle fails (NULL, error 1402) and leaves the other cursor | PASS on both builds, every run |
@@ -833,6 +888,14 @@ row that claims more than the automation delivers is worse than no row.
 | 410 | `SOB22`, counterproof of the reading of `SOB13`: the same, while a COM UI Automation client in another process asks for the blocked stand-in's element and for its name, class name and control type. This is the situation of the second machine, made on purpose; it runs on the VM too | `SOB13`'s reading of that run is PASS: what an accessibility client sends is named and does not fail the row. Such a client makes the window receive, from another thread, `WM_GETOBJECT` (the sender waits), the registered window message `UiaServerConnection_HookMessage` (some with a waiting sender, most without or already answered) and `CB_GETCOMBOBOXINFO` (the sender waits); while the window's thread handles them it sends itself `WM_GETOBJECT`, `WM_GETTEXTLENGTH` and `WM_GETTEXT`. In this scenario, the same counts in every run (the VM four times, the second machine six times): `WM_GETOBJECT` 2 times, `UiaServerConnection_HookMessage` 2 times with a waiting sender and 7 times without, `CB_GETCOMBOBOXINFO` once; its own sends `WM_GETOBJECT` 4 times, `WM_GETTEXTLENGTH` once and `WM_GETTEXT` once. On the second machine a client of this kind runs all the time (an accessibility client, UI Automation) and questions a window when it becomes the foreground window; the stand-in does become the foreground window in the quit scenarios when the overlay windows are gone, which is why `SOB6` shows such traffic there and not on the VM | PASS on the final build in every run (VM twice, second machine three times); PASS against the released 1.13.0 library too (VM). Against the three wrong builds of the library in row 337 that FAIL `SOB13` it fails, which is right |
 | 411 | `CT70`, `CT71`, `CT72` (`hud-clickthrough`, section F): a HUD owned by a game window. The probe creates a stand-in game window and tells the library about it the way the plugin does, then makes an interactive HUD, switches `SetClickThrough(true)` on and off again, and reads which top-level window the point inside the page finds (`WindowFromPoint`) and the windows at that point, front first | `CT70`: the HUD is owned by the game window and takes the mouse (the point finds the overlay). `CT71`: after `SetClickThrough(true)` the click finds the GAME window; the windows at the point, front first, are the overlay (extended style 0x082800A0: `WS_EX_LAYERED` and `WS_EX_TRANSPARENT`), the game window, the browser's own top-level window (row 412) and the desktop. So with a game window under the HUD that owns it the click goes to that window, which is what the documentation says of the game (measured with the stand-in, not in the game). `CT72`: `SetClickThrough(false)` takes it back (the overlay) | PASS (`CT70`, `CT71`, `CT72`) on the VM and on the second machine, the same on both. The released 1.13.0 library under the final probe (VM, only the DLL swapped) passes them too: an owned click-through HUD already let the click through to the game window there, so these rows pin that down and are not a counterproof of a change |
 | 412 | `CT73` (MEASUREMENT, judges nothing): the same HUD with no owner and no other application window under the point, click-through on | measured, not judged: for an interactive HUD the browser process creates a top-level window of its own, class `Chrome_WidgetWin_1`, title `about:blank`, at the HUD's rectangle, extended style 0x08280080 (`WS_EX_LAYERED`, not `WS_EX_TRANSPARENT`, plus `WS_EX_TOOLWINDOW` and `WS_EX_NOACTIVATE`), no owner. It sits at the bottom of the window order, below every application window and just above the desktop (`Progman`). It is not the library's window (class `WebOverlayWindow`); the library does not create it and does not move it | MEASUREMENT, the same on the VM and on the second machine (runtime 158.0.4370.61): with nothing else between the HUD and the desktop the click finds the browser's own window. That needs a HUD with no other window under it than the desktop, as on a test bench; with a game window under the HUD the click finds that window (row 411). A tool that looks for "the window under a click-through HUD" should expect the game window, and can meet this window where there is none. Under the released 1.13.0 library the same window was measured (VM). Not measured: whether other runtime versions create the same window with the same styles, and whether the browser ever raises it |
+| 413 | `shutdown-owner-blocked`, `SOB23`: `SOB11` with the wait. The consumer disposes the active panel (a HUD exists), the stand-in blocks 300 ms inside its window procedure (asserted: a call posted to the overlay thread does not run, the panel's window still exists, the thread lives), a posted marker message is queued, then `Shutdown()` and `WaitForEndAtQuit()` from inside the procedure. Control: `SOB11`, the same without the wait | the thread is dead at the return, `EndedWhileDelivering`, within the quiet stage plus 400 ms of `Shutdown()`; the stand-in's window procedure was entered by sent messages only (at least one, none posted, none outside the activation messages and what other programs ask a window), the marker still queued and dispatched 0 times during the wait, no overlay window left at the return and 150 ms later; a call of the wait made from inside the first delivered message returns `Repeated` within 50 ms; the control hung (3 s or more), else INCONCLUSIVE | PASS in three runs: `EndedWhileDelivering` after 266.8, 267.5 and 264.8 ms (268, 269 and 266 ms after `Shutdown()`), 10 wake-ups for a message, thread dead at the return, 8 sent / 0 posted entries in each (`WM_WINDOWPOSCHANGING`, `WM_WINDOWPOSCHANGED`, `WM_ACTIVATEAPP`, `WM_NCACTIVATE`, `WM_ACTIVATE`, `WM_IME_SETCONTEXT`, `WM_IME_NOTIFY`, `WM_SETFOCUS`, all sent), no unlisted entry, marker queued and dispatched 0 times, 0 windows left, the nested call `Repeated` after 0.2 ms; `SOB11` hung 3031, 3031 and 3032 ms. FAIL under `m1`, `m3`, `m27` and `m28` (see the prose above row 340). The 1500 ms limit it had in the first version was tightened because `m28` passed it |
+| 414 | `SOB24`, the counterproof of row 413: the same scenario, the library's function called with a quiet stage as long as its bound (1000 ms), so nothing is delivered | `GaveUp` within 250 ms of 1000 ms, the thread alive at the return, no entry into the stand-in's procedure; the thread is still stuck, and ends once the stand-in dispatches (reported) | PASS in three runs: `GaveUp` after 1002.3, 1002.9 and 1002.7 ms, 0 entries, thread alive; once the stand-in dispatched the thread ended after 25, 23 and 24 ms. FAIL under `m2` (the quiet stage is zero there, so it ends after 14.6 ms with 8 sent entries) and `m3` (a posted entry) |
+| 415 | `SOB25`: nothing is stuck (a panel active, a HUD), `Shutdown()` and the wait. Before `Shutdown()` the probe posts to the overlay thread a call of `WaitForEnd(50, 100)` | `EndedQuietly` within 500 ms of `Shutdown()`, thread dead, no entry into the stand-in's procedure; the call made ON the overlay thread returns `OnOverlayThread`; `EndedWhileDelivering` before the quiet stage was over is FAIL, after it INCONCLUSIVE (a slow teardown) | PASS in three runs: `EndedQuietly` after 22.3, 23.0 and 21.4 ms (23, 24 and 22 ms after `Shutdown()`), 0 wake-ups, 0 entries; the call on the overlay thread `OnOverlayThread` after 6, 6 and 7 ms. FAIL under `m2` (stage 2 ran at 24.0 ms) and `m7` (the guard removed: the call on the overlay thread waited 107 ms and gave `GaveUp`, and the real wait then found the once-only flag taken and returned `Repeated`) |
+| 416 | `SOB26`: as `SOB25`, and a message another thread sent to the stand-in's window (and waits for) is pending before `Shutdown()` | the quiet stage delivers nothing: `EndedQuietly`, 0 entries, the other thread's message delivered 0 times during the wait and once after the stand-in dispatched | PASS in three runs: `EndedQuietly` after 26.2, 27.8 and 23.3 ms, 0 entries, delivered 0 times during the wait and 1 time afterwards. FAIL under `m2` (the pending message entered the procedure during the wait: 1 sent entry) |
+| 417 | `SOB27`: the overlay thread is asleep in a managed call that does not depend on the stand-in (a call posted before `Shutdown()` sleeps for bound + 2000 ms) | the bound is kept and reported: `GaveUp` between bound - 50 and bound + 150 ms, thread alive at the return, no posted entry | PASS in three runs: `GaveUp` after 2005.1, 2004.9 and 2004.6 ms (bound 2000 ms), thread alive, 0 entries; the thread ended by itself 1933, 1913 and 1924 ms later (reported, not judged). FAIL under `m3` (a posted entry). A mutant that counted the quiet stage on top of the bound returned after 2254.4 ms (measured in the review of this change), 4.4 ms over the first tolerance of 250 ms; the tolerance is 150 ms now, where the final library overshoots by 4 to 6 ms |
+| 418 | `SOB28`: no overlay was ever created, so there is no overlay thread; `Shutdown()` and the wait | `NotStarted` within 50 ms, no entry | PASS in three runs: 0.6, 0.7 and 0.8 ms. FAIL under `m21` (the check removed: the call threw and read as an outcome that does not exist, 99) |
+| 419 | `SOB29`, read off `SOB23`, `SOB25`, `SOB27` and `SOB28`: a second and a third call of the wait, as `OnDestroy` makes them after `Application.quitting` | after the end both return within 50 ms without an entry and with the names `AlreadyEnded` (`NotStarted` for `SOB28`); against the sleeping thread they return `Repeated` and the three calls together take at most the bound plus 150 ms | PASS in three runs: `AlreadyEnded,AlreadyEnded` in 0.0 to 0.2 ms, `NotStarted,NotStarted` in 0.1 ms, `Repeated,Repeated` in 0.2 ms after a first call of 2005.1, 2004.9 and 2004.6 ms, together 2005.3, 2005.1 and 2004.8 ms. FAIL under `m1`, `m7`, `m21` and `m27` |
+| 420 | `SOB30`, read off `SOB23`, `SOB25` and `SOB26`: the posted marker message in the stand-in's queue | still queued after the wait, dispatched 0 times during it and once after a later pump | PASS in three runs, in all three scenarios. FAIL under `m3` (the marker was removed and dispatched during the wait in `SOB23`) |
 | 36 | A second browser whose data folder cannot be created | the library refuses the folder itself and logs it, so the browser never shows the player its own modal error box; the overlay fails cleanly, nothing is remembered, and the next one succeeds | PASS |
 
 Not automated (manually covered in game during development, or accepted):

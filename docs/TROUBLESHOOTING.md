@@ -124,10 +124,21 @@ anywhere - close the menu and it stops.
 
 This is about an interactive HUD, where the library sets the cursor for the
 browser (see [API.md](API.md#the-mouse-cursor)); a window's cursor is the
-browser's own. In 1.13.0 a CSS image cursor (`cursor: url(...)`) could turn
-into the arrow for seconds, stuck, also across hiding and showing the HUD
-again, and the pointer could be missing for single frames. Both were the
-library's, and both are fixed in 1.14.0: update before looking further.
+browser's own. In the game test a driver program moved the real pointer over one
+HUD and pressed the left button; one such run is called a walk here. With 1.13.0
+the arrow replaced a CSS image cursor (`cursor: url(...)`) for up to 2.5 s at a
+time in two walks of 150 s with short clicks and for up to 3.8 s in a short walk
+with the button held. These figures are about settled samples, 120 ms after the
+last change of region, press or release. In the same two walks the driver read
+the system's cursor handle as none, with the cursor's showing flag clear, 89 and
+105 times, each reading at most 2.6 ms; whether a frame was drawn without a
+pointer was not observed. In the 16 walks of 150 s at 60 frames per second with
+this version and two earlier builds (this version in 5 of them) there was no
+settled sample with the arrow for an image and no empty reading; right after the
+pointer entered an image region, unsettled readings still showed the arrow for
+at most 36 ms. Which single change removed the two was not isolated. Update
+before looking further. Hiding and showing the HUD again while the cursor is
+stuck was not tested in the game.
 
 What can be left is the browser's. The library ends the worst of it itself,
 and does not prevent it:
@@ -141,11 +152,19 @@ and does not prevent it:
   region, the browser names an image it has already freed and then announces
   nothing. The library notices when that has lasted 100 ms and sends the browser
   a mouse move outside the page and one back (the recovery, option
-  `RecoverStuckCursor`, on by default). What you see: the previous image for about
-  100 to 160 ms, up to about 430 ms once in the measurements, when the state
-  comes back within half a second of a recovery, then the page's cursor. Seconds only
-  happen with the option off, and 1.13.0 had them. A cursor that is wrong for
-  much longer than that with the option on is worth a report.
+  `RecoverStuckCursor`, on by default). What you see: the previous image for
+  about 100 to 160 ms, up to about 430 ms once in the measurements with the
+  probe at the desk, when the state comes back within half a second of a
+  recovery, then the page's cursor. In the game, with the option on, no wrong
+  cursor lasted 500 ms or longer in 7 walks of 150 s at 60 frames per second;
+  two of them had stretches of 150 to 499 ms (three in all), the longest 291 ms.
+  In one walk of 90 s with the game throttled to 5 frames per second (the option
+  on by the notes of the run), two wrong cursors lasted 500 ms or longer, up to
+  681 ms. With the option off the previous image stayed until the pointer moved
+  to another area (up to the test driver's limit of 12 s) in 6 of 9 walks.
+  1.13.0 showed the arrow instead of an image for up to 2.5 s in the walks of
+  150 s, and with the button held for up to 3.8 s (see above). A cursor that is
+  wrong for much longer than these figures with the option on is worth a report.
 - **`cursor: none` and a fully transparent image show the arrow.** The cursor
   cannot be hidden over an interactive HUD, see the API chapter for why.
 - **The cursor is the game's, not the page's, while click-through is on, the
@@ -161,14 +180,18 @@ pointer out of the page and back, and the page sees one `mouseleave` and one
 millisecond apart (measured: 0.4 to 1.2 ms in ten pairs), also `mouseout` and
 `mouseover` on the document, `pointerleave` and `pointerenter` on the root
 element, and one `mousemove` at the same position (none for the point outside
-the page), roughly 100 to 200 ms after a button release. It was not measured
+the page), roughly 100 to 200 ms after a button release (all of this measured
+with the probe at the desk). It was not measured
 whether a `:hover` style is visibly lost between the leave and the enter, nor
 what elements deeper in the hover chain see. It only
 happens in an interactive HUD, and only when the browser names a cursor without
 a system cursor id (a page that uses only the standard system cursors is not
 affected; it was measured with CSS image cursors, not with the keyword cursors
-the browser draws from its own bitmaps). It is rare: 19
-times in 4,525 presses of a probe that clicks far more often than a player.
+the browser draws from its own bitmaps). It is rare: 19 times in 4,525
+presses of a probe at the desk that clicks far more often than a player. In
+the game the recovery was sent 0 to 8 times per run of 150 s (0, 0, 0, 5, 6
+and 8 in the six runs with a log), with a test page that has two image
+cursors; no page that reacts to `mouseleave` was tried there.
 Confirm it with **Diagnostics / Log cursor state** on: every recovery writes
 one line,
 
@@ -323,20 +346,72 @@ from a real server, is not ruled out: put the version in the asset URL
 ## The game process stays in the task manager after quitting
 
 The window closes, the game is gone from the screen, and the process keeps
-running until it is ended by hand. In versions before the fix named in the
-changelog this happened when an overlay window (a shown panel, or a HUD the
-game itself brought to the front) was the active window of the game and a
-second overlay existed: the library's own thread waited inside `DestroyWindow`
-for an answer the game's thread no longer gave, and the runtime waits for that
-thread without a bound. If it still happens, switch on **Diagnostics / Log
-cursor state** before you quit, and quit again: the log should name the quit
-signals in the order they came (`the game announced the quit
-(Application.quitting)`, `the plugin is being destroyed (OnDestroy)`) and end
-with `the overlay thread's teardown took N ms`. A missing last line is a hint,
-not proof (the log may not be written out when the process ends); a dump of the
-game process shows which call the overlay thread sits in, and that is what to
-put in the report. Other mods' overlays on the same library count: the library
-is shared.
+running until it is ended by hand.
+
+In versions before the fix named in the changelog this happened in testing
+when an overlay window (a framed panel) had been shown in front of the game
+and other overlays existed. The mechanism that fits is this: the library's
+own thread waited inside a window call (`DestroyWindow`) for an answer the
+game's thread no longer gave, and the runtime waits for that thread without
+a bound. That was measured at the desk with a stand-in window. It was not
+observed in the game: no stack of a hung process was taken.
+
+What the game showed, on a second machine with the library's own test plugin
+as the only mod that made overlays: the released 1.13.0 hung in 5 sessions of
+5 in layouts with a panel that had been shown in front of the game and two
+HUDs. It ended by itself in 3 of 3 with the panel created last and the mod
+disposing in `OnDestroy`, and in 3 of 3 with two HUDs and no panel. This
+version ended by itself in all 14 test sessions: 9 in the main menu in
+layouts and quit forms that had hung the released version or an earlier
+build, 1 in a raid with the same early disposal, and 4 others (two HUDs
+without a panel, which the released version also ended in; a thread put to
+sleep on purpose; a raid without overlays). So the 14 are not a test of the
+hang as one player reported it. A thread blocked in native code, for example
+inside a browser call, was not tested.
+
+If it still happens, switch on **Diagnostics / Log cursor state** before you
+quit, and quit again. The main lines the library writes at a quit, in the
+order they appear (the list is not complete: one more line is written when
+the wait is interrupted):
+
+- `the game announced the quit (Application.quitting); stopped already=...;
+  fg=... active=... focus=... capture=... game=... mine=...` names the
+  windows that had the foreground, the activation, the keyboard focus and the
+  mouse capture at that moment.
+- `overlay '<title>': window left for the thread exit to destroy.` once for
+  each window that was still open.
+- `the overlay thread's teardown took N ms (stopping=True).`
+- `the overlay thread ended N ms after the quit was announced.` is the
+  normal line: the thread was gone within 250 ms. It read 5 to 18 ms in 7
+  test sessions (4 with this version, 3 with an early build of the wait).
+- `the overlay thread ended N ms after the quit was announced, in the stage
+  that lets the messages sent to the game's thread through (K wake-ups for a
+  message).` means the thread was still running after 250 ms and ended in
+  the stage that lets those messages through. In the test that was the case when
+  a consumer had disposed its overlays before the quit was announced: 281 to
+  289 ms in 6 main-menu sessions, 335 ms in one raid session. The order in
+  the log is consistent with those messages being what freed the thread; the
+  log does not show which messages were delivered.
+- `the plugin is being destroyed (OnDestroy); ...`, about half a second
+  later.
+
+The Warning `the overlay thread was still running N ms after the quit was
+announced; the game may not close by itself.` is different: it is written
+always, also without the diagnostics setting. It means the two seconds the
+library waits at most ran out. The wait ends no hang by itself, and the rest
+of the quit follows about two seconds later. What the thread is stuck in then
+was not measured, except for a thread put to sleep on purpose, which a thread
+abort ended.
+
+The released 1.13.0 writes none of these lines. Apart from the Warning they
+need the diagnostics setting. The log of a hung game otherwise ends like that
+of a normal quit, so a missing last line proves nothing. A dump of the game
+process should show which call the overlay thread sits in, and that is what
+to put in the report. Other mods' overlays on the same library count: the
+library is shared.
+
+The full account of the test in the game, with its limits, is in
+[INTERNALS.md](INTERNALS.md#what-was-measured-in-the-running-game).
 
 ## Reporting a problem
 

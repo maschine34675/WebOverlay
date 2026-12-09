@@ -259,104 +259,134 @@ nothing of it. `page-replaced <prefix>` runs only the scenarios whose id
 starts with the prefix and judges nothing. No input, no pixels, no
 certificate.
 
-`shutdown-owner-blocked` (rows 327-339, 371-374 and 406-410, `Round21.cs`) is
-the game quitting while
-its window's thread no longer dispatches messages - the state the game's main
-thread is in from `PlayerMainWndProc` on, where the runtime waits for the
-overlay thread without a bound. A stand-in game window on a thread of its own
-owns the overlays; that thread calls the host's `Shutdown()` from inside its
-window procedure and then, still inside it and dispatching nothing, waits for
-the overlay thread to end (3 s, then it dispatches, which a real game does
-not). The result is PASS only when the overlay thread ended while the stand-in
-was not dispatching. Run without arguments it is the whole suite: it starts
-itself once per scenario (the host's stopping state is one way), reads each
-child's `SOBRESULT` line, prints one line per row (`SOB1`... with PASS, FAIL
-or INCONCLUSIVE and the measured times, `MEASURE` for the three rows that judge
-nothing) and
-a count line, "shutdown-owner-blocked: N rows, F failed", with ", M
-inconclusive" added when M is above 0. The suite prints 20 judged rows and the
-three that judge nothing. It exits with the number of rows that failed or were
-not judged; `--verbose` also prints every child's
-own log, `scenario=SOB3` runs one scenario and prints its measurements. Every
-scenario asserts its precondition before the shutdown - which window is the
-active window of the shared input state (`GetGUIThreadInfo`, from both
-threads), that the overlay windows are the expected number, owned by the
-stand-in and on one thread that is not the game's - and a scenario whose
+`shutdown-owner-blocked` (rows 327-339, 371-374, 406-410 and 413-420,
+`Round21.cs`) is the game quitting while its window's thread no longer
+dispatches messages - the state the game's main thread is in from
+`PlayerMainWndProc` on, where the runtime waits for the overlay thread without a
+bound. A stand-in game window on a thread of its own owns the overlays; that
+thread calls the host's `Shutdown()` from inside its window procedure and then,
+still inside it and dispatching nothing, waits for the overlay thread to end (3
+s, then it dispatches, which a real game does not). The result is PASS only when
+the overlay thread ended while the stand-in was not dispatching. Run without
+arguments it is the whole suite: it starts itself once per scenario (the host's
+stopping state is one way), reads each child's `SOBRESULT` line, prints one line
+per row (`SOB1`... with PASS, FAIL or INCONCLUSIVE and the measured times,
+`MEASURE` for the three rows that judge nothing) and a count line,
+"shutdown-owner-blocked: N rows, F failed", with ", M inconclusive" added when M
+is above 0. The suite prints 28 judged rows and the three that judge nothing. It
+exits with the number of rows that failed or were not judged; `--verbose` also
+prints every child's own log, `scenario=SOB3` runs one scenario and prints its
+measurements. Every scenario asserts its precondition before the shutdown -
+which window is the active window of the shared input state (`GetGUIThreadInfo`,
+from both threads), that the overlay windows are the expected number, owned by
+the stand-in and on one thread that is not the game's - and a scenario whose
 precondition does not hold is `INVALID`, which the suite counts as a failure.
 The layouts: a shown panel (active) with a HUD in both creation orders, an
 interactive HUD that the stand-in made active with `SetForegroundWindow`, two
 HUDs with nothing active, a panel in the middle of three, a panel alone; then
-the windows left after the thread ended and the activation messages that
-reached the stand-in (a pending sent message is watched for while it is
-blocked and counts against the row only while the overlay thread still lives,
-`InSendMessage` counts what it receives afterwards, and a `WH_CALLWNDPROC`
-hook lists the messages other threads sent the stand-in, each with whether its
-sender waits, and apart from them what the stand-in's own thread sent itself
-while it handled them; on a desktop where an accessibility client runs, the
-new foreground window is asked for its element and its text, which `SOB6`
-reports and does not judge). The hook's `wParam` was measured on the VM and on
-the second machine: it is nonzero for a message another thread sent and zero
-for one the window's own thread sent, the reverse of what the documentation of
-the hook says; that is what is measured on these two systems, not a statement
-about Windows in general. The hook cannot say which thread or process sent a
-message, only "another thread" or "this thread". Until the change that added
-the rows 406-410 the hook read the wrong half, so what `SOB6` printed as what
-other programs sent was the stand-in's own sends; no verdict used it. A healthy
-teardown with a dispatching stand-in, `Dispose()` of the active panel while
-not stopping, and `SetBounds`, `SetShape` and `SetClickThrough` on the active
-panel against a blocked owner (`SOB13`). While the stand-in is still blocked
-the probe also posts an empty call onto the overlay thread and measures whether
-it runs. `SOB13` FAILS when a change did not reach the window, when the three
-together took longer than 500 ms, when the overlay thread is gone or did not run
-the posted call within 500 ms, or when one of the eight activation messages was
-sent to the stand-in. It is INCONCLUSIVE, which counts in the exit code, when a
-sent message waited for the stand-in and either a message not on a fixed list
-of what other programs ask a window (`WM_NULL`, `WM_GETTEXT`, `WM_GETTEXTLENGTH`,
+the windows left after the thread ended and the activation messages that reached
+the stand-in (a pending sent message is watched for while it is blocked and
+counts against the row only while the overlay thread still lives,
+`InSendMessage` counts what it receives afterwards, and a `WH_CALLWNDPROC` hook
+lists the messages other threads sent the stand-in, each with whether its sender
+waits, and apart from them what the stand-in's own thread sent itself while it
+handled them; on a desktop where an accessibility client runs, the new
+foreground window is asked for its element and its text, which `SOB6` reports
+and does not judge). The hook's `wParam` was measured on the VM and on the
+second machine: it is nonzero for a message another thread sent and zero for one
+the window's own thread sent, the reverse of what the documentation of the hook
+says; that is what is measured on these two systems, not a statement about
+Windows in general. The hook cannot say which thread or process sent a message,
+only "another thread" or "this thread". Until the change that added the rows
+406-410 the hook read the wrong half, so what `SOB6` printed as what other
+programs sent was the stand-in's own sends; no verdict used it. A healthy
+teardown with a dispatching stand-in, `Dispose()` of the active panel while not
+stopping, and `SetBounds`, `SetShape` and `SetClickThrough` on the active panel
+against a blocked owner (`SOB13`). While the stand-in is still blocked the probe
+also posts an empty call onto the overlay thread and measures whether it runs.
+`SOB13` FAILS when a change did not reach the window, when the three together
+took longer than 500 ms, when the overlay thread is gone or did not run the
+posted call within 500 ms, or when one of the eight activation messages was sent
+to the stand-in. It is INCONCLUSIVE, which counts in the exit code, when a sent
+message waited for the stand-in and either a message not on a fixed list of what
+other programs ask a window (`WM_NULL`, `WM_GETTEXT`, `WM_GETTEXTLENGTH`,
 `WM_GETOBJECT`, `WM_GETICON`, `CB_GETCOMBOBOXINFO` and the registered message
 `UiaServerConnection_HookMessage`) came from another thread, or nothing was
-delivered that says what waited. Otherwise it PASSES. Five counterproofs run
-the scenario of `SOB13` with one disturbance each and PASS when `SOB13` reads
-that run in the expected way and for the named reason (rows 406-410): `SOB18`,
+delivered that says what waited. Otherwise it PASSES. Five counterproofs run the
+scenario of `SOB13` with one disturbance each and PASS when `SOB13` reads that
+run in the expected way and for the named reason (rows 406-410): `SOB18`,
 another process asks the stand-in for its title length and waits (expected
-PASS); `SOB19`, the overlay thread itself sends the stand-in a message and
-waits (expected FAIL); `SOB20`, another thread of the probe sends an
-application message and waits, and the stand-in sends itself one while it
-answers (expected INCONCLUSIVE); `SOB21`, another process's send ran into its
-own time limit and nothing is delivered (expected INCONCLUSIVE; when messages
-from other threads are delivered in that run the counterproof itself is
-INCONCLUSIVE); `SOB22`, a UI Automation client in another process asks for the
-stand-in's element, name, class name and control type (expected PASS). A
-scenario may start a second process of the probe for this, with the internal
-arguments `send=` and `uia=`; they are not modes to run by hand. Four rows
-are for the cursor code of the same
+PASS); `SOB19`, the overlay thread itself sends the stand-in a message and waits
+(expected FAIL); `SOB20`, another thread of the probe sends an application
+message and waits, and the stand-in sends itself one while it answers (expected
+INCONCLUSIVE); `SOB21`, another process's send ran into its own time limit and
+nothing is delivered (expected INCONCLUSIVE; when messages from other threads
+are delivered in that run the counterproof itself is INCONCLUSIVE); `SOB22`, a
+UI Automation client in another process asks for the stand-in's element, name,
+class name and control type (expected PASS). A scenario may start a second
+process of the probe for this, with the internal arguments `send=` and `uia=`;
+they are not modes to run by hand. Four rows are for the cursor code of the same
 release (rows 371-374): `SOB14` times `GetCursor`, `SetCursor`, `CopyIcon` and
 `DestroyIcon` on the overlay thread while the owner is blocked (each must return
 within 100 ms; a `WM_NULL` sent to the stand-in with a limit is the control that
 times out), `SOB14b` records `TrackMouseEvent`, `GetCapture`, `SetCapture` and
 `ReleaseCapture` the same way and judges nothing, `SOB15` shuts down while the
 library's own cursor copy is the thread's cursor and checks that the thread ends
-and the copy is destroyed (it stages the copy with the helper of `cursor-churn`),
-`SOB16` shuts down while the HUD holds the capture (a posted press) and checks
-that the overlay thread ends (the capture window the stand-in sees afterwards
-is reported, not judged), and `SOB17` calls
+and the copy is destroyed (it stages the copy with the helper of
+`cursor-churn`), `SOB16` shuts down while the HUD holds the capture (a posted
+press) and checks that the overlay thread ends (the capture window the stand-in
+sees afterwards is reported, not judged), and `SOB17` calls
 `OverlayHost.DescribeInputState()` on the stand-in's thread, idle and while the
 overlay thread sleeps for 1.5 s, and requires it to return within 200 ms (the
 call is the one the quit diagnostics end with; `GetWindowText` on the HUD's
-window from the same thread is the control that waits). The mode reaches the host by reflection and
-tolerates members an older build does not have, so the same probe runs against
-a build from before the change with only the DLL swapped. The VM it was
-written on has no foreground window; the rows judge the active window of the
-input state the two threads share, which is what the hang depends on. On a
-second machine with a real desktop the active overlay window also was the
-foreground window, and the verdicts were the same (11 rows and 0 failed with
-the change in four runs, 5 failed before it in two). No
-input of any kind is sent, and every child ends itself (60 s watchdog) even
-when the overlay thread hangs. The suite starts these child processes of
-itself, one of them a UI Automation client that only asks the probe's own
-stand-in window, so it is still safe to run unattended. It does not and cannot
-run the plugin's
+window from the same thread is the control that waits). `SOB1` to `SOB22` call
+`Shutdown()` only and never the quit's wait, so they keep guarding the thread's
+own teardown against an owner that never dispatches; `SOB10` and `SOB11` say "no
+handshake called". `SOB23` to `SOB30` (rows 413-420) are about
+`OverlayHost.WaitForEnd`, the bounded wait the plugin makes after `Shutdown()`,
+which the stand-in calls from inside its window procedure through
+`WaitForEndAtQuit`: `SOB23` is `SOB11` with the wait (the consumer disposes the
+active panel, the stand-in blocks 300 ms, `Shutdown()`, the wait) and PASSES
+when the thread is dead at the return and the stand-in's window procedure was
+entered only by sent messages, the posted marker message stayed queued, no
+window was left, and a call made from inside the first delivered message
+returned `Repeated` at once; `SOB24` is its counterproof (the same function with
+a quiet stage as long as its bound, so nothing is delivered, must still give
+up); `SOB25` (nothing stuck: the wait ends in its quiet stage and the stand-in's
+procedure is not entered; a call made on the overlay thread itself must answer
+`OnOverlayThread`), `SOB26` (a message another thread sent is pending: the quiet
+stage delivers nothing), `SOB27` (the overlay thread asleep in a managed call:
+the bound is kept and `GaveUp` reported), `SOB28` (no overlay thread: returns at
+once), and two rows read off those scenarios, `SOB29` (a second and third call
+return at once, with the result names judged, and against the sleeping thread
+together cost at most the bound plus 150 ms) and `SOB30` (the posted marker is
+never removed or dispatched during the wait). Every row first reads the
+library's own constants and FAILS when the bound lies outside 1000 to 3000 ms or
+the quiet stage outside 150 to 500 ms. The stand-in's thread is MTA and the rows
+assert it, because on an STA thread the runtime's `Thread.Join` delivers sent
+messages by itself and would free the thread for the wrong reason. A call that
+threw would read as an outcome that does not exist (the probe resets
+`LastEndWait` to such a value before each call), so it cannot pass as the
+previous call's result. Against a build without the function these rows are
+INCONCLUSIVE, never PASS and never a crash (measured with the released 1.13.0
+DLL and with the build of 7e9ec98, only the DLL swapped). The mode reaches the
+host by reflection and tolerates members an older build does not have, so the
+same probe runs against a build from before the change with only the DLL
+swapped. The VM it was written on has no foreground window; the rows judge the
+active window of the input state the two threads share, which is what the hang
+depends on. On a second machine with a real desktop the active overlay window
+also was the foreground window, and the verdicts were the same (11 rows and 0
+failed with the change in four runs, 5 failed before it in two). No input of any
+kind is sent, and every child ends itself (60 s watchdog) even when the overlay
+thread hangs. The suite starts these child processes of itself, one of them a UI
+Automation client that only asks the probe's own stand-in window, so it is still
+safe to run unattended. It does not and cannot run the plugin's
 `Application.quitting` handler (no Unity in the probe) or the
-`ThreadAbortException` path (CoreCLR has no `Thread.Abort`).
+`ThreadAbortException` path (CoreCLR has no `Thread.Abort`); the plugin's call
+of the wait from that event, and what the game's own window procedure does with
+the messages stage 2 delivers (the stand-in uses `DefWindowProc`), are not
+proven by these rows. The game results for both are in the section "What was
+measured in the running game" of `docs/INTERNALS.md`.
 
 `cursor-churn` (rows 340-362, 370, 375, 377-386 and 391-405, `Round22.cs`) is the cursor of an
 interactive HUD while the page changes its CSS image cursor faster than the
@@ -499,8 +529,10 @@ later). The rows fix the order of magnitude, not the exact constants. The cap of
 three nudges per record and the 50 ms rest check against the 100 ms timer are
 caught (`CC36`, `CC45`). Not measured: elements deeper in the hover chain than the
 root and the element under the pointer, a visible `:hover` flicker, CSS keyword
-cursors, the game. A build without the recovery has none of those members: its
-staged rows fail with "this build has no recovery", which is the counterproof. A
+cursors, the game (results from the running game are in the section "What was
+measured in the running game" of `docs/INTERNALS.md`). A build without the
+recovery has none of those members: its staged rows fail with "this build has no
+recovery", which is the counterproof. A
 renamed counter (`cursorNudges`) makes the staged rows `INCONCLUSIVE`, not `FAIL`
 (a row that cannot be judged counts in the exit code). The table of which wrong
 build fails which row is in [FAULT-TESTS.md](../../docs/FAULT-TESTS.md) (a

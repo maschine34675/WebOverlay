@@ -912,8 +912,185 @@ namespace WebOverlay
         {
             stopping = true;
             running = false;
+            // The overlay thread writes dispatcherWindow and then reads running;
+            // this thread writes running and then reads dispatcherWindow. Without
+            // a full barrier each side may read the other's old value, and the
+            // wake-up would be skipped for a thread that is about to block.
+            Thread.MemoryBarrier();
             if (dispatcherWindow != IntPtr.Zero)
                 PostMessage(dispatcherWindow, WM_APP_WORK, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        /// <summary>How a <see cref="WaitForEnd"/> ended.</summary>
+        internal enum EndWait
+        {
+            /// <summary>There was no overlay thread.</summary>
+            NotStarted,
+            /// <summary>The overlay thread had ended before the call.</summary>
+            AlreadyEnded,
+            /// <summary>The caller is the overlay thread; a join on oneself never returns.</summary>
+            OnOverlayThread,
+            /// <summary>An earlier call already waited (or is waiting); this one did nothing.</summary>
+            Repeated,
+            /// <summary>The thread ended during the quiet stage; nothing was delivered.</summary>
+            EndedQuietly,
+            /// <summary>The thread ended while the sent messages of this thread were delivered.</summary>
+            EndedWhileDelivering,
+            /// <summary>The bound ran out with the thread still alive.</summary>
+            GaveUp,
+            /// <summary>The wait was interrupted from outside.</summary>
+            Interrupted
+        }
+
+        /// <summary>How long a healthy teardown gets before anything is delivered.</summary>
+        internal const int EndQuietMilliseconds = 250;
+
+        /// <summary>The total time of one wait, the quiet stage included.</summary>
+        internal const int EndBoundMilliseconds = 2000;
+
+        private static int endWaited;
+
+        // What the last WaitForEnd did; the log line and the probe read these.
+        internal static EndWait LastEndWait;
+        internal static int LastEndWaitMilliseconds;
+        internal static int LastEndWaitDeliveries;
+
+        /// <summary>
+        /// Waits, with a bound, for the overlay thread to end. Called by the
+        /// game's thread after <see cref="Shutdown"/>. Stage 1 only waits: a
+        /// healthy teardown ends in it, so a normal quit never lets anything
+        /// into the game's window procedure. Stage 2, only when the thread is
+        /// still alive, also lets Windows deliver the messages other threads
+        /// SENT to this one, and nothing else: no posted message is removed or
+        /// dispatched. A thread that is blocked in a window call which waits
+        /// for this thread (destroying the active window hands the activation
+        /// to the game's window, which means sent messages) gets its answer
+        /// that way and can finish. Nothing is aborted or interrupted. There
+        /// is at most one wait per process: a second call, and a call made
+        /// from a message that stage 2 delivered, return at once.
+        /// </summary>
+        internal static EndWait WaitForEnd(int quietMs, int boundMs, out int waitedMs)
+        {
+            LastEndWaitDeliveries = 0;
+            EndWait result = waitForEnd(quietMs, boundMs, out waitedMs);
+            LastEndWaitMilliseconds = waitedMs;
+            LastEndWait = result;
+            return result;
+        }
+
+        private static EndWait waitForEnd(int quietMs, int boundMs, out int waitedMs)
+        {
+            waitedMs = 0;
+            Thread overlayThread;
+            lock (startSync)
+                overlayThread = thread;
+            if (overlayThread == null)
+                return EndWait.NotStarted;
+            if (overlayThread == Thread.CurrentThread)
+                return EndWait.OnOverlayThread;
+            if (!overlayThread.IsAlive)
+                return EndWait.AlreadyEnded;
+            if (Interlocked.Exchange(ref endWaited, 1) != 0)
+                return EndWait.Repeated;
+
+            // A negative time would mean "wait without a bound" to Join.
+            boundMs = Math.Max(0, boundMs);
+            quietMs = Math.Max(0, quietMs);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                int quiet = Math.Min(quietMs, boundMs);
+                if (overlayThread.Join(quiet))
+                    return EndWait.EndedQuietly;
+
+                // A wake-up the thread missed while it was starting would
+                // leave it waiting for work; post it again.
+                IntPtr dispatcher = dispatcherWindow;
+                if (dispatcher != IntPtr.Zero)
+                    PostMessage(dispatcher, WM_APP_WORK, IntPtr.Zero, IntPtr.Zero);
+
+                int deliveries = 0;
+                try
+                {
+                    while (true)
+                    {
+                        // Delivers every pending sent message, removes none.
+                        PeekMessage(out MSG ignored, IntPtr.Zero, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+                        if (overlayThread.Join(0))
+                            return EndWait.EndedWhileDelivering;
+
+                        long remaining = boundMs - clock.ElapsedMilliseconds;
+                        if (remaining <= 0)
+                            return EndWait.GaveUp;
+
+                        // Wakes at once for the next sent message, so the chain of
+                        // activation messages does not wait on the timer. The
+                        // peek above must follow every wake: this call alone
+                        // does not take the message and would return again.
+                        uint woken = MsgWaitForMultipleObjectsEx(0, IntPtr.Zero,
+                            (uint)Math.Min(5L, remaining), QS_SENDMESSAGE, 0);
+                        if (woken == 0)
+                            deliveries++;
+                        else if (woken == WAIT_FAILED)
+                        {
+                            // The call returned at once; wait on the thread
+                            // instead of spinning until the bound.
+                            if (overlayThread.Join((int)Math.Min(5L, Math.Max(1L, boundMs - clock.ElapsedMilliseconds))))
+                                return EndWait.EndedWhileDelivering;
+                        }
+                    }
+                }
+                finally
+                {
+                    LastEndWaitDeliveries = deliveries;
+                }
+            }
+            catch (ThreadInterruptedException)
+            {
+                return EndWait.Interrupted;
+            }
+            catch (ThreadStateException)
+            {
+                return EndWait.Interrupted;
+            }
+            finally
+            {
+                waitedMs = (int)clock.ElapsedMilliseconds;
+            }
+        }
+
+        /// <summary>
+        /// The quit's wait, with the library's own times and its log lines.
+        /// Nothing escapes: it runs inside the game's quit.
+        /// </summary>
+        internal static void WaitForEndAtQuit()
+        {
+            try
+            {
+                EndWait result = WaitForEnd(EndQuietMilliseconds, EndBoundMilliseconds, out int waited);
+                switch (result)
+                {
+                    case EndWait.EndedQuietly:
+                        LogDiagnostic("the overlay thread ended " + waited + " ms after the quit was announced.");
+                        break;
+                    case EndWait.EndedWhileDelivering:
+                        LogDiagnostic("the overlay thread ended " + waited + " ms after the quit was announced,"
+                            + " in the stage that lets the messages sent to the game's thread through ("
+                            + LastEndWaitDeliveries + " wake-ups for a message).");
+                        break;
+                    case EndWait.GaveUp:
+                        LogWarning("the overlay thread was still running " + waited
+                            + " ms after the quit was announced; the game may not close by itself.");
+                        LogDiagnostic("input state at the give-up" + DescribeInputState() + ".");
+                        break;
+                    case EndWait.Interrupted:
+                        LogDiagnostic("the wait for the overlay thread was interrupted after " + waited + " ms.");
+                        break;
+                }
+            }
+            catch
+            {
+            }
         }
 
         private static void run()
@@ -963,15 +1140,14 @@ namespace WebOverlay
             }
             catch (ThreadAbortException)
             {
-                // Normal on game shutdown, if the runtime aborts this thread at
-                // exit. A defensive line, not a proven one: the thread spends
-                // its life in GetMessage, a native wait an abort may not wake,
-                // so it is not known that this is ever reached - the quit
-                // signal of the plugin (Application.quitting) is what the fix
-                // relies on. If it is reached, the teardown below has to know
-                // the game is quitting, or closeEverything would destroy
-                // windows with a live DestroyWindow. (Thread.Abort does not
-                // exist where the probe runs, so the line is not proven by it.)
+                // The runtime may abort this thread at exit, which the game was
+                // seen to do to a thread asleep in a managed call. That comes
+                // after the plugin's quit signal has stopped the library and
+                // waited for this thread, so it is the fallback for a thread
+                // that was still busy then. The teardown below has to know the
+                // game is quitting, or closeEverything would destroy windows
+                // with a live DestroyWindow. (Thread.Abort does not exist where
+                // the probe runs, so the line is not proven by it.)
                 stopping = true;
             }
             catch (Exception ex)
@@ -1006,6 +1182,9 @@ namespace WebOverlay
 
             dispatcherWindow = CreateWindowEx(0, "WebOverlayDispatcher", "WebOverlay", 0,
                 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
+            // Pairs with the barrier in Shutdown: this store must be visible
+            // before the loop condition reads running.
+            Thread.MemoryBarrier();
             if (dispatcherWindow == IntPtr.Zero)
                 startFailure(OverlayFailure.EnvironmentFailed, "could not create the dispatcher window.");
             return dispatcherWindow != IntPtr.Zero;
@@ -1396,7 +1575,11 @@ namespace WebOverlay
 
         internal const uint WM_APP_WORK = 0x8000 + 1;
         private const int ERROR_CLASS_ALREADY_EXISTS = 1410;
+        private const uint PM_NOREMOVE = 0x0000;
         private const uint PM_REMOVE = 0x0001;
+        private const uint PM_QS_SENDMESSAGE = 0x00400000;
+        private const uint QS_SENDMESSAGE = 0x0040;
+        private const uint WAIT_FAILED = 0xFFFFFFFF;
         private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
 
         internal delegate IntPtr WndProcDelegate(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
@@ -1459,6 +1642,9 @@ namespace WebOverlay
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern bool PeekMessage(out MSG message, IntPtr hwnd, uint filterMin, uint filterMax, uint removeMessage);
+
+        [DllImport("user32.dll")]
+        private static extern uint MsgWaitForMultipleObjectsEx(uint count, IntPtr handles, uint milliseconds, uint wakeMask, uint flags);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetMessage(out MSG message, IntPtr hwnd, uint filterMin, uint filterMax);

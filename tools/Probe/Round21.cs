@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -19,10 +20,21 @@ using WebOverlay;
 // host's Shutdown from inside its window procedure (as the plugin's OnDestroy
 // does) and then, still inside the procedure and without dispatching
 // anything, WAITS for the overlay thread to end, the way Mono waits for a
-// background thread. PASS means the overlay thread ended while the stand-in
-// thread was not dispatching. A wait that runs out is the bug: the stand-in
-// then dispatches (the bound a real game does not have) and the row records
-// that the overlay thread only ended after it.
+// background thread. For SOB1 to SOB22 PASS means the overlay thread ended
+// while the stand-in thread was not dispatching: they call Shutdown() only,
+// never the quit's wait, so they keep guarding the thread's own teardown
+// against an owner that never dispatches. A wait that runs out is the bug: the
+// stand-in then dispatches (the bound a real game does not have) and the row
+// records that the overlay thread only ended after it.
+//
+// SOB23 to SOB30 are about OverlayHost.WaitForEnd, the bounded wait the plugin
+// makes after Shutdown(). The stand-in calls the library's own function from
+// inside its window procedure. Their PASS has one exception to "the stand-in
+// dispatches nothing": the wait's second stage may let the messages other
+// threads SENT to the stand-in's thread through, and nothing else; the rows
+// count every entry into the stand-in's window procedure, by sent and posted,
+// and a posted message that was queued before the wait must be neither removed
+// nor dispatched. The stand-in's thread is MTA and the rows assert it.
 //
 // Each scenario runs in a process of its own, because the host's "stopping"
 // state is one way:
@@ -107,6 +119,19 @@ internal static partial class NewApi
                 Title = "the consumer disposes the active panel, Shutdown follows at once" },
             new Scenario { Id = "SOB11", Layout = "panel+hud", Active = "panel", Owner = "dispose-late", Judged = false,
                 Title = "the consumer disposes the active panel, Shutdown only 300 ms later" },
+            // The quit's wait. Owner hs-*: the stand-in calls OverlayHost.WaitForEndAtQuit after Shutdown().
+            new Scenario { Id = "SOB23", Layout = "panel+hud", Active = "panel", Owner = "hs-stuck",
+                Title = "the consumer disposes the active panel, the stand-in blocks 300 ms, then Shutdown() and the wait (SOB11 with the wait)" },
+            new Scenario { Id = "SOB24", Layout = "panel+hud", Active = "panel", Owner = "hs-nodeliver",
+                Title = "counterproof for SOB23: the wait with a quiet stage as long as its bound, so nothing is delivered" },
+            new Scenario { Id = "SOB25", Layout = "panel+hud", Active = "panel", Owner = "hs-healthy",
+                Title = "nothing stuck (a panel active and a HUD): Shutdown() and the wait" },
+            new Scenario { Id = "SOB26", Layout = "panel+hud", Active = "panel", Owner = "hs-pending",
+                Title = "nothing stuck, and a message another thread sent to the stand-in's window is pending: Shutdown() and the wait" },
+            new Scenario { Id = "SOB27", Layout = "panel+hud", Active = "panel", Owner = "hs-asleep",
+                Title = "the overlay thread sleeps in a managed call that does not depend on the stand-in: Shutdown() and the wait" },
+            new Scenario { Id = "SOB28", Layout = "", Active = "none", Owner = "hs-nothread",
+                Title = "no overlay was ever created, so no overlay thread exists: Shutdown() and the wait" },
         };
 
         // Rows judged on the scenarios above. A row either has its own scenario
@@ -353,6 +378,15 @@ internal static partial class NewApi
             rows.Add(CaptureRow(res("SOB16")));
             rows.Add(DescribeRow(res("SOB17")));
 
+            rows.Add(StuckRow(res("SOB23"), res("SOB11")));
+            rows.Add(NoDeliveryRow(res("SOB24")));
+            rows.Add(QuietRow(res("SOB25")));
+            rows.Add(QuietRow(res("SOB26")));
+            rows.Add(AsleepRow(res("SOB27")));
+            rows.Add(NoThreadRow(res("SOB28")));
+            rows.Add(AgainRow(res("SOB23"), res("SOB25"), res("SOB27"), res("SOB28")));
+            rows.Add(MarkerRow(res("SOB23"), res("SOB25"), res("SOB26")));
+
             Console.WriteLine();
             int failed = 0, notJudged = 0;
             foreach (var row in rows)
@@ -373,7 +407,7 @@ internal static partial class NewApi
                 ChildResult r = res(id);
                 Console.WriteLine(id + " MEASURE " + r.S.Title + ": " + (r.Valid
                     ? "the overlay thread ended " + (r.Get("endedWhile") == "never" ? "never" : r.Num("endedMs") + " ms after Shutdown() while the stand-in was " + r.Get("endedWhile"))
-                    : "invalid (" + r.Get("reason") + ")") + " (not judged: the plugin's quit signal is not in the probe)");
+                    : "invalid (" + r.Get("reason") + ")") + " (no handshake called; not judged: the plugin's quit signal is not in the probe)");
             }
             Console.WriteLine();
             Console.WriteLine("shutdown-owner-blocked: " + rows.Count + " rows, " + failed + " failed"
@@ -577,6 +611,180 @@ internal static partial class NewApi
                 + ", returns within 200 ms when idle and while the overlay thread is busy (the call sends no message to an overlay window); " + detail);
         }
 
+        // ------------------------------------------------------------------
+        // rows SOB23 to SOB30: the quit's wait (see the comment at the machinery)
+        // ------------------------------------------------------------------
+
+        private const int QuietCallLimitMs = 500;   // a wait that ends in its quiet stage takes 20 to 60 ms
+        private const int BoundSlackMs = 250;       // how far the in-run counterproof (SOB24) may lie from its 1000 ms
+        private const int BoundOverMs = 150;        // how far past the bound a wait may return (the library overshoots by 4 to 6 ms)
+        private const int DeliverLimitMs = 400;     // stage 2 frees a stuck thread in about 20 ms; a slow poll would take far longer
+        private const int ReturnAtOnceMs = 50;      // a call that finds nothing to wait for
+
+        private static long entries(ChildResult r) => r.Num("entriesSent") + r.Num("entriesPosted");
+
+        private static string waitText(ChildResult r) =>
+            r.Get("result") + " after " + r.Get("waitMs") + " ms (" + r.Get("sinceShutdownMs") + " ms after Shutdown()), "
+            + r.Get("wakeups") + " wake-ups for a message, thread alive at return=" + r.Get("aliveAfter") + ", entries into the stand-in's window procedure: "
+            + r.Num("entriesSent") + " sent / " + r.Num("entriesPosted") + " posted [" + r.Get("entryLog") + "]";
+
+        // The first test of every row: the build has the function, the scenario ran, the stand-in was MTA.
+        private static (string id, string verdict, string text)? hsGate(ChildResult r)
+        {
+            if (!r.Valid)
+                return NoResult(r);
+            if (r.Get("standInApartment") != "MTA")
+                return (r.S.Id, "INVALID", r.S.Title + ": the stand-in's thread is " + r.Get("standInApartment") + ", not MTA");
+            // The rows read the library's own times; a constant moved out of its range would make them judge nothing.
+            long bound = r.Num("bound"), quiet = r.Num("quiet");
+            if (bound < 1000 || bound > 3000 || quiet < 150 || quiet > 500)
+                return (r.S.Id, "FAIL", r.S.Title + ": the library's bound is " + bound + " ms and its quiet stage " + quiet
+                    + " ms; the rows expect a bound of 1000 to 3000 ms and a quiet stage of 150 to 500 ms (a healthy teardown takes 15 to 105 ms)");
+            return null;
+        }
+
+        // SOB23: the situation of SOB11 with the wait. SOB11 is the control: without the wait it hangs.
+        private static (string id, string verdict, string text) StuckRow(ChildResult r, ChildResult control)
+        {
+            var gate = hsGate(r);
+            if (gate != null)
+                return gate.Value;
+            bool hung = control.Valid && control.Get("endedWhile") != "blocked" && control.Num("endedMs") >= 2800;
+            if (!hung)
+                return (r.S.Id, "INCONCLUSIVE", r.S.Title + ": the control SOB11 did not hang in this suite (" + (control.Valid ? control.Get("endedWhile") + " after " + control.Num("endedMs") + " ms" : "invalid")
+                    + "), so the situation this row is about did not arise");
+            if (r.Get("stuckBefore") != "True")
+                return (r.S.Id, "INCONCLUSIVE", r.S.Title + ": the overlay thread was not stuck before Shutdown() (a call posted to it ran, or the panel's window was gone, or the thread had ended)");
+            bool dead = r.Get("aliveAfter") == "False";
+            if (dead && r.Get("result") != "EndedWhileDelivering" && entries(r) == 0)
+                return (r.S.Id, "INCONCLUSIVE", r.S.Title + ": the thread ended without a message being delivered, so nothing was stuck: " + waitText(r));
+            bool nestedOk = r.Get("nestedResult") == "Repeated" && double.Parse(r.Get("nestedMs"), CultureInfo.InvariantCulture) < ReturnAtOnceMs;
+            bool pass = dead && r.Get("result") == "EndedWhileDelivering" && r.Num("sinceShutdownMs") <= r.Num("quiet") + DeliverLimitMs && nestedOk
+                && r.Num("entriesSent") >= 1 && r.Num("entriesPosted") == 0 && r.Num("entriesUnlisted") == 0
+                && r.Get("markerPending") == "True" && r.Num("markerDuring") == 0 && r.Num("windowsAfter150") == 0;
+            return (r.S.Id, pass ? "PASS" : "FAIL", r.S.Title + ": " + waitText(r) + "; unlisted entries=" + r.Num("entriesUnlisted")
+                + ", marker still queued=" + r.Get("markerPending") + " and dispatched " + r.Num("markerDuring") + " times during the wait, windows left at return/+150 ms="
+                + r.Get("windowsAtReturn") + "/" + r.Get("windowsAfter150") + ", a call made from inside the first delivered message gave " + r.Get("nestedResult")
+                + " after " + r.Get("nestedMs") + " ms; SOB11 without the wait hung " + control.Num("endedMs") + " ms");
+        }
+
+        // SOB24: the same library function with a quiet stage as long as its bound: nothing is delivered, the thread stays stuck.
+        private static (string id, string verdict, string text) NoDeliveryRow(ChildResult r)
+        {
+            var gate = hsGate(r);
+            if (gate != null)
+                return gate.Value;
+            if (r.Get("stuckBefore") != "True")
+                return (r.S.Id, "INCONCLUSIVE", r.S.Title + ": the overlay thread was not stuck before Shutdown()");
+            double ms = double.Parse(r.Get("waitMs"), CultureInfo.InvariantCulture);
+            bool pass = r.Get("result") == "GaveUp" && Math.Abs(ms - 1000) <= BoundSlackMs && r.Get("aliveAfter") == "True" && entries(r) == 0;
+            return (r.S.Id, pass ? "PASS" : "FAIL", r.S.Title + ": " + waitText(r)
+                + (r.Get("endedAfterDispatch") == "" ? "" : "; once the stand-in dispatched the thread ended after " + r.Get("endedAfterDispatchMs") + " ms (ended=" + r.Get("endedAfterDispatch") + ")"));
+        }
+
+        // SOB25 and SOB26: nothing is stuck, the thread ends in the quiet stage, nothing is delivered.
+        private static (string id, string verdict, string text) QuietRow(ChildResult r)
+        {
+            var gate = hsGate(r);
+            if (gate != null)
+                return gate.Value;
+            if (r.Get("result") == "EndedWhileDelivering")
+            {
+                // Stage 2 only starts once the quiet stage is over. One that ran earlier is a quiet stage that is too short.
+                if (double.Parse(r.Get("waitMs"), CultureInfo.InvariantCulture) < r.Num("quiet"))
+                    return (r.S.Id, "FAIL", r.S.Title + ": messages were let through before the quiet stage of " + r.Get("quiet") + " ms was over: " + waitText(r));
+                return (r.S.Id, "INCONCLUSIVE", r.S.Title + ": the teardown took longer than the quiet stage, so stage 2 ran: " + waitText(r));
+            }
+            bool pass = r.Get("aliveAfter") == "False" && r.Get("result") == "EndedQuietly" && r.Num("sinceShutdownMs") <= QuietCallLimitMs
+                && entries(r) == 0;
+            string pending = "";
+            if (r.S.Owner == "hs-healthy")
+            {
+                // A call made on the overlay thread itself must not wait on itself.
+                pass = pass && r.Get("onThreadResult") == "OnOverlayThread";
+                pending = "; a call made on the overlay thread itself gave " + r.Get("onThreadResult") + " (after " + r.Get("onThreadMs") + " ms)";
+            }
+            if (r.S.Owner == "hs-pending")
+            {
+                bool later = r.Num("pendingDuring") == 0 && r.Num("pendingAfterPump") >= 1;
+                pass = pass && later;
+                pending += "; the other thread's message was delivered " + r.Num("pendingDuring") + " times during the wait and " + r.Num("pendingAfterPump") + " times once the stand-in dispatched";
+            }
+            return (r.S.Id, pass ? "PASS" : "FAIL", r.S.Title + ": " + waitText(r) + pending);
+        }
+
+        // SOB27: a thread that sleeps; the bound is honoured and reported.
+        private static (string id, string verdict, string text) AsleepRow(ChildResult r)
+        {
+            var gate = hsGate(r);
+            if (gate != null)
+                return gate.Value;
+            long bound = r.Num("bound");
+            double ms = double.Parse(r.Get("waitMs"), CultureInfo.InvariantCulture);
+            bool pass = bound > 0 && r.Get("result") == "GaveUp" && ms >= bound - 50 && ms <= bound + BoundOverMs
+                && r.Get("aliveAfter") == "True" && r.Num("entriesPosted") == 0;
+            return (r.S.Id, pass ? "PASS" : "FAIL", r.S.Title + " (bound " + bound + " ms): " + waitText(r) + "; the thread ended by itself " + r.Get("endedAfterReturnMs")
+                + " ms later (ended=" + r.Get("endedByItself") + ", reported, not judged)");
+        }
+
+        // SOB28: no overlay thread yet.
+        private static (string id, string verdict, string text) NoThreadRow(ChildResult r)
+        {
+            var gate = hsGate(r);
+            if (gate != null)
+                return gate.Value;
+            double ms = double.Parse(r.Get("waitMs"), CultureInfo.InvariantCulture);
+            bool pass = r.Get("result") == "NotStarted" && ms < ReturnAtOnceMs && entries(r) == 0;
+            return (r.S.Id, pass ? "PASS" : "FAIL", r.S.Title + ": " + waitText(r));
+        }
+
+        // SOB29, read off SOB23, SOB25, SOB27 and SOB28: a second and a third call.
+        private static (string id, string verdict, string text) AgainRow(ChildResult stuck, ChildResult healthy, ChildResult asleep, ChildResult none)
+        {
+            const string id = "SOB29";
+            const string title = "a second and a third call of the wait, as OnDestroy makes them after Application.quitting";
+            foreach (ChildResult source in new[] { stuck, healthy, asleep, none })
+            {
+                var gate = hsGate(source);
+                if (gate != null)
+                    return (id, gate.Value.verdict, title + ": " + source.S.Id + " gave no reading (" + gate.Value.text + ")");
+            }
+            long bound = asleep.Num("bound");
+            double firstAsleep = double.Parse(asleep.Get("waitMs"), CultureInfo.InvariantCulture);
+            double againAsleep = double.Parse(asleep.Get("againMs"), CultureInfo.InvariantCulture);
+            bool pass = true;
+            var seen = new List<string>();
+            foreach (var (source, names) in new[] { (stuck, "AlreadyEnded,AlreadyEnded"), (healthy, "AlreadyEnded,AlreadyEnded"), (none, "NotStarted,NotStarted") })
+            {
+                double again = double.Parse(source.Get("againMs"), CultureInfo.InvariantCulture);
+                seen.Add(source.S.Id + " " + source.Get("againResults") + " in " + F1(again) + " ms, " + source.Num("againEntries") + " entries");
+                pass &= again < ReturnAtOnceMs && source.Num("againEntries") == 0 && source.Get("againResults") == names;
+            }
+            seen.Add(asleep.S.Id + " " + asleep.Get("againResults") + " in " + F1(againAsleep) + " ms after a first call of " + F1(firstAsleep) + " ms, "
+                + asleep.Num("againEntries") + " entries, together " + F1(firstAsleep + againAsleep) + " ms (bound " + bound + " ms)");
+            pass &= bound > 0 && firstAsleep + againAsleep <= bound + BoundOverMs && asleep.Get("againResults") == "Repeated,Repeated";
+            return (id, pass ? "PASS" : "FAIL", title + ": after the end both return within " + ReturnAtOnceMs + " ms without an entry; against the sleeping thread the calls together take at most the bound plus "
+                + BoundOverMs + " ms (" + string.Join("; ", seen) + ")");
+        }
+
+        // SOB30, read off SOB23, SOB25 and SOB26: the posted marker.
+        private static (string id, string verdict, string text) MarkerRow(ChildResult stuck, ChildResult healthy, ChildResult pending)
+        {
+            const string id = "SOB30";
+            const string title = "a posted marker message in the stand-in's queue during the wait";
+            bool pass = true;
+            var seen = new List<string>();
+            foreach (ChildResult source in new[] { stuck, healthy, pending })
+            {
+                var gate = hsGate(source);
+                if (gate != null)
+                    return (id, gate.Value.verdict, title + ": " + source.S.Id + " gave no reading (" + gate.Value.text + ")");
+                seen.Add(source.S.Id + " pending=" + source.Get("markerPending") + " dispatched during=" + source.Num("markerDuring") + " after a later pump=" + source.Num("markerAfterPump"));
+                pass &= source.Get("markerPending") == "True" && source.Num("markerDuring") == 0 && source.Num("markerAfterPump") == 1;
+            }
+            return (id, pass ? "PASS" : "FAIL", title + ": still queued after the wait, dispatched 0 times during it and once after a later pump (" + string.Join("; ", seen) + ")");
+        }
+
         private static ChildResult RunChild(Scenario s)
         {
             var r = new ChildResult { S = s };
@@ -700,6 +908,23 @@ internal static partial class NewApi
                 Invalid("the stand-in game window could not be created");
             hostType.GetProperty("GameWindow", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, gameWindow);
 
+            if (isHandshakeScenario(s))
+            {
+                // A build without the function cannot be judged by these rows.
+                if (waitMethod() == null || waitAtQuitMethod() == null || hostConstant("EndBoundMilliseconds") <= 0)
+                    Inconclusive("this build has no OverlayHost.WaitForEnd");
+                if (standInApartment != "MTA")
+                    Invalid("the stand-in's thread is " + standInApartment + ", not MTA");
+            }
+            if (s.Layout.Length == 0)
+            {
+                FieldInfo noThread = hostType.GetField("thread", BindingFlags.NonPublic | BindingFlags.Static);
+                if (noThread.GetValue(null) != null)
+                    Invalid("the overlay thread exists before the first overlay");
+                runHandshake(s);
+                return;
+            }
+
             int index = 0;
             foreach (string kind in s.Layout.Split('+'))
             {
@@ -757,6 +982,11 @@ internal static partial class NewApi
             }
 
             checkPrecondition(s);
+            if (isHandshakeScenario(s))
+            {
+                runHandshake(s);
+                return;
+            }
             if (s.Owner == "normal-dispose")
             {
                 runNormalDispose();
@@ -865,6 +1095,233 @@ internal static partial class NewApi
                 if (IsWindow(w))
                     n++;
             return n;
+        }
+
+        // ------------------------------------------------------------------
+        // the quit's wait (OverlayHost.WaitForEnd), SOB23 to SOB30
+        // ------------------------------------------------------------------
+        //
+        // The stand-in calls the library's wait from inside its window procedure,
+        // where the game's thread calls it from, and the probe counts every entry
+        // into that procedure while the wait runs: whether it came as a sent or a
+        // posted message, and its name. Only the game window counts; messages to
+        // the IME windows of the thread are in the hook's list, which stays a second
+        // reading. The stand-in's thread is MTA and the scenarios assert it: on an
+        // STA thread the runtime's Thread.Join delivers sent messages by itself
+        // (measured), which would free the stuck thread without the library doing
+        // anything.
+
+        private static volatile bool waiting;
+        private static int entriesSent, entriesPosted, entriesUnlisted, markerDispatched, pendingDelivered;
+        private static readonly List<string> entryLog = new List<string>();
+        private static volatile bool stuckProbeRan;
+        private static volatile string standInApartment = "?";
+        private static volatile bool nestedWanted;
+        private static int nestedDone;
+        private static volatile string nestedResult = "none";
+        private static double nestedMs = -1;
+        private static volatile string onThreadResult = "none";
+        private static volatile bool onThreadDone;
+
+        private static bool isHandshakeScenario(Scenario s) => s.Owner.StartsWith("hs-", StringComparison.Ordinal);
+
+        private static MethodInfo waitMethod() =>
+            hostType.GetMethod("WaitForEnd", BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(int), typeof(int), typeof(int).MakeByRefType() }, null);
+
+        private static MethodInfo waitAtQuitMethod() =>
+            hostType.GetMethod("WaitForEndAtQuit", BindingFlags.NonPublic | BindingFlags.Static, null, Type.EmptyTypes, null);
+
+        private static int hostConstant(string name)
+        {
+            FieldInfo f = hostType.GetField(name, BindingFlags.NonPublic | BindingFlags.Static);
+            return f == null ? -1 : Convert.ToInt32(f.GetRawConstantValue(), CultureInfo.InvariantCulture);
+        }
+
+        // A value that is no outcome, so a call that threw (the library swallows it) cannot read as the last one's.
+        private static void resetLastEndWait()
+        {
+            FieldInfo f = hostType.GetField("LastEndWait", BindingFlags.NonPublic | BindingFlags.Static);
+            f.SetValue(null, Enum.ToObject(f.FieldType, 99));
+        }
+
+        private static string lastEndWait() =>
+            hostType.GetField("LastEndWait", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null).ToString();
+
+        private static int lastEndWaitDeliveries() =>
+            Convert.ToInt32(hostType.GetField("LastEndWaitDeliveries", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null), CultureInfo.InvariantCulture);
+
+        // One call of the quit's wait as the plugin makes it, timed by the probe's own clock.
+        private static string callWaitAtQuit(out double ms, out int wakeups)
+        {
+            resetLastEndWait();
+            long t0 = Stopwatch.GetTimestamp();
+            waiting = true;
+            waitAtQuitMethod().Invoke(null, null);
+            waiting = false;
+            ms = MsOf(Stopwatch.GetTimestamp() - t0);
+            wakeups = lastEndWaitDeliveries();
+            return lastEndWait();
+        }
+
+        // The parent side of SOB23 to SOB30: the stand-in runs the sequence, this thread collects.
+        private static void runHandshake(Scenario s)
+        {
+            if (s.Layout.Length > 0)
+                checkPrecondition(s);
+            PostMessage(gameWindow, WM_APP + 1, IntPtr.Zero, IntPtr.Zero);
+            long start = Clock.ElapsedMilliseconds;
+            while (!ownerDone && Clock.ElapsedMilliseconds - start < 25000)
+                Thread.Sleep(5);
+            if (!ownerDone)
+                Invalid("the stand-in game thread did not finish its sequence");
+            facts["foreignSent"] = foreignSent.ToString(CultureInfo.InvariantCulture);
+            facts["foreignSentLog"] = foreignLog();
+            lock (entryLog)
+                facts["entryLog"] = entryLog.Count == 0 ? "none" : string.Join(",", entryLog);
+            Say("RESULT " + string.Join(" ", facts.Select(kv => kv.Key + "=" + kv.Value)));
+            Finish("OK", "");
+        }
+
+        // What the game's thread does at the quit in these scenarios, inside its window procedure.
+        private static void handshakeSequence(Scenario s)
+        {
+            MethodInfo post = hostType.GetMethod("Post", BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(Action) }, null);
+            int bound = hostConstant("EndBoundMilliseconds");
+            IntPtr panelWindow = s.Layout.Length > 0 ? WindowByTitle("SOB panel") : IntPtr.Zero;
+            facts["scenario"] = s.Owner;
+            facts["bound"] = bound.ToString(CultureInfo.InvariantCulture);
+            facts["quiet"] = hostConstant("EndQuietMilliseconds").ToString(CultureInfo.InvariantCulture);
+            facts["standInApartment"] = standInApartment;
+            if (s.Owner == "hs-stuck" || s.Owner == "hs-nodeliver")
+            {
+                // The consumer disposes the active panel while the host is not stopping yet:
+                // the overlay thread destroys it at once, and that waits for this thread.
+                overlays[titles.FindIndex(t => t.StartsWith("SOB panel", StringComparison.Ordinal))].Dispose();
+                phase = "blocked";
+                long d0 = Clock.ElapsedMilliseconds;
+                while (Clock.ElapsedMilliseconds - d0 < 300) { sampleQueue(); Thread.Sleep(1); }
+                // Stuck means: a call posted now does not run, the panel's window still exists, the thread lives.
+                post.Invoke(null, new object[] { (Action)(() => stuckProbeRan = true) });
+                long d1 = Clock.ElapsedMilliseconds;
+                while (Clock.ElapsedMilliseconds - d1 < 150) { sampleQueue(); Thread.Sleep(1); }
+                facts["stuckBefore"] = (!stuckProbeRan && IsWindow(panelWindow) && overlayThread.IsAlive).ToString();
+            }
+            else if (s.Owner == "hs-asleep")
+            {
+                // Nothing that depends on this thread: the overlay thread sleeps in a managed call,
+                // posted before Shutdown() because Post() refuses once the host is stopping.
+                int sleepMs = bound + 2000;
+                post.Invoke(null, new object[] { (Action)(() => Thread.Sleep(sleepMs)) });
+                long d0 = Clock.ElapsedMilliseconds;
+                while (Clock.ElapsedMilliseconds - d0 < 100) { sampleQueue(); Thread.Sleep(1); }
+            }
+            if (s.Owner == "hs-healthy")
+            {
+                // The wait called ON the overlay thread must refuse (a join on oneself never returns).
+                // Short times, so a build without the refusal does not hold the thread for long.
+                long o0 = Clock.ElapsedMilliseconds;
+                post.Invoke(null, new object[] { (Action)(() =>
+                {
+                    try { onThreadResult = waitMethod().Invoke(null, new object[] { 50, 100, 0 }).ToString(); }
+                    catch (Exception ex) { onThreadResult = "threw " + ex.GetType().Name; }
+                    onThreadDone = true;
+                }) });
+                SpinUntil(() => { sampleQueue(); return onThreadDone; }, 3000);
+                facts["onThreadResult"] = onThreadDone ? onThreadResult : "none";
+                facts["onThreadMs"] = (Clock.ElapsedMilliseconds - o0).ToString(CultureInfo.InvariantCulture);
+            }
+            nestedWanted = s.Owner == "hs-stuck";
+            // A posted message that nothing may remove or dispatch during the wait.
+            PostMessage(gameWindow, WM_APP + 3, IntPtr.Zero, IntPtr.Zero);
+            phase = "blocked";
+            if (s.Owner == "hs-pending")
+            {
+                // Another thread's message, sent and waiting before Shutdown(): the quiet stage must leave it alone.
+                new Thread(() => SendMessageTimeout(gameWindow, WM_APP + 79, IntPtr.Zero, IntPtr.Zero, 0, 8000, out _)) { IsBackground = true }.Start();
+                bool staged = SpinUntil(() => { sampleQueue(); return sentSeen; }, 2000);
+                facts["pendingStaged"] = staged.ToString();
+                if (!staged)
+                    Invalid("the other thread's message did not arrive");
+            }
+            shutdownAt = Clock.ElapsedMilliseconds;
+            shutdownHost();
+
+            string result;
+            double ms;
+            int wakeups = 0;
+            long t0 = Stopwatch.GetTimestamp();
+            if (s.Owner == "hs-nodeliver")
+            {
+                // The in-run counterproof: a quiet stage as long as the bound, so nothing is delivered.
+                var args = new object[] { 1000, 1000, 0 };
+                waiting = true;
+                result = waitMethod().Invoke(null, args).ToString();
+                waiting = false;
+                ms = MsOf(Stopwatch.GetTimestamp() - t0);
+            }
+            else
+                result = callWaitAtQuit(out ms, out wakeups);
+            long returnedAt = Clock.ElapsedMilliseconds;
+            bool aliveAfter = overlayThread != null && overlayThread.IsAlive;
+            facts["result"] = result;
+            facts["waitMs"] = F1(ms);
+            facts["sinceShutdownMs"] = (returnedAt - shutdownAt).ToString(CultureInfo.InvariantCulture);
+            facts["wakeups"] = wakeups.ToString(CultureInfo.InvariantCulture);
+            facts["aliveAfter"] = aliveAfter.ToString();
+            facts["entriesSent"] = entriesSent.ToString(CultureInfo.InvariantCulture);
+            facts["entriesPosted"] = entriesPosted.ToString(CultureInfo.InvariantCulture);
+            facts["entriesUnlisted"] = entriesUnlisted.ToString(CultureInfo.InvariantCulture);
+            facts["markerDuring"] = markerDispatched.ToString(CultureInfo.InvariantCulture);
+            facts["pendingDuring"] = pendingDelivered.ToString(CultureInfo.InvariantCulture);
+            facts["windowsAtReturn"] = countWindows().ToString(CultureInfo.InvariantCulture);
+            nestedWanted = false;
+            facts["nestedResult"] = nestedResult;
+            facts["nestedMs"] = F1(nestedMs);
+
+            // A second and a third call in a row, as OnDestroy makes them after Application.quitting.
+            if (s.Owner != "hs-nodeliver")
+            {
+                int sentBefore = entriesSent, postedBefore = entriesPosted;
+                string second = callWaitAtQuit(out double secondMs, out _);
+                string third = callWaitAtQuit(out double thirdMs, out _);
+                facts["againResults"] = second + "," + third;
+                facts["againMs"] = F1(secondMs + thirdMs);
+                facts["againEntries"] = ((entriesSent - sentBefore) + (entriesPosted - postedBefore)).ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (s.Owner == "hs-asleep" && aliveAfter)
+            {
+                // Not judged: the sleeping thread ends by itself, the stand-in dispatching nothing.
+                long j0 = Clock.ElapsedMilliseconds;
+                bool ended = overlayThread.Join(8000);
+                facts["endedAfterReturnMs"] = (Clock.ElapsedMilliseconds - j0).ToString(CultureInfo.InvariantCulture);
+                facts["endedByItself"] = ended.ToString();
+            }
+            // Still blocked: what is left of the windows 150 ms after the wait returned.
+            while (Clock.ElapsedMilliseconds - returnedAt < 150) { sampleQueue(); Thread.Sleep(1); }
+            facts["windowsAfter150"] = countWindows().ToString(CultureInfo.InvariantCulture);
+
+            // The marker must still be queued; PeekMessage without removal.
+            facts["markerPending"] = PeekMessage(out MSG marker, gameWindow, WM_APP + 3, WM_APP + 3, 0 /* PM_NOREMOVE */).ToString();
+
+            if (s.Owner == "hs-nodeliver" && aliveAfter)
+            {
+                // The thread is still stuck: the stand-in dispatches now, which is what frees it.
+                phase = "dispatching";
+                long p0 = Clock.ElapsedMilliseconds;
+                while (overlayThread.IsAlive && Clock.ElapsedMilliseconds - p0 < 8000)
+                {
+                    pumpNow();
+                    Thread.Sleep(1);
+                }
+                facts["endedAfterDispatchMs"] = (Clock.ElapsedMilliseconds - p0).ToString(CultureInfo.InvariantCulture);
+                facts["endedAfterDispatch"] = (!overlayThread.IsAlive).ToString();
+            }
+            phase = "drain";
+            pumpFor(300);
+            facts["markerAfterPump"] = markerDispatched.ToString(CultureInfo.InvariantCulture);
+            facts["pendingAfterPump"] = pendingDelivered.ToString(CultureInfo.InvariantCulture);
+            ownerDone = true;
         }
 
         private static void runShutdown(Scenario s)
@@ -1392,6 +1849,7 @@ internal static partial class NewApi
         private static void ownerMain()
         {
             gameThreadId = GetCurrentThreadId();
+            standInApartment = Thread.CurrentThread.GetApartmentState().ToString();
             gameProc = ownerProc;
             var wc = new WNDCLASSEX
             {
@@ -1484,9 +1942,39 @@ internal static partial class NewApi
         {
             if (hwnd == gameWindow)
             {
+                if (waiting)
+                {
+                    // An entry into this procedure while the library's wait runs: sent or posted, and which.
+                    bool sentEntry = InSendMessage();
+                    if (sentEntry) Interlocked.Increment(ref entriesSent); else Interlocked.Increment(ref entriesPosted);
+                    if (!isActivationMessage(msg) && !isAskedByOthers(msg))
+                        Interlocked.Increment(ref entriesUnlisted);
+                    lock (entryLog)
+                        if (entryLog.Count < 40)
+                            entryLog.Add(messageName(msg) + (sentEntry ? "(sent)" : "(posted)"));
+                    if (sentEntry && nestedWanted && Interlocked.Exchange(ref nestedDone, 1) == 0)
+                    {
+                        // The wait called again from inside a message it delivered: it must return at once.
+                        resetLastEndWait();
+                        long n0 = Stopwatch.GetTimestamp();
+                        waitAtQuitMethod().Invoke(null, null);
+                        nestedMs = MsOf(Stopwatch.GetTimestamp() - n0);
+                        nestedResult = lastEndWait();
+                    }
+                }
                 if (msg == WM_APP + 1)
                 {
                     ownerSequence();
+                    return IntPtr.Zero;
+                }
+                if (msg == WM_APP + 3)
+                {
+                    Interlocked.Increment(ref markerDispatched);
+                    return IntPtr.Zero;
+                }
+                if (msg == WM_APP + 79)
+                {
+                    Interlocked.Increment(ref pendingDelivered);
                     return IntPtr.Zero;
                 }
                 if (msg == WM_APP + 77)
@@ -1606,6 +2094,11 @@ internal static partial class NewApi
             Scenario s = scenario;
             callWndHookHandle = SetWindowsHookEx(WH_CALLWNDPROC, callWndHook, IntPtr.Zero, GetCurrentThreadId());
             counting = true;
+            if (isHandshakeScenario(s))
+            {
+                handshakeSequence(s);
+                return;
+            }
             if (s.Owner == "dispose-first" || s.Owner == "dispose-late")
             {
                 // The consumer's OnDestroy ran first: its overlay is disposed while the

@@ -24,16 +24,23 @@ double) stops compiling on every minor that adds a member to the interface.
   (`srcdoc`) show their content.
 - An overlay whose page tried to open a link it is not allowed to open now
   keeps working with its mod instead of going quiet.
-- Fixes the game staying in the task manager after quitting. It could happen
-  when an overlay window was the window in front while a second overlay
-  existed.
-- Custom mouse cursors on a clickable HUD no longer turn into the arrow or
-  stay on a wrong image for seconds, the pointer no longer disappears for a
-  moment, and the cursor follows the page while the mouse rests. To end a
-  stuck cursor the library may move the browser's pointer out of the page and
-  back after a click, so a page with image cursors sees the pointer leave and
-  come back: one `mouseleave` and one `mouseenter` (on the root element and on
-  the element under the pointer), about a millisecond apart, and one
+- Addresses the game staying in the task manager after quitting. In testing the
+  previous version stayed in some layouts where an overlay window had been shown
+  in front of the game while other overlays existed, including when a mod
+  disposed its overlays itself while the game was quitting (in its
+  `OnApplicationQuit`, or `Dispose()` and `Application.Quit()` in one frame);
+  with this version the game ended by itself in those test cases. The quit now
+  waits for the library's own thread for at most two seconds. Only the library's
+  own test overlays were run, so this does not promise that no quit can hang.
+- Custom mouse cursors on a clickable HUD. In testing the arrow no longer stayed
+  in place of an image cursor, a wrong image no longer stayed for seconds with
+  the default settings, and the short readings without a pointer that the
+  previous version gave did not occur. Outside the game the cursor also followed
+  the page while the mouse rested. A wrong image can still show for a moment. To
+  end a stuck cursor the library may move the browser's pointer out of the page
+  and back after a click, so a page with image cursors sees the pointer leave
+  and come back: one `mouseleave` and one `mouseenter` (on the root element and
+  on the element under the pointer), about a millisecond apart, and one
   `mousemove` at the same position; `OverlayOptions.RecoverStuckCursor = false`
   switches that off.
 
@@ -61,7 +68,9 @@ double) stops compiling on every minor that adds a member to the interface.
   and on a second machine). Rows 386 and 388 counted the root element on a
   staged state and with real clicks. Not measured: elements deeper in the
   hover chain, whether a `:hover` style is visibly lost between the leave and
-  the enter, the game. It comes roughly 100 to 200 ms after a button release.
+  the enter, and in the game a page that reacts to the pair. In the game the
+  recovery was on in 7 walks at 60 frames per second (see the first "Fixed"
+  entry on the cursor). It comes roughly 100 to 200 ms after a button release.
   It is not sent while a mouse button is down, within 50 ms after
   one went up, more than three times for one stuck state, within 500 ms of the
   window's last one (so at most two a second per window), when the pointer is
@@ -191,40 +200,164 @@ double) stops compiling on every minor that adds a member to the interface.
   send the game window its activation messages and wait for each answer, and
   by then the game's own thread no longer answered: the overlay thread sat in
   `DestroyWindow` inside its teardown, and the runtime, which waits for such a
-  thread without a bound, never finished exiting. Two HUDs with nothing active
-  did not hang, and neither did a single panel. While the game is stopping the
+  thread without a bound, never finished exiting. That is the mechanism as
+  the desk probe measured it with a stand-in game window; in the game only
+  the outward state was seen (process alive, not responding, overlay windows
+  still there) and its cause was not observed. At the desk, two HUDs with
+  nothing active did not hang, and neither did a single panel; in the game
+  two HUDs without a panel ended in 3 sessions of 3 with 1.13.0, and a single
+  panel was not run. While the game is stopping the
   library now leaves the overlay windows alone - the browser views are closed
   and released as before, and Windows destroys the windows itself when the
   overlay thread ends, which sends the game nothing - and no longer hides,
   shows, activates or hands the foreground over, takes a mouse capture or
   creates a window on the way out. A `Dispose()` during normal play destroys
   its window at once, exactly as before. The plugin also listens to
-  `Application.quitting`, so the library is meant to be stopping already when
-  a mod disposes its overlays in its own `OnDestroy`, and the thread abort at
-  process exit is meant to mark the host as stopping as well. With
+  `Application.quitting`, so the library is stopping already when a mod
+  disposes its overlays in its own `OnDestroy` (in the game on a second
+  machine, with this stopping rule and without the wait, the layout with a
+  framed panel created first and shown in front and disposal in `OnDestroy`
+  ended in 3 sessions of 3 where 1.13.0 had hung in 2 of 2; the game still
+  hung in 5 sessions of 5 when the mod disposed before the quit was
+  announced, which the next entry covers), and the thread abort at process
+  exit is meant to mark the host as stopping as well. With
   **Diagnostics / Log cursor state** on, the log names each of these signals
   and how long the overlay thread's teardown took.
   Measured with the new probe mode `shutdown-owner-blocked`, a stand-in game
   window that calls `Shutdown()` and then waits for the overlay thread without
   dispatching: the overlay thread now ends in 9-45 ms in the layouts that held
   it for the whole 3 s wait before, and the layouts that never hung still end
-  in time. On a second machine with a real desktop, where the active overlay
-  window also is the foreground window, the same layouts end in 5-15 ms with
-  the change and are held for the whole wait without it. Not proven by the
-  probe, which has no Unity and runs on CoreCLR: the
-  `Application.quitting` handler (and its order against a mod's own
-  `OnApplicationQuit` and `OnDestroy`) and the thread-abort line; both await
-  the in-game test. A call that has passed its check when the quit arrives
-  cannot be stopped. Rows 327-339.
+  in time. With the same probe on a second machine with a real desktop, where
+  the active overlay window also is the foreground window, the same layouts
+  end in 5-15 ms with the change and are held for the whole wait without it.
+  Not proven by the probe, which has no Unity and runs on CoreCLR: the
+  `Application.quitting` handler and the thread-abort line; the game test
+  could not show that line either, because the catch for the abort writes no
+  line. The order of the quit signals was logged in the game on a second
+  machine, in 49 session logs (45 in the main menu, 4 in a raid): in every
+  session `Application.wantsToQuit`, `OnApplicationQuit`,
+  `Application.quitting`, `OnDisable` and `OnDestroy`, in this order, on the
+  main thread in one frame. In the main menu `OnApplicationQuit` came 3 to
+  17 ms after `Application.wantsToQuit`, and in the 26 sessions of builds
+  without a wait the test plugin's `Application.quitting` line 18 to 43 ms
+  after `OnApplicationQuit`; over all main-menu sessions `OnDestroy` followed
+  that line by 416 to 562 ms. A call
+  that has passed its check when the quit arrives cannot be stopped by this
+  rule alone; the next entry covers it. Rows 327-339.
+
+- The game process could still stay running when a mod disposed its overlays
+  after the quit had begun but before `Application.quitting`: in its
+  `OnApplicationQuit` (in the main menu of the game test the library's log line
+  for `Application.quitting` came 17 to 41 ms later), or with `Dispose()` and
+  `Application.Quit()` in one frame, as the exit button of a page does. The
+  library was not stopping yet, so the overlay thread destroyed the active
+  window at once and, as the desk probe shows, sat in `DestroyWindow` waiting
+  for the game's thread, which no longer dispatched. In the game on a second
+  machine, this hung 1.13.0 as well, so it is not new: it hung in 3 of 3
+  sessions with early disposal, 2 with disposal in `OnApplicationQuit` and 1
+  with `Dispose()` and `Application.Quit()` in one frame, all with a framed
+  panel that had been shown in front of the game. With the stopping rule and
+  without the wait the game still hung in 5 sessions of 5 with early disposal,
+  in which those windows were closed while the library was not yet stopping.
+  After telling the overlay thread to stop, the plugin now waits for it to end,
+  for at most two seconds in all: the first 250 ms it only waits, because a
+  healthy teardown is over by then (in the 7 test sessions where the mod
+  disposed in `OnDestroy` or not at all, and the thread was not blocked on
+  purpose, it ended 5 to 18 ms after the quit was announced, and the log shows
+  no focus signal during the quit in any of them); after that it lets Windows
+  deliver the messages that other threads sent to the game's thread (and no
+  posted message), which is what freed the stuck thread of the desk probe's
+  stand-in. There is at most one such wait per process, and nothing is aborted
+  or interrupted. With **Diagnostics / Log cursor state** on, the log says how
+  the wait ended; a Warning appears only when the two seconds ran out.
+  Measured at the desk (probe mode `shutdown-owner-blocked`, a stand-in game
+  window on an MTA thread): a stuck thread is freed in the second stage in
+  about 267 ms with eight sent activation messages and no posted one, a
+  healthy thread ends in the first stage in 21 to 28 ms with no message
+  delivered, a thread asleep in a managed call is waited for the bound
+  (2005 ms) and reported, a second call returns at once, and a posted marker
+  message stays queued.
+  Measured in the game on a second machine with the final sources (the full
+  account is in `docs/INTERNALS.md`, section "What was measured in the running
+  game"): the game ended by itself in 14 of 14 test sessions. Early disposal, in
+  layouts and quit forms that hung 1.13.0 or the build without the wait: 7
+  sessions in the main menu, one of them started by a posted `WM_CLOSE`, one
+  with the left button held on an interactive HUD, one with `Dispose()` and
+  `Application.Quit()` in one frame and one with default logging; in the 6 of
+  them where the library's line was on, the overlay thread ended 281 to 289 ms
+  after the quit was announced. The same from inside a raid: 1 session, 335 ms.
+  A framed panel in front with disposal in `OnDestroy`: 2 sessions, 15 and 18
+  ms. Two HUDs without a panel: 2 sessions, 5 and 8 ms, one of them never
+  disposed by the mod. A raid quit without overlays: 1 session. One quit with
+  the overlay thread put to sleep, below. An earlier build of the same wait
+  behaved alike in 9 test sessions, all of which ended.
+  "14 of 14" is not a cure of the reported hang, which was not reproduced.
+  Of the 14, 9 are main-menu sessions in layouts and quit forms that hung
+  1.13.0 or the build without the wait (the 7 with early disposal and 2 with
+  disposal in `OnDestroy`), 1 is the raid with early disposal (no hung
+  control), 2 are the two HUDs without a panel, which 1.13.0 also ended in
+  (3 sessions of 3), so they show nothing about the change, 1 is the sleep
+  session and 1 the raid without overlays.
+  In the 7 sessions with early disposal in which the library's result line was
+  on (6 in the main menu, 1 in a raid), that line names the second stage, so the
+  thread was still alive after the 250 ms. The test plugin logged three focus
+  callbacks from inside the library's handler for `Application.quitting`
+  (`OnApplicationPause(false)`, `Application.focusChanged(true)`,
+  `OnApplicationFocus(true)`), 259 to 277 ms after the announcement in the main
+  menu and 280 to 317 ms in the raid; that is consistent with the game's own
+  window procedure running there. The two remaining HUD windows were handled 5
+  to 15 ms after the last signal and the thread ended 3 to 7 ms after that. That
+  the delivered messages are what freed the thread is an inference from this
+  order and from the hangs of the same layouts without the wait (5 sessions of 5
+  with the stopping rule and no wait); the log shows no message and no window
+  procedure, and the order of the log is consistent with it. The same three
+  callbacks were logged in an eighth session with early disposal, the one with
+  the diagnostics setting at its default (the library wrote no line, as
+  designed), and not in the sleep session, where the second stage ran to the
+  bound. So they do not come with every second stage. The test plugin logged
+  them; other mods' scripts get the same Unity callbacks and were not observed.
+  The 11 main-menu sessions other than the sleep session hold no line of level
+  Error, Warning or Fatal after the quit began.
+  The wait postpones the rest of the quit by its own length plus 1 to 4 ms
+  in the 14 sessions (final and early build) where the second stage ran or
+  the wait ran out.
+  A thread asleep in a managed sleep of 15 s (1 session) made the quit cost
+  the two seconds: the Warning appeared 2002 ms after the announcement and
+  the quit went on about two seconds later. The game ended because a thread
+  abort ended the sleep, about 3.1 s after the announcement. The same sleep
+  ended by a thread abort without the wait too (about 1.1 s with the
+  stopping rule and no wait, 1 session; 1.2 s after
+  `Application.wantsToQuit` with 1.13.0, 1 session), so this case says
+  nothing in favour of the wait: it shows what the give-up looks like. The
+  library aborts no thread, and its
+  catch for the abort writes no line, so the game test did not show whether
+  that catch was reached. A raid quit with overlays (1 session) and without
+  (1 session) both ended; the errors of the raid's own teardown (4 and 10
+  `NullReferenceException` lines, none with a frame of the library or of the
+  test plugin) appear with and without overlays.
+  Not proven at the desk: the plugin's call from `Application.quitting` and
+  what the game's window procedure does with the delivered messages.
+  Not measured: a healthy teardown slower than 250 ms without early
+  disposal, a thread blocked in native code (for example in a browser call),
+  the plugin destroyed without a quit (the game's thread then waits up to two
+  seconds once, concluded from the code), the game's own exit button, Alt+F4,
+  a panel alone, a second raid map. No other author's overlay mod was run
+  (about 40 other plugins were loaded and created no overlay), and each case
+  ran a few times only: early disposal in the main menu 7 times, a panel in
+  front with disposal in `OnDestroy` twice, two HUDs without a panel twice,
+  every other case once.
+  Still open: a thread stuck longer than the bound in something that does
+  not depend on the game's thread. Rows 413-420.
 
 - An image cursor of an interactive HUD turned into the arrow, or stayed on a
   wrong image, for seconds. Two causes lay on top of each other.
   The library's part, in 1.13.0: it answered a handle the browser had freed
   with the arrow, and its `SetCursor(NULL)` clear before a handle that was
-  already current made the browser name freed handles far more often. Real
-  clicks, 150 s, second machine: 1.13.0 had 11 stuck episodes in each of two
-  runs (251 and 324 presses) and showed the arrow for an image in 5,494 and
-  7,347 of 9,375 reads; the build without the clear and without the recovery
+  already current made the browser name freed handles far more often. Probe,
+  real clicks, 150 s, second machine: 1.13.0 had 11 stuck episodes in each
+  of two runs (251 and 324 presses) and showed the arrow for an image in
+  5,494 and 7,347 of 9,375 reads; the build without the clear and without
+  the recovery
   had 4 and 1 episodes (192 and 241 presses) and showed it in 133 and 164
   reads.
   The browser's part, which remains on every build: after a mouse button
@@ -232,10 +365,10 @@ double) stops compiling on every minor that adds a member to the interface.
   the browser sometimes announces (`CursorChanged`) an image handle that it
   frees within a millisecond, and then announces nothing, although
   `get_Cursor` goes on returning the freed handle. The state ends with the
-  next change of cursor region: 5.9 s, 6.6 s and 12.2 s in a player's
-  session. Why the browser does this is not known. With real clicks it came
-  about once in 100 to 180 presses of the probe's page of image cursors, far
-  more often than a player clicks.
+  next change of cursor region: 5.9 s, 6.6 s and 12.2 s in three episodes
+  timed in a player's report. Why the browser does this is not known. With
+  real clicks it came about once in 100 to 180 presses of the probe's page
+  of image cursors, far more often than a player clicks.
   What the library does now. The copy as the fallback, unchanged: it tells a
   live handle from a freed one without changing anything on screen
   (`SetCursor` on the handle that is already the thread's cursor returns that
@@ -244,14 +377,16 @@ double) stops compiling on every minor that adds a member to the interface.
   when the overlay closes) to show when the handle is freed and no longer on
   screen. A freed handle that is still on screen is left alone, a freed name
   that comes with a system cursor id gets that system cursor, and only a
-  freed name the library never saw alive ends at the arrow. `cursor: none` and
+  freed name without a copy of that very handle (never seen alive, or the
+  copy failed) ends at the arrow. `cursor: none` and
   a fully transparent image still show the arrow, as documented. And the
   recovery (`OverlayOptions.RecoverStuckCursor`, see "Added"), which ends the
   state itself: it does not prevent it, so the wrong cursor (the previous
   image, or the arrow when there is no copy) still shows for about 100 to
-  160 ms per onset (the longest wrong stretch in the five runs of the final
-  build with the recovery on was 160.3 ms; with the option off 12 s, the
-  probe's limit; 1.13.0 12.3 s). The move back of the recovery goes to where
+  160 ms per onset (the longest wrong stretch in the five probe runs of the
+  final build with the recovery on was 160.3 ms; with the option off 12 s,
+  the probe's limit; 1.13.0 12.3 s; the game walks below had up to 291 ms
+  with the recovery on). The move back of the recovery goes to where
   the system says the pointer is once the page was told that the pointer
   left.
   Measured on a second machine with a real pointer and button, the probe's
@@ -265,7 +400,34 @@ double) stops compiling on every minor that adds a member to the interface.
   episodes, the longest 12.0 s (the probe's walk waits at most 12 s, so that
   is the probe's limit); 1.13.0, 1 run of fast clicks, 2,779 presses, 24 stuck
   episodes, the longest 12.5 s. The runs differ in length and in how fast
-  they click. Not measured: the game; how often the state begins in real use.
+  they click.
+  Measured in the game on a second machine (the full account is in
+  `docs/INTERNALS.md`, section "What was measured in the running game"):
+  a driver program moved the real pointer over one interactive HUD in the
+  main menu, on a test page with two image cursors and the arrow, at 60
+  frames per second. With 1.13.0 the arrow was shown instead of an image
+  cursor, settled, for up to 2.5 s in two walks of 150 s with short clicks
+  (24 and 27 stretches of 150 ms or more) and for up to 3.8 s in one short
+  walk with the left button held. In the 16 walks of 150 s with the three
+  newer builds (the cursor fixes without the wait, an early build of the
+  wait and the final build, which ran 5 of them) there was no settled sample
+  with the arrow for an image; unsettled readings showed it for at most 36 ms
+  (about two frames) right after the pointer entered an image region. In 3
+  short walks with the button held (one with the HUD disposed early, one
+  never disposed, one disposed in `OnDestroy`) the newer builds matched in
+  every settled sample, where 1.13.0 matched in 5.05 % and 16.22 % (2 short
+  walks). With the newer cursor code and the recovery off, the wrong image
+  stayed in 6 of 9 walks, 16 times in all, 15 of them until the driver's own
+  limit of 12 s. With the recovery on, the default, no wrong cursor lasted
+  500 ms or longer in 7 walks of 150 s (for one of them the setting rests on
+  notes); two of them had stretches of 150 to 499 ms (three in all), the longest
+  291 ms. In one walk of 90 s at 5 frames per second, with the recovery on by
+  the notes, two lasted 500 ms or longer, up to 681 ms.
+  These walks are not a repeat of the session with the 5.9 s to 12.2 s
+  above. Limits: one fixed interactive HUD, a driver instead of a hand, the
+  left button only, no other author's overlay mod, a few runs per case; why
+  the browser frees a handle it still names is not known, and how often the
+  state begins in real use is not known.
   The library counts the cases privately (freed names, copies shown,
   recoveries) and logs one diagnostic line the first time a copy is shown for
   a handle. Rows 340-344, 352-361, 370, 378-405.
@@ -280,8 +442,13 @@ double) stops compiling on every minor that adds a member to the interface.
   movement: the final build had 0 samples without a cursor (of 687 changes of
   the shown cursor), 1.13.0 had 170 (281 to 289 in earlier runs); in the 15
   life cycles of the HUD the final build had 0, 1.13.0 had 40. In every run of
-  the final build, with clicks as well, there were none. Rows 346, 350,
-  363-369.
+  the final build, with clicks as well, there were none. In the game, on a
+  second machine, the driver read the cursor handle as 0 with the cursor's
+  showing flag clear 89 and 105 times in two walks of 150 s with 1.13.0,
+  each reading at most 2.6 ms, shorter than a frame, and not once in the 16
+  walks with the newer builds; that is a reading, and whether a frame was
+  drawn without a pointer was not observed (the full account is in
+  `docs/INTERNALS.md`). Rows 346, 350, 363-369.
 
 - The cursor did not follow the page under a resting pointer: the library set
   the browser's cursor only when Windows asked (`WM_SETCURSOR`, which needs a
@@ -298,7 +465,7 @@ double) stops compiling on every minor that adds a member to the interface.
 ### Changed
 
 - The shutdown silence (the library accepts every call and delivers nothing,
-  and raises no `Failed`, `VisibilityChanged` or `Closed`) is meant to start
+  and raises no `Failed`, `VisibilityChanged` or `Closed`) starts
   when Unity announces the quit (`Application.quitting`) instead of when the
   plugin's own `OnDestroy` runs. A quit handler of a mod's own, or an `Update`
   frame after that signal, finds `Show`, `Hide` and `Post` silent,
@@ -317,7 +484,11 @@ double) stops compiling on every minor that adds a member to the interface.
   It comes roughly 100 to 200 ms after a button release on the HUD, so a page
   that opens something on click and closes it on `mouseleave`, or restarts a
   hover animation on `mouseenter`, can notice it. Not measured: a visible
-  `:hover` flicker, elements deeper in the hover chain. A page that
+  `:hover` flicker, elements deeper in the hover chain, and in the game a
+  page that reacts to `mouseleave` and `mouseenter`. In the game on a second
+  machine the recovery was on in 7 walks of 150 s at 60 frames per second,
+  no wrong cursor lasted 500 ms or longer (the longest 291 ms), and one walk
+  of 640 presses logged 5 recoveries. A page that
   uses only the standard system cursors (`pointer`, `text` and the like) is
   not affected: those come with a system id and are never freed. It was
   measured with CSS image cursors (`cursor: url(...)`) only, not with the
@@ -405,6 +576,26 @@ double) stops compiling on every minor that adds a member to the interface.
   `--yes-real-input`; it moves the pointer only after checking that the window
   under the target belongs to the probe. The rows have been run on a second
   machine, with the final build and with 1.13.0 as the counterproof.
+
+- Eight rows added to the probe mode `shutdown-owner-blocked` (413-420,
+  `SOB23` to `SOB30`) for the quit's bounded wait (see "Fixed"): the situation
+  of `SOB11` with the wait, its counterproof (a quiet stage as long as the
+  bound frees nothing), a healthy thread, a pending message of another thread,
+  a thread asleep in a managed call, no thread at all, a second and a third
+  call, and the posted marker message. The stand-in's thread is MTA and the
+  rows assert it; every row reads the library's constants and fails when they
+  leave their range; a call that throws cannot pass as the previous call's
+  result. The suite now prints 28 judged rows (before: 20) and the three that
+  judge nothing. Three runs on the VM, 28 rows, 0 failed, exit 0 each. The
+  released 1.13.0 DLL: "28 rows, 6 failed, 10 inconclusive" (the old failures,
+  and the new rows not judged, "this build has no OverlayHost.WaitForEnd");
+  the build before this change: "28 rows, 0 failed, 8 inconclusive". Mutations
+  (stage 2 as a plain join, no quiet stage, stage 2 that removes and dispatches
+  messages, no refusal on the overlay thread, no check for a missing thread,
+  the once-only flag set after the wait, a sleeping poll in stage 2, a bound of
+  5000 ms) each fail the rows named in docs/FAULT-TESTS.md. The probe does not
+  prove the plugin's call from `Application.quitting`, the game's own window
+  procedure, or the library's log lines.
 
 - Four rows added to the probe mode `shutdown-owner-blocked` (371-374,
   `SOB14` to `SOB17`): cursor and capture calls of the overlay thread against
@@ -504,10 +695,10 @@ double) stops compiling on every minor that adds a member to the interface.
   counted in the exit code). The exit code is now the number of rows that
   failed or were not judged (before: failed rows only), and the count line
   reads "shutdown-owner-blocked: N rows, F failed", with ", M inconclusive"
-  appended when M is above 0. The suite prints 20 judged rows (before 15)
-  and three lines that judge nothing (`SOB14b`, `SOB10`, `SOB11`). A
-  scenario may start a second process of the probe (internal child modes
-  `send=` and `uia=`); `SOB18`, `SOB21` and `SOB22` do.
+  appended when M is above 0. The suite then printed 20 judged rows (before 15;
+  with rows 413-420 it prints 28) and three lines that judge nothing (`SOB14b`,
+  `SOB10`, `SOB11`). A scenario may start a second process of the probe
+  (internal child modes `send=` and `uia=`); `SOB18`, `SOB21` and `SOB22` do.
 
 - Changed probe mode `hud-clickthrough` (rows 165, 411 and 412), and the
   helper windows of the probe.

@@ -106,13 +106,18 @@ namespace WebOverlay
             if (OverlayHost.GameWindow == IntPtr.Zero)
                 this.Logger.LogWarning("the game window was not found; overlays will be unparented.");
 
-            // Unity raises this once the quit is certain. It is expected to
-            // come before the objects are destroyed, so that the OnDestroy of
-            // a consumer that runs ahead of this component's own finds the
-            // library stopping already and its Dispose() stays clear of every
-            // call that waits for a game thread that is no longer
-            // dispatching. That order is not confirmed in the game yet; the
-            // two Diagnose lines of onQuitting and OnDestroy show it.
+            // Unity raises this once the quit is certain. Measured in the game,
+            // all on the main thread in one frame: wantsToQuit, then
+            // OnApplicationQuit 3 to 16 ms later, then this event 18 to 43 ms
+            // after that, and OnDestroy 420 to 562 ms later in the main menu
+            // and more than a second later in a raid.
+            // So a consumer that disposes in OnDestroy finds the library
+            // stopping already. One that disposes earlier (OnApplicationQuit,
+            // or Dispose() and Quit() in the same frame) can leave the overlay
+            // thread inside a call that waits for the game's thread, which no
+            // longer dispatches; stop() is meant to free it (see there for
+            // what was measured where). The two Diagnose lines of onQuitting
+            // and OnDestroy show the order.
             // wantsToQuit is not used: it only asks, and a later handler can
             // still say no. OnApplicationQuit is not used either: the
             // engine's obsolete Application.CancelQuit was made to be called
@@ -377,8 +382,14 @@ namespace WebOverlay
         // skipped. The log line comes first and may not stop stop().
         private void onQuitting()
         {
-            logSignal("the game announced the quit (Application.quitting)");
-            stop();
+            try
+            {
+                logSignal("the game announced the quit (Application.quitting)");
+                stop();
+            }
+            catch
+            {
+            }
         }
 
         private void logSignal(string what)
@@ -398,9 +409,15 @@ namespace WebOverlay
 
         private void OnDestroy()
         {
-            Application.quitting -= onQuitting;
-            logSignal("the plugin is being destroyed (OnDestroy)");
-            stop();
+            try
+            {
+                Application.quitting -= onQuitting;
+                logSignal("the plugin is being destroyed (OnDestroy)");
+                stop();
+            }
+            catch
+            {
+            }
         }
 
         /// <summary>
@@ -409,13 +426,27 @@ namespace WebOverlay
         /// main thread any more and the overlay thread is told to stop. It
         /// is safe to run twice: Update and LateUpdate do nothing once
         /// <c>stopped</c> is set, so the cursor is not asked for again and the
-        /// second run finds nothing to give back, and the rest only sets
-        /// flags. Application.quitting is raised only for a quit that will
-        /// happen, which is why <c>stopped</c> is never reset. Nothing here
-        /// waits for the overlay thread, and nothing pumps messages: the
-        /// game's window procedure is in the middle of its quit, and running
-        /// it again from here would be re-entrant. The cursor part may throw
-        /// (it calls into Unity), and the shutdown must happen anyway.
+        /// second run finds nothing to give back, and the wait below happens
+        /// once per process. Application.quitting is raised only for a quit
+        /// that will happen, which is why <c>stopped</c> is never reset.
+        /// The last step waits, with a bound, for the overlay thread to end:
+        /// a thread still inside a window call that needs this one (destroying
+        /// the active overlay window hands the activation to the game's
+        /// window, and the game's thread no longer dispatches) would keep the
+        /// process from ending. The first 250 ms only wait; a healthy teardown
+        /// is over by then and nothing reaches the game's window procedure.
+        /// After that, and only then, the wait lets Windows deliver the
+        /// messages that other threads SENT to this one, which is what the
+        /// blocked thread needs, and removes no posted message. That runs the
+        /// game's window procedure for those messages from inside its quit.
+        /// Measured at the desk with a stand-in procedure, and in the game on
+        /// a second machine, where the thread was freed and the game's own
+        /// procedure raised its focus signals to scripts from inside this
+        /// event; a quit started by a WM_CLOSE posted to the game's window
+        /// was measured too. The desk does not show the call from the event
+        /// itself. The whole wait is bounded by two seconds.
+        /// The cursor part may throw (it calls into Unity), and the shutdown
+        /// must happen anyway.
         /// </summary>
         private void stop()
         {
@@ -457,6 +488,7 @@ namespace WebOverlay
                 OverlayHost.CursorCapturedProbe = null;
                 OverlayHost.DiagnosePage = false;
                 OverlayHost.Shutdown();
+                OverlayHost.WaitForEndAtQuit();
             }
         }
 
