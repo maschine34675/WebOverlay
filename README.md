@@ -302,6 +302,9 @@ is the test host behind
 [`docs/FAULT-TESTS.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/FAULT-TESTS.md);
 it ships in no release, and its `preview` mode shows your own page in a real
 overlay without starting the game.
+[`tools/GameTest`](https://github.com/maschine34675/WebOverlay/blob/main/tools/GameTest)
+holds the two instruments for measurements in the running game (a test plugin
+and a guarded pointer driver); it ships in no release either.
 
 ## If you are an AI coding agent
 

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{5E7A1C32-8B94-4D60-A3F1-2C9D07B5E641}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>WebOverlay.GameTest</RootNamespace>
+    <AssemblyName>Anvil-WebOverlayGameTest</AssemblyName>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <!-- Reference assemblies only: BepInEx, Unity and the library are never copied. -->
+    <SptRoot Condition="'$(SptRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\..</SptRoot>
+    <!-- The library the plugin is compiled against. Build against the oldest release the
+         plugin has to run with: it can then only name members that release has. -->
+    <WebOverlayDll Condition="'$(WebOverlayDll)' == ''">$(MSBuildThisFileDirectory)..\..\..\WebOverlay\bin\Release\Anvil-WebOverlay.dll</WebOverlayDll>
+    <!-- The game's data folder is the one ending in _Data; found, not named. -->
+    <GameManaged Condition="'$(GameManaged)' == ''">$([System.IO.Directory]::GetDirectories('$(SptRoot)', '*_Data')[0])\Managed</GameManaged>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3">
+      <PrivateAssets>All</PrivateAssets>
+    </PackageReference>
+    <Reference Include="BepInEx">
+      <HintPath>$(SptRoot)\BepInEx\core\BepInEx.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(GameManaged)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Application, Time, GameObject, MonoBehaviour and Object.DontDestroyOnLoad live here. -->
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(GameManaged)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Anvil-WebOverlay">
+      <HintPath>$(WebOverlayDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="GameTestPlugin.cs" />
+    <Compile Include="QuitTrace.cs" />
+    <Compile Include="CursorPage.cs" />
+    <Compile Include="LibraryReflection.cs" />
+  </ItemGroup>
+
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <!-- No deploy step: the built DLL is copied into the game folder by the test driver, never by the build. -->
+</Project>
