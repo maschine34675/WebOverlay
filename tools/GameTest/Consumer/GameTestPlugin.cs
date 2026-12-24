@@ -591,8 +591,13 @@ namespace WebOverlay.GameTest
             if (!probeUnitySwitch.Value)
                 return;
             probeUnitySwitch.Value = false;
+            this.Logger.LogInfo("overlay thread probe: main thread for comparison: " + il2cppThreadState());
             string failure = LibraryReflection.PostToOverlayThread(() =>
             {
+                // Asked before anything else, so that the answer is about the
+                // thread as the library left it and not about what a call into
+                // the game made of it.
+                probeStep("il2cpp thread before the calls", il2cppThreadState);
                 QuitTrace.Info("overlay thread probe: about to read Time.frameCount on thread "
                     + Thread.CurrentThread.ManagedThreadId);
                 try
@@ -632,11 +637,23 @@ namespace WebOverlay.GameTest
                         length += Application.productName.Length;
                     return length.ToString();
                 });
+                probeStep("il2cpp thread after the calls", il2cppThreadState);
                 QuitTrace.Info("overlay thread probe: all steps done");
             });
             this.Logger.LogInfo(failure == null
                 ? "overlay thread probe: posted to the overlay thread"
                 : "overlay thread probe: not posted (" + failure + ")");
+        }
+
+        // Whether the game's runtime knows the calling thread. It only learns
+        // of a thread that was attached to it; its collector stops and scans
+        // the threads it knows and no others.
+        private static string il2cppThreadState()
+        {
+            IntPtr thread = Il2CppInterop.Runtime.IL2CPP.il2cpp_thread_current();
+            return "managed id " + Thread.CurrentThread.ManagedThreadId
+                + "; il2cpp thread " + (thread == IntPtr.Zero ? "none" : "0x" + thread.ToInt64().ToString("X"))
+                + (thread == IntPtr.Zero ? "" : "; vm thread " + Il2CppInterop.Runtime.IL2CPP.il2cpp_is_vm_thread(thread));
         }
 
         private static void probeStep(string name, Func<string> read)
