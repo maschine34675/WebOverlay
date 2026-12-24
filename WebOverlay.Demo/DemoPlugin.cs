@@ -6,6 +6,11 @@ using System.Globalization;
 using System.IO;
 using UnityEngine;
 using WebOverlay;
+#if SPT50
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
+using BepInEx.Unity.IL2CPP.Configuration;
+#endif
 
 namespace WebOverlay.Demo
 {
@@ -26,8 +31,15 @@ namespace WebOverlay.Demo
     // member an older library does not have fails
     // at JIT time - long after BepInEx would have called the dependency
     // satisfied. The constant is the library's own, so the two cannot drift.
+#if SPT50
+    // BepInEx 6 reads a bare version as "exactly this one"; a newer library
+    // has to satisfy the demo as well.
+    [BepInDependency(Branding.PluginGuid, ">=" + Branding.PluginVersion)]
+    public class DemoPlugin : BasePlugin
+#else
     [BepInDependency(Branding.PluginGuid, Branding.PluginVersion)]
     public class DemoPlugin : BaseUnityPlugin
+#endif
     {
         private ConfigEntry<KeyboardShortcut> toggleKey;
         private ConfigEntry<KeyboardShortcut> hudKey;
@@ -44,6 +56,30 @@ namespace WebOverlay.Demo
         // and to tell the page; the library holds the real state.
         private bool glassForcedThrough;
 
+#if SPT50
+        // Under IL2CPP the plugin class is a plain object that Unity sends no
+        // messages to; DemoDriver hands them on to the methods below.
+        private ManualLogSource Logger => Log;
+
+        public override void Load()
+        {
+            Awake();
+            DemoDriver.Owner = this;
+            AddComponent<DemoDriver>();
+        }
+
+        internal void DriverUpdate()
+        {
+            Update();
+            answerSlowCounts();
+        }
+
+        internal void DriverDestroy()
+        {
+            OnDestroy();
+        }
+
+#endif
         private void Awake()
         {
             toggleKey = this.Config.Bind("Demo", "Toggle", new KeyboardShortcut(KeyCode.F10),
@@ -257,7 +293,11 @@ namespace WebOverlay.Demo
             {
                 int target = Mathf.Clamp(int.TryParse(payload, NumberStyles.Integer,
                     CultureInfo.InvariantCulture, out int n) ? n : 3, 1, 10);
+#if SPT50
+                slowCounts.Add(new SlowCount { Due = Time.time + target, Seconds = target, Reply = reply });
+#else
                 this.StartCoroutine(countThen(target, reply));
+#endif
             });
 
             // And the game may ask the page - here once its content exists.
@@ -409,6 +449,35 @@ namespace WebOverlay.Demo
             created.LoadHtml(Page);
         }
 
+#if SPT50
+        // A list polled from Update instead of a coroutine: a C# iterator
+        // would have to be wrapped for the IL2CPP side first. Both ends are
+        // the main thread, so no lock.
+        private struct SlowCount
+        {
+            public float Due;
+            public int Seconds;
+            public Action<string> Reply;
+        }
+
+        private readonly List<SlowCount> slowCounts = new List<SlowCount>();
+
+        /// <summary>
+        /// Stands in for real work that takes a while - a scan, a file, a
+        /// server round trip. The page waits on its promise meanwhile.
+        /// </summary>
+        private void answerSlowCounts()
+        {
+            for (int i = slowCounts.Count - 1; i >= 0; i--)
+            {
+                SlowCount pending = slowCounts[i];
+                if (Time.time < pending.Due)
+                    continue;
+                slowCounts.RemoveAt(i);
+                pending.Reply("waited " + pending.Seconds.ToString(CultureInfo.InvariantCulture) + " s");
+            }
+        }
+#else
         /// <summary>
         /// Stands in for real work that takes a while - a scan, a file, a
         /// server round trip. The page waits on its promise meanwhile.
@@ -418,6 +487,7 @@ namespace WebOverlay.Demo
             yield return new WaitForSeconds(seconds);
             reply("waited " + seconds.ToString(CultureInfo.InvariantCulture) + " s");
         }
+#endif
 
         private void drainPageMessages()
         {

@@ -61,6 +61,9 @@ namespace WebOverlay
         internal static bool Show(bool show)
         {
             resolve();
+#if SPT50
+            reportResolution();
+#endif
             if (raise == null)
                 return false;
             try
@@ -85,6 +88,22 @@ namespace WebOverlay
             }
         }
 
+#if SPT50
+        private static bool resolutionReported;
+
+        // Says once whether the reflection found the game's members: the
+        // fallback works well enough to hide that it is in use.
+        private static void reportResolution()
+        {
+            if (resolutionReported || !OverlayHost.Diagnose)
+                return;
+            resolutionReported = true;
+            OverlayHost.LogDiagnostic(raise != null
+                ? "the game's cursor event was resolved."
+                : "the game's cursor event was not resolved; the cursor is set directly.");
+        }
+
+#endif
         private static void resolve()
         {
             if (resolved)
@@ -135,6 +154,15 @@ namespace WebOverlay
                 if (found != null)
                     return found;
             }
+#if SPT50
+            // The game's assemblies are loaded on first use here, so one that
+            // nothing has touched yet is not in the list above; asking by
+            // qualified name loads it.
+            string home = fullName == ControllerType ? "GlobalEvents"
+                : fullName == EventType ? "Assembly-CSharp" : null;
+            if (home != null)
+                return Type.GetType(fullName + ", " + home, false);
+#endif
             return null;
         }
     }

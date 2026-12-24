@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The SPT 5.0 build of the game test plugin (BepInEx 6, IL2CPP, .NET 10). It compiles the sources of
+       ..\Consumer plus what only 5.0 needs from this folder. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Anvil-WebOverlayGameTest</AssemblyName>
+    <RootNamespace>WebOverlay.GameTest</RootNamespace>
+    <DefineConstants>$(DefineConstants);SPT50</DefineConstants>
+    <Configurations>Debug;Release</Configurations>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- The library the plugin is compiled against: the 5.0 build of this working copy, built beforehand. -->
+    <WebOverlayDll Condition="'$(WebOverlayDll)' == ''">$(MSBuildThisFileDirectory)..\..\..\WebOverlay50\bin\Release\Anvil-WebOverlay.dll</WebOverlayDll>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.94" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-48982.8" PrivateAssets="all" />
+    <Reference Include="Anvil-WebOverlay">
+      <HintPath>$(WebOverlayDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Compile Include="..\Consumer\*.cs" Link="Shared\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- No deploy step: the build copies nothing into a game folder. Place the DLL in BepInEx/plugins/ by hand. -->
+</Project>

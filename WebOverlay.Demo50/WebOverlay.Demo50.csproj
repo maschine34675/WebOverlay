@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The SPT 5.0 build of the demo plugin (BepInEx 6, IL2CPP, .NET 10). It compiles the sources of
+       ..\WebOverlay.Demo with the symbol SPT50 set; what exists only for 5.0 lives here. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Anvil-WebOverlayDemo</AssemblyName>
+    <RootNamespace>WebOverlay</RootNamespace>
+    <DefineConstants>$(DefineConstants);SPT50</DefineConstants>
+    <Configurations>Debug;Release</Configurations>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- A plugin folder holds the plugin and what it brings, nothing else. -->
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- The shared AssemblyInfo.cs gives both builds the same attributes. -->
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <!-- Same default as ..\WebOverlay50\WebOverlay50.csproj; only the deploy step uses it.
+         Overridable with -p:SPT50Path=... -->
+    <SPT50Path Condition="'$(SPT50Path)' == ''">$(MSBuildThisFileDirectory)..\..\..\..\SPT50</SPT50Path>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.94" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-48982.8" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- The library is its own plugin folder; a second copy next to the demo would be loaded in its place
+       or beside it. -->
+  <ItemGroup>
+    <ProjectReference Include="..\WebOverlay50\WebOverlay50.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="**\*.cs" Exclude="bin\**;obj\**" />
+    <Compile Include="..\WebOverlay.Demo\DemoPlugin.cs" Link="Shared\DemoPlugin.cs" />
+    <Compile Include="..\WebOverlay.Demo\Properties\AssemblyInfo.cs" Link="Shared\Properties\AssemblyInfo.cs" />
+  </ItemGroup>
+
+  <!-- The names the shared code asks for, as in the 4.1 project. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\WebOverlay.Demo\web\cube.html" Link="web\cube.html">
+      <LogicalName>WebOverlay.Demo.cube.html</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\WebOverlay.Demo\web\three.min.js" Link="web\three.min.js">
+      <LogicalName>WebOverlay.Demo.three.min.js</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <!-- Off unless asked for: -p:Deploy50=true copies the plugin into the 5.0 install. -->
+  <Target Name="Deploy50" AfterTargets="Build" Condition="'$(Deploy50)' == 'true'">
+    <Error Condition="!Exists('$(SPT50Path)\BepInEx\core')"
+           Text="SPT50Path '$(SPT50Path)' is not an SPT 5.0 install (no BepInEx\core). Set -p:SPT50Path=&lt;your SPT 5.0 folder&gt;." />
+    <PropertyGroup>
+      <Deploy50Dir>$(SPT50Path)\BepInEx\plugins\$(AssemblyName)</Deploy50Dir>
+    </PropertyGroup>
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(Deploy50Dir)" />
+    <Message Importance="high" Text="deployed to $(Deploy50Dir)" />
+  </Target>
+
+</Project>

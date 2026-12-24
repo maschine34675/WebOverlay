@@ -71,6 +71,38 @@ namespace WebOverlay.GameTest
         /// <summary>OverlayOptions.RecoverStuckCursor, when the loaded library has it.</summary>
         internal static PropertyInfo RecoverOption() => typeof(OverlayOptions).GetProperty("RecoverStuckCursor");
 
+#if SPT50
+        /// <summary>The window the library took for the game's, in hex; "unknown" when it cannot be read.</summary>
+        internal static string GameWindow()
+        {
+            try
+            {
+                Type host = typeof(WebOverlays).Assembly.GetType("WebOverlay.OverlayHost", false);
+                object value = host?.GetProperty("GameWindow", Static)?.GetValue(null, null);
+                return value is IntPtr window ? window.ToString("X") : "unknown";
+            }
+            catch (Exception ex)
+            {
+                return "unreadable (" + ex.GetType().Name + ")";
+            }
+        }
+
+        /// <summary>GameCursorBridge.Available: "True", "False", or "unknown" when it cannot be read.</summary>
+        internal static string CursorBridgeAvailable()
+        {
+            try
+            {
+                Type bridge = typeof(WebOverlays).Assembly.GetType("WebOverlay.GameCursorBridge", false);
+                object value = bridge?.GetProperty("Available", Static)?.GetValue(null, null);
+                return value is bool available ? available.ToString() : "unknown";
+            }
+            catch (Exception ex)
+            {
+                return "unreadable (" + ex.GetType().Name + ")";
+            }
+        }
+#endif
+
         /// <summary>
         /// Hands an action to the library's own thread through its internal
         /// OverlayHost.Post(Action). Null when it was handed over, else why not.

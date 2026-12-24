@@ -5,6 +5,11 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
+#if SPT50
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
+using BepInEx.Unity.IL2CPP.Configuration;
+#endif
 
 namespace WebOverlay
 {
@@ -14,7 +19,11 @@ namespace WebOverlay
     /// the game window and the overlay thread are found and shut down once.
     /// </summary>
     [BepInPlugin(Branding.PluginGuid, Branding.PluginName, Branding.PluginVersion)]
+#if SPT50
+    public class WebOverlayPlugin : BasePlugin
+#else
     public class WebOverlayPlugin : BaseUnityPlugin
+#endif
     {
         /// <summary>
         /// Off by default: it is a tool for answering one specific kind of
@@ -30,7 +39,15 @@ namespace WebOverlay
         /// </summary>
         internal static ConfigEntry<bool> DiagnosePage;
 
+#if SPT50
+        // Under IL2CPP the plugin class is a plain object that Unity sends no
+        // messages to; WebOverlayDriver hands them on to the methods below.
+        private ManualLogSource Logger => Log;
+
+        public override void Load()
+#else
         private void Awake()
+#endif
         {
             // Behind Advanced: this answers one kind of bug report and is of no
             // use to a player, and the section is the only thing this library
@@ -79,8 +96,36 @@ namespace WebOverlay
                 OverlayHost.DiagnosePage = DiagnosePage.Value;
                 OverlayHost.ResetPageDiagnostics();
             };
+#if SPT50
+            // Lambdas, because the log methods are overloaded here (there is a
+            // second form for interpolated strings). Guarded, because most
+            // lines are written on the overlay thread, and on this runtime an
+            // exception that leaves a thread ends the process: a log listener
+            // that throws must not be able to do that.
+            OverlayHost.LogInfo = line =>
+            {
+                try
+                {
+                    this.Logger.LogInfo(line);
+                }
+                catch
+                {
+                }
+            };
+            OverlayHost.LogWarning = line =>
+            {
+                try
+                {
+                    this.Logger.LogWarning(line);
+                }
+                catch
+                {
+                }
+            };
+#else
             OverlayHost.LogInfo = this.Logger.LogInfo;
             OverlayHost.LogWarning = this.Logger.LogWarning;
+#endif
             OverlayHost.GameWindow = findGameWindow();
             // This component's Update is the main thread, so from here on
             // overlays created with DispatchOnMainThread can be served.
@@ -103,8 +148,10 @@ namespace WebOverlay
             OverlayHost.CursorCapturedProbe = () =>
                 !Cursor.visible || Cursor.lockState == CursorLockMode.Locked;
 
+#if !SPT50
             if (OverlayHost.GameWindow == IntPtr.Zero)
                 this.Logger.LogWarning("the game window was not found; overlays will be unparented.");
+#endif
 
             // Unity's scripting reference points to this as the guaranteed quit
             // event (on its wantsToQuit page). That no quit is called off after
@@ -132,11 +179,96 @@ namespace WebOverlay
             // a library that stopped for a quit that did not happen would
             // stay stopped for the rest of the session, which is worse than
             // the case it would cover.
+#if SPT50
+            // Converted once and kept: "-=" on the event would convert the
+            // method again, and the game would not recognise the second
+            // wrapper as the one it was given.
+            quittingHandler = onQuitting;
+            quittingNative = quittingHandler;
+            Application.add_quitting(quittingNative);
+            attachDriver();
+#else
             Application.quitting += onQuitting;
+#endif
 
             this.Logger.LogInfo(Branding.PluginName + " " + Branding.PluginVersion + " ready.");
         }
 
+#if SPT50
+        private Action quittingHandler;
+        private Il2CppSystem.Action quittingNative;
+
+        // BepInEx may load plugins before the game window is visible, so a
+        // search that failed in Load is repeated. Bounded by time rather than
+        // frames, because the frame rate during the game's start varies widely;
+        // the minimum of tries keeps one long hitch from using up the time.
+        private const double GameWindowSearchSeconds = 10;
+        private const int GameWindowSearchMinTries = 10;
+
+        private System.Diagnostics.Stopwatch gameWindowSearch;
+        private int gameWindowTries;
+
+        private void attachDriver()
+        {
+            if (OverlayHost.GameWindow == IntPtr.Zero)
+                gameWindowSearch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                WebOverlayDriver.Owner = this;
+                AddComponent<WebOverlayDriver>();
+            }
+            catch (Exception ex)
+            {
+                // MainThreadPumpAvailable stays true although nothing will
+                // pump: otherwise main-thread handlers run on the overlay
+                // thread, which is not attached to IL2CPP, and one that
+                // touches Unity can end the process. Queued and never
+                // delivered is the safe failure.
+                this.Logger.LogWarning("the per-frame component could not be added (" + ex.GetType().Name + ": "
+                    + ex.Message + "); main-thread events will not be delivered and the cursor handling will not work.");
+                // The retry that would report this runs from the component.
+                if (OverlayHost.GameWindow == IntPtr.Zero)
+                    this.Logger.LogWarning("the game window was not found; overlays will be unparented.");
+            }
+        }
+
+        private void retryGameWindow()
+        {
+            if (stopped || gameWindowSearch == null)
+                return;
+            gameWindowTries++;
+            IntPtr found = findGameWindow();
+            if (found != IntPtr.Zero)
+            {
+                OverlayHost.GameWindow = found;
+                gameWindowSearch = null;
+                this.Logger.LogInfo("the game window was found late, " + gameWindowTries + " frames after loading.");
+            }
+            else if (gameWindowTries >= GameWindowSearchMinTries
+                && gameWindowSearch.Elapsed.TotalSeconds >= GameWindowSearchSeconds)
+            {
+                gameWindowSearch = null;
+                this.Logger.LogWarning("the game window was not found; overlays will be unparented.");
+            }
+        }
+
+        internal void DriverUpdate()
+        {
+            retryGameWindow();
+            Update();
+        }
+
+        internal void DriverLateUpdate()
+        {
+            LateUpdate();
+        }
+
+        internal void DriverDestroy()
+        {
+            OnDestroy();
+        }
+
+#endif
         /// <summary>
         /// Delivers the events of overlays that asked for main-thread
         /// dispatch. Nothing is queued unless a mod opted in, so this is an
@@ -264,7 +396,11 @@ namespace WebOverlay
                     : overlayInFront ? "overlay" : "other")
                 + " | visible=" + Cursor.visible
                 + " | lock=" + Cursor.lockState
+#if SPT50
+                + " | mouse=" + (mouseUnreadable ? "unknown" : mouseMoving ? "moving" : "still")
+#else
                 + " | mouse=" + (mouseMoving ? "moving" : "still")
+#endif
                 + " | wanted=" + wanted
                 + " | asked=" + askedGameForCursor
                 // The identities themselves, because "other" only says the
@@ -311,15 +447,35 @@ namespace WebOverlay
         // first place, and no amount of mod code can be the cause.
         private float mouseSeenAt;
 
+#if SPT50
+        // Set when reading the legacy input module failed once; asking again
+        // would only throw again, every frame.
+        private bool mouseUnreadable;
+
+#endif
         private void observeMouseMovement()
         {
             if (!DiagnoseCursor.Value)
                 return;
+#if SPT50
+            if (mouseUnreadable)
+                return;
+            try
+            {
+#endif
             if (Mathf.Abs(Input.GetAxisRaw("Mouse X")) > 0.001f
                 || Mathf.Abs(Input.GetAxisRaw("Mouse Y")) > 0.001f)
             {
                 mouseSeenAt = Time.unscaledTime;
             }
+#if SPT50
+            }
+            catch (Exception ex)
+            {
+                mouseUnreadable = true;
+                OverlayHost.LogDiagnostic("the mouse axes cannot be read (" + ex.GetType().Name + ").");
+            }
+#endif
         }
 
         /// <summary>Movement within the last second, which is what a player would call "the mouse works".</summary>
@@ -417,7 +573,12 @@ namespace WebOverlay
         {
             try
             {
+#if SPT50
+                if (quittingNative != null)
+                    Application.remove_quitting(quittingNative);
+#else
                 Application.quitting -= onQuitting;
+#endif
                 logSignal("the plugin is being destroyed (OnDestroy)");
                 stop();
             }

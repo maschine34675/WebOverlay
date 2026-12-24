@@ -8,6 +8,12 @@ using System.Globalization;
 using System.Threading;
 using UnityEngine;
 using WebOverlay;
+#if SPT50
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
+using Il2CppInterop.Runtime.Injection;
+using System.Runtime.InteropServices;
+#endif
 
 namespace WebOverlay.GameTest
 {
@@ -29,8 +35,14 @@ namespace WebOverlay.GameTest
     /// Nothing here is part of a release.
     /// </summary>
     [BepInPlugin("com.anvil.weboverlay.gametest", "WebOverlay game test", "1.0.0")]
+#if SPT50
+    // A bare version means exactly that version to BepInEx 6.
+    [BepInDependency("com.anvil.weboverlay", ">=1.13.0")]
+    public class GameTestPlugin : BasePlugin
+#else
     [BepInDependency("com.anvil.weboverlay", "1.13.0")]
     public class GameTestPlugin : BaseUnityPlugin
+#endif
     {
         private const string PanelTitle = "GameTest panel";
         private const string HudTitle = "GameTest hud";
@@ -54,6 +66,68 @@ namespace WebOverlay.GameTest
         // Set by the first certain quit signal; nothing is created after it.
         private volatile bool quitSeen;
         private string lastRegions;
+
+#if SPT50
+        private ConfigEntry<bool> probeUnitySwitch;
+        private ConfigEntry<bool> probeLogSwitch;
+
+        // Each wrapper is converted once and kept: it has to stay rooted while
+        // the game holds it, and "remove" only recognises the very same one.
+        private Func<bool> wantsToQuitHandler;
+        private Action quittingHandler;
+        private Action<bool> focusChangedHandler;
+        private Action unloadingHandler;
+        private Il2CppSystem.Func<bool> wantsToQuitNative;
+        private Il2CppSystem.Action quittingNative;
+        private Il2CppSystem.Action<bool> focusChangedNative;
+        private Il2CppSystem.Action unloadingNative;
+
+        private ManualLogSource Logger => Log;
+
+        public override void Load()
+        {
+            Awake();
+            // The plugin class is a plain object under IL2CPP; without this
+            // component no Unity message arrives.
+            try
+            {
+                GameTestMessages.Owner = this;
+                AddComponent<GameTestMessages>();
+            }
+            catch (Exception ex)
+            {
+                this.Logger.LogWarning("The message component could not be added: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        internal void DriverUpdate() => Update();
+
+        internal void DriverApplicationQuit() => OnApplicationQuit();
+
+        internal void DriverApplicationFocus(bool focus) => OnApplicationFocus(focus);
+
+        internal void DriverApplicationPause(bool pause) => OnApplicationPause(pause);
+
+        internal void DriverDisable() => OnDisable();
+
+        internal void DriverDestroy() => OnDestroy();
+
+        // Takes the place of the method a MonoBehaviour would inherit.
+        private static void DontDestroyOnLoad(GameObject target) => UnityEngine.Object.DontDestroyOnLoad(target);
+
+        // One at a time: a signal the game cannot offer must not cost the others.
+        private void attempt(string what, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                this.Logger.LogWarning(what + " failed: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+#endif
 
         private void Awake()
         {
@@ -89,6 +163,19 @@ namespace WebOverlay.GameTest
                 "Trigger: dispose every overlay and call Application.Quit() in the same frame, the way an exit button of a page would.");
             disposeQuitSwitch.Value = false;
 
+#if SPT50
+            probeUnitySwitch = this.Config.Bind("Test", "Probe unity from overlay thread", false,
+                "Trigger: read UnityEngine.Time.frameCount on the library's own thread, which is not attached to IL2CPP."
+                + " THIS CAN END THE GAME PROCESS; the entry exists to measure exactly that. It sets itself back to false.");
+            probeUnitySwitch.Value = false;
+            probeLogSwitch = this.Config.Bind("Test", "Probe log from overlay thread", false,
+                "Trigger: write one log line from the library's own thread, which is not attached to IL2CPP;"
+                + " it sets itself back to false.");
+            probeLogSwitch.Value = false;
+            probeUnitySwitch.SettingChanged += (s, e) => react(applyProbeUnity);
+            probeLogSwitch.SettingChanged += (s, e) => react(applyProbeLog);
+#endif
+
             panelSwitch.SettingChanged += (s, e) => react(applyPanel);
             hudSwitch.SettingChanged += (s, e) => react(applyHud);
             cursorSwitch.SettingChanged += (s, e) => react(applyCursorHud);
@@ -97,14 +184,48 @@ namespace WebOverlay.GameTest
             stallSwitch.SettingChanged += (s, e) => react(applyStall);
             disposeQuitSwitch.SettingChanged += (s, e) => react(applyDisposeAndQuit);
 
+#if SPT50
+            // The game has no add or remove method for wantsToQuit and unloading;
+            // "+=" here joins the delegate into the field itself.
+            attempt("Subscribing to Application.wantsToQuit", () =>
+            {
+                wantsToQuitHandler = onWantsToQuit;
+                wantsToQuitNative = wantsToQuitHandler;
+                Application.wantsToQuit += wantsToQuitNative;
+            });
+            attempt("Subscribing to Application.quitting", () =>
+            {
+                quittingHandler = onQuitting;
+                quittingNative = quittingHandler;
+                Application.add_quitting(quittingNative);
+            });
+            attempt("Subscribing to Application.focusChanged", () =>
+            {
+                focusChangedHandler = onFocusChanged;
+                focusChangedNative = focusChangedHandler;
+                Application.add_focusChanged(focusChangedNative);
+            });
+            // Never unsubscribed: it may come after OnDestroy, and the process ends anyway.
+            attempt("Subscribing to Application.unloading", () =>
+            {
+                unloadingHandler = onUnloading;
+                unloadingNative = unloadingHandler;
+                Application.unloading += unloadingNative;
+            });
+#else
             Application.wantsToQuit += onWantsToQuit;
             Application.quitting += onQuitting;
             Application.focusChanged += onFocusChanged;
             // Never unsubscribed: it may come after OnDestroy, and the process ends anyway.
             Application.unloading += onUnloading;
+#endif
 
             try
             {
+#if SPT50
+                // The game has to know the class before an object can carry it.
+                ClassInjector.RegisterTypeInIl2Cpp<QuitWitness>();
+#endif
                 var witness = new GameObject("GameTestQuitWitness");
                 DontDestroyOnLoad(witness);
                 witness.AddComponent<QuitWitness>();
@@ -123,6 +244,21 @@ namespace WebOverlay.GameTest
             // The version number does not tell two builds of the library apart; the file does.
             this.Logger.LogInfo("library file: " + LibraryReflection.FileIdentity(typeof(WebOverlays).Assembly));
             this.Logger.LogInfo("test plugin file: " + LibraryReflection.FileIdentity(typeof(GameTestPlugin).Assembly));
+#if SPT50
+            try
+            {
+                this.Logger.LogInfo("runtime: " + RuntimeInformation.FrameworkDescription
+                    + "; unity " + Application.unityVersion
+                    + "; graphics " + SystemInfo.graphicsDeviceType
+                    + "; fullscreen mode " + Screen.fullScreenMode
+                    + "; main thread " + mainThreadId
+                    + "; apartment " + System.Threading.Thread.CurrentThread.GetApartmentState());
+            }
+            catch (Exception ex)
+            {
+                this.Logger.LogWarning("The runtime line could not be written: " + ex.GetType().Name + ": " + ex.Message);
+            }
+#endif
         }
 
         // A handler that arrives on another thread (a config file reload) is
@@ -375,6 +511,13 @@ namespace WebOverlay.GameTest
             this.Logger.LogInfo("report: library " + LibraryReflection.LibraryVersion()
                 + "; " + describe(PanelTitle, panel) + "; " + describe(HudTitle, hud) + "; " + describe(CursorTitle, cursorHud)
                 + "; OverlayHost.Stopping reads " + QuitTrace.LibraryStopping());
+#if SPT50
+            this.Logger.LogInfo("library state: game window " + LibraryReflection.GameWindow()
+                + "; cursor bridge available " + LibraryReflection.CursorBridgeAvailable()
+                + "; display mode supported " + WebOverlayPlugin.IsDisplayModeSupported
+                + "; fullscreen mode " + Screen.fullScreenMode
+                + "; cursor visible " + Cursor.visible + " lock " + Cursor.lockState);
+#endif
 
             IWebOverlay target = cursorHud;
             if (target == null)
@@ -437,6 +580,52 @@ namespace WebOverlay.GameTest
                 ? "stall: posted to the overlay thread (" + ms + " ms)"
                 : "stall: not posted (" + failure + ")");
         }
+
+#if SPT50
+        // What this measures: whether the runtime survives a Unity call from a
+        // thread it was never told about. The catch only sees managed
+        // exceptions; a native crash leaves the first line as the last one,
+        // which is why that line is flushed before the read.
+        private void applyProbeUnity()
+        {
+            if (!probeUnitySwitch.Value)
+                return;
+            probeUnitySwitch.Value = false;
+            string failure = LibraryReflection.PostToOverlayThread(() =>
+            {
+                QuitTrace.Info("overlay thread probe: about to read Time.frameCount on thread "
+                    + Thread.CurrentThread.ManagedThreadId);
+                try
+                {
+                    int frame = Time.frameCount;
+                    QuitTrace.Info("overlay thread probe: read " + frame);
+                }
+                catch (Exception ex)
+                {
+                    QuitTrace.Info("overlay thread probe: threw " + ex.GetType().Name + ": " + ex.Message);
+                }
+            });
+            this.Logger.LogInfo(failure == null
+                ? "overlay thread probe: posted to the overlay thread"
+                : "overlay thread probe: not posted (" + failure + ")");
+        }
+
+        private void applyProbeLog()
+        {
+            if (!probeLogSwitch.Value)
+                return;
+            probeLogSwitch.Value = false;
+            string failure = LibraryReflection.PostToOverlayThread(() =>
+            {
+                this.Logger.LogInfo("overlay thread log probe: line written on thread "
+                    + Thread.CurrentThread.ManagedThreadId);
+                QuitTrace.FlushNow();
+            });
+            this.Logger.LogInfo(failure == null
+                ? "overlay thread log probe: posted to the overlay thread"
+                : "overlay thread log probe: not posted (" + failure + ")");
+        }
+#endif
 
         private static string describe(string title, IWebOverlay handle)
         {
@@ -581,9 +770,20 @@ namespace WebOverlay.GameTest
         {
             try
             {
+#if SPT50
+                // Each on its own: a failure here must not cost the OnDestroy
+                // line and the dispose below.
+                if (wantsToQuitNative != null)
+                    attempt("Unsubscribing from Application.wantsToQuit", () => Application.wantsToQuit -= wantsToQuitNative);
+                if (quittingNative != null)
+                    attempt("Unsubscribing from Application.quitting", () => Application.remove_quitting(quittingNative));
+                if (focusChangedNative != null)
+                    attempt("Unsubscribing from Application.focusChanged", () => Application.remove_focusChanged(focusChangedNative));
+#else
                 Application.wantsToQuit -= onWantsToQuit;
                 Application.quitting -= onQuitting;
                 Application.focusChanged -= onFocusChanged;
+#endif
                 QuitTrace.Line("quit order: ", "OnDestroy");
                 disposeOverlays(DisposeAt.OnDestroy, "OnDestroy");
             }
@@ -674,6 +874,12 @@ namespace WebOverlay.GameTest
     internal sealed class QuitWitness : MonoBehaviour
     {
         private const string Prefix = "quit order (witness object): ";
+
+#if SPT50
+        public QuitWitness(IntPtr pointer) : base(pointer)
+        {
+        }
+#endif
 
         private void OnApplicationQuit() => QuitTrace.Line(Prefix, "OnApplicationQuit");
 
