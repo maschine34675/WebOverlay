@@ -25,9 +25,17 @@ namespace WebOverlay
         private static bool updateFailed;
         private static bool lateUpdateFailed;
         private static bool destroyFailed;
+        private static bool inGameFailed;
+
+        /// <summary>
+        /// Whether a driver component exists, which is what the in-game
+        /// engine needs to be ticked at all. Read from any thread.
+        /// </summary>
+        internal static volatile bool Attached;
 
         public WebOverlayDriver(IntPtr pointer) : base(pointer)
         {
+            Attached = true;
         }
 
         private void Update()
@@ -42,6 +50,22 @@ namespace WebOverlay
                 {
                     updateFailed = true;
                     warn("Update", ex);
+                }
+            }
+
+            // In a try of its own: the in-game engine has to keep running,
+            // and with it the way out of a panel that holds input, when the
+            // window engine's part of the frame failed.
+            try
+            {
+                InGameHost.Tick();
+            }
+            catch (Exception ex)
+            {
+                if (!inGameFailed)
+                {
+                    inGameFailed = true;
+                    warn("The in-game engine's frame", ex);
                 }
             }
         }
@@ -60,6 +84,19 @@ namespace WebOverlay
                     warn("LateUpdate", ex);
                 }
             }
+
+            try
+            {
+                InGameHost.LateTick();
+            }
+            catch (Exception ex)
+            {
+                if (!inGameFailed)
+                {
+                    inGameFailed = true;
+                    warn("The in-game engine's frame", ex);
+                }
+            }
         }
 
         private void OnDestroy()
@@ -75,6 +112,16 @@ namespace WebOverlay
                     destroyFailed = true;
                     warn("OnDestroy", ex);
                 }
+            }
+
+            Attached = false;
+            try
+            {
+                InGameHost.Shutdown();
+            }
+            catch
+            {
+                // Nothing is left to report to at this point.
             }
         }
 
