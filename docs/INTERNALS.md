@@ -1462,6 +1462,15 @@ these runs. It does not show that it is safe. The runtime's collector stops and
 scans only the threads it knows, so an object of the game that only this thread
 holds is not protected.
 
+#### The build with the version number 1.15.0
+
+After the version number was raised, one more session loaded that build together
+with the demo, whose dependency reads `>=1.15.0`, and the test plugin. All three
+loaded, the HUD and the panel were shown in the main menu, the library logged no
+warning and no error, and at the quit the overlay thread ended 15 ms after the
+quit was announced. The game ended by itself. This session is not one of the
+seven above.
+
 #### What was not measured on SPT 5.0
 
 - Exclusive fullscreen and any display mode other than `FullScreenWindow`.
