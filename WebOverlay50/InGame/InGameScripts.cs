@@ -22,8 +22,10 @@ namespace WebOverlay
         internal const string HelloChannel = ChannelProtocol.ReservedPrefix + "hello";
 
         // The bridge the shim expects, on top of the browser's own window.vuplex (its post function and its
-        // two window events are measured, see docs/INTERNALS.md). "secret" is the wrapper's variable: only the
-        // name appears here, so printing one of these functions does not give the token away.
+        // message event are measured, see docs/INTERNALS.md; its ready event, which was not recorded as
+        // seen in the game, is listened for in case the object arrives late). "secret" is the wrapper's
+        // variable: only the name appears here, so printing one of these functions does not give the
+        // token away.
         //
         // The browser's object can appear after this script has run. Its post function is taken at first
         // sight, together with the built-ins needed later, so that a page replacing them afterwards is not
@@ -200,6 +202,11 @@ namespace WebOverlay
         /// <summary>The DevTools message that switches the Page domain on.</summary>
         internal static string PageEnable(int id) =>
             "{\"id\":" + id.ToString(CultureInfo.InvariantCulture) + ",\"method\":\"Page.enable\"}";
+
+        /// <summary>The DevTools message that tells the browser to refuse downloads.</summary>
+        internal static string DenyDownloads(int id) =>
+            "{\"id\":" + id.ToString(CultureInfo.InvariantCulture)
+            + ",\"method\":\"Page.setDownloadBehavior\",\"params\":{\"behavior\":\"deny\"}}";
 
         /// <summary>The DevTools message that registers a script to run at the start of every new document.</summary>
         internal static string AddScriptOnNewDocument(int id, string source) =>

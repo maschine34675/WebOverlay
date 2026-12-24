@@ -229,6 +229,10 @@ namespace WebOverlay
                 }
             });
 
+            // In the one run that tried it, this switch alone did not keep a
+            // page from writing a file into the user's Downloads folder, so
+            // InGameView also sends the browser a DevTools message that
+            // refuses downloads (docs/INTERNALS.md).
             call("switch downloads off", () =>
             {
                 IWithDownloads downloads = view.TryCast<IWithDownloads>();
@@ -407,8 +411,8 @@ namespace WebOverlay
         /// <summary>
         /// Loads the current document again. Like a new load it forgets a failure
         /// still waiting to be reported. Does nothing before Done and after
-        /// dispose. Not yet run in the game, so which <see cref="Load"/> events
-        /// follow is not measured.
+        /// dispose. Run in the game once: the page loaded again and reported in
+        /// (docs/INTERNALS.md).
         /// </summary>
         internal void Reload()
         {

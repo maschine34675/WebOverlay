@@ -51,8 +51,10 @@ namespace WebOverlay
         /// <summary>
         /// The place among the in-game overlays on
         /// <see cref="InGameSurface.Screen"/>: a higher number is drawn over
-        /// a lower one, and overlays with the same number in the order they
-        /// were created.
+        /// a lower one. Among overlays with the same number a HUD is drawn
+        /// under a panel, and otherwise the later created over the earlier;
+        /// a panel that takes input or is clicked moves over the other
+        /// panels of its number.
         /// </summary>
         public int Order { get; set; }
     }
@@ -70,9 +72,9 @@ namespace WebOverlay
     /// Members that touch Unity objects (<see cref="Texture"/>,
     /// <see cref="CreateMaterial"/>) are for the game's main thread only.
     /// Everything else may be called from any thread and returns at once; the
-    /// work is done on the game's main thread, at the earliest in the next
-    /// frame. Events arrive on the game's main thread unless the overlay asked
-    /// for <see cref="EventDispatch.Manual"/>.
+    /// work is done on the game's main thread after the call has returned, in
+    /// the same frame or a later one. Events arrive on the game's main thread
+    /// unless the overlay asked for <see cref="EventDispatch.Manual"/>.
     /// </remarks>
     public interface IInGameOverlay : IWebOverlay
     {

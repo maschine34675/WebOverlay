@@ -30,6 +30,7 @@ namespace WebOverlay.GameTest
         private const string HudName = "hud";
         private const string DetachedName = "detached";
         private const string SecondName = "second";
+        private const string VariantName = "variant";
         private const string BadScriptName = "badscript";
         private const string RemoteName = "remote";
 
@@ -166,7 +167,9 @@ namespace WebOverlay.GameTest
                 "One command; it is run when the value changes, and the entry then empties itself. state, selftest [panel|detached|hud],"
                 + " html-large, html-toolarge, csp, page, navigate <url>, nav-foreign <url>, forge-url <address>, reload,"
                 + " show, hide, toggle, input-on, input-off, dispose, bounds <x> <y> <w> <h>, park, unpark, second-panel,"
-                + " second-dispose, badscript, remote <https url>, script <javascript>.");
+                + " second-dispose, badscript, remote <https url>, script <javascript>, script-on <overlay> <javascript>,"
+                + " sendkey <key> [overlay], variant <opacity|theme|vhost|cert>, variant-dispose,"
+                + " devtools <overlay> <json>.");
 
             // A value left in the .cfg never opens or runs anything at start.
             panelSwitch.Value = false;
@@ -396,6 +399,12 @@ namespace WebOverlay.GameTest
         private Subject create(string name, string title, InGameSurface surface, bool transparent, int width, int height,
             UserScript[] scripts)
         {
+            return create(name, title, surface, transparent, width, height, scripts, null);
+        }
+
+        private Subject create(string name, string title, InGameSurface surface, bool transparent, int width, int height,
+            UserScript[] scripts, Action<OverlayOptions> adjust)
+        {
             var options = new OverlayOptions
             {
                 Width = width,
@@ -406,6 +415,7 @@ namespace WebOverlay.GameTest
                     : new[] { 0x1B },
                 UserScripts = scripts,
             };
+            adjust?.Invoke(options);
             var inGame = new InGameOptions
             {
                 Surface = surface,
@@ -882,6 +892,48 @@ namespace WebOverlay.GameTest
                     subject = required(verb, PanelName);
                     return subject == null || !requiredArgument(verb, rest) ? null : script(subject, rest);
 
+                // script-on <overlay> <js>
+                case "script-on":
+                    if (args.Length < 2)
+                    {
+                        Log.LogInfo("CMD script-on refused: give an overlay and a script.");
+                        return null;
+                    }
+                    subject = required(verb, name);
+                    return subject == null ? null : script(subject, rest.Substring(args[0].Length).Trim());
+
+                // sendkey <key> [overlay]: the overlay's SendKey, the detached overlay by default.
+                case "sendkey":
+                    if (!requiredArgument(verb, rest))
+                        return null;
+                    subject = required(verb, args.Length > 1 ? args[1].ToLowerInvariant() : DetachedName);
+                    subject?.Overlay.SendKey(args[0]);
+                    return null;
+
+                // devtools <overlay> <json>: one raw DevTools message to that overlay's
+                // browser view. A test tool only: it reaches into the library's
+                // private parts, which no mod may do.
+                case "devtools":
+                    if (args.Length < 2)
+                    {
+                        Log.LogInfo("CMD devtools refused: give an overlay and a message.");
+                        return null;
+                    }
+                    subject = required(verb, name);
+                    if (subject != null)
+                        sendDevTools(subject, rest.Substring(args[0].Length).Trim());
+                    return null;
+
+                // variant <opacity|theme|vhost|cert>: a third panel with one option set.
+                case "variant":
+                    createVariant(name);
+                    return null;
+
+                case "variant-dispose":
+                    if (required(verb, VariantName) != null)
+                        disposeNamed(VariantName);
+                    return null;
+
                 default:
                     Log.LogInfo("CMD " + verb + " refused: there is no such command.");
                     return null;
@@ -958,6 +1010,54 @@ namespace WebOverlay.GameTest
             // Right after Create on purpose: that has to hold before the overlay is ready.
             second.Overlay.SetBounds(40, 40, null, null);
             load(second, InGameTestPage.Test());
+        }
+
+        private void sendDevTools(Subject subject, string json)
+        {
+            try
+            {
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+                object view = subject.Overlay.GetType().GetField("view", flags)?.GetValue(subject.Overlay);
+                object browser = view?.GetType().GetField("browser", flags)?.GetValue(view);
+                object sent = browser?.GetType().GetMethod("SendDevToolsMessage", flags)
+                    ?.Invoke(browser, new object[] { json });
+                logEvent(subject, "DevTools", "sent=" + (sent ?? "unreachable"));
+            }
+            catch (Exception ex)
+            {
+                logEvent(subject, "DevTools", "failed=" + ex.GetType().Name);
+            }
+        }
+
+        private void createVariant(string kind)
+        {
+            Action<OverlayOptions> adjust;
+            switch (kind)
+            {
+                case "opacity":
+                    adjust = options => options.Opacity = 0.5;
+                    break;
+                case "theme":
+                    adjust = options => options.InjectTheme = true;
+                    break;
+                case "vhost":
+                    adjust = options => options.VirtualHosts = new[] { new VirtualHost("test.overlay", System.IO.Path.GetTempPath()) };
+                    break;
+                case "cert":
+                    adjust = options => options.AcceptCertificates = new[] { new AcceptedCertificate("127.0.0.1:6969") };
+                    break;
+                default:
+                    Log.LogInfo("CMD variant refused: give opacity, theme, vhost or cert.");
+                    return;
+            }
+            disposeNamed(VariantName);
+            Subject variant = create(VariantName, "InGame test variant " + kind, InGameSurface.Screen, false, 420, 280,
+                null, adjust);
+            if (variant == null)
+                return;
+            variant.Overlay.SetBounds(1440, 60, null, null);
+            load(variant, InGameTestPage.Test());
         }
 
         private void logState()

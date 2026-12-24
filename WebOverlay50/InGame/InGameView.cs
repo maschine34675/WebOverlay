@@ -111,6 +111,8 @@ namespace WebOverlay
 
         private InGameBrowser browser;
         private InGameScreen screen;
+        // The overlay's place among those with the same order number, see Create.
+        private long createdSequence;
 
         // Start-up.
         private long startDeadline;
@@ -122,6 +124,16 @@ namespace WebOverlay
         private long proofFinishedAt;
         private bool channelsBroken;
         private int devToolsId;
+
+        // The browser's own download switch did not keep a page from writing
+        // a file into the user's Downloads folder (docs/INTERNALS.md), so the
+        // view also tells the browser over the DevTools channel to refuse
+        // downloads. It says so again every few seconds: the setting belongs
+        // to the browser and not to this view, and whether the browser drops
+        // it when another view's channel closes was not measured.
+        private const int DenyDownloadsEveryMs = 2000;
+        private bool downloadsDenied;
+        private long denyDownloadsAt;
 
         // Target and load state (design section 7).
         private string targetUrl;
@@ -332,6 +344,10 @@ namespace WebOverlay
         {
             if (state != State.New || InGameHost.Stopping)
                 return;
+            // Taken here and not when the screen item is made, which is after a
+            // start-up of no fixed length: overlays with the same order number
+            // are stacked in the order they were created.
+            createdSequence = InGameHost.NextSequence();
             try
             {
                 if (!acceptOptions())
@@ -374,6 +390,7 @@ namespace WebOverlay
             stepStartup();
             if (gone)
                 return;
+            keepDownloadsDenied();
             if (state == State.Ready)
             {
                 handOverWhenDue();
@@ -569,8 +586,10 @@ namespace WebOverlay
         /// <summary>
         /// Runs a script in the page. With <paramref name="result"/>: called
         /// exactly once with the result as JSON text, as the window engine
-        /// gives it, or null when there is none to give (the script threw,
-        /// the document was replaced, 10 s passed, failed, disposed).
+        /// gives it (a script that threw answers the text "null", as there),
+        /// or null when there is none to give (the page's policy forbids
+        /// eval, in which case the script still runs; the document was
+        /// replaced; 10 s passed; failed; disposed).
         /// </summary>
         internal void ExecuteScript(string script, Action<string> result)
         {
@@ -839,7 +858,8 @@ namespace WebOverlay
             if (options.DevTools)
                 OverlayHost.LogInfo?.Invoke("overlay '" + title + "': DevTools has no effect with the in-game engine.");
             if (options.AllowDownloads)
-                warn("AllowDownloads has no effect with the in-game engine; downloads are always off.");
+                warn("AllowDownloads has no effect with the in-game engine, which asks the game's browser to refuse"
+                    + " every download.");
             if (options.Interactive)
                 warn("Interactive has no effect with the in-game engine; a HUD never takes input here. Use a panel"
                     + " for a page the player clicks.");
@@ -967,12 +987,16 @@ namespace WebOverlay
             string[] bundle = InGameScripts.Bundle(Transparency, options.InjectTheme, OverlayHost.DiagnosePage,
                 secret, originArray(), options.UserScripts, warn);
             bool sent = browser.SendDevToolsMessage(InGameScripts.PageEnable(++devToolsId));
+            if (sent && !denyDownloads())
+                warn("the game's browser took no order to refuse downloads, so a download that a page of this"
+                    + " overlay starts may be written to the user's Downloads folder.");
             for (int i = 0; sent && i < bundle.Length; i++)
                 sent = browser.SendDevToolsMessage(InGameScripts.AddScriptOnNewDocument(++devToolsId, bundle[i]));
             if (!sent)
             {
                 reportChannels(false, "the game's browser took no page scripts, so window.overlay and the user"
-                    + " scripts are missing in every page of this overlay. " + Recreate);
+                    + " scripts are missing in every page of this overlay"
+                    + (downloadsDenied ? ". " : ", and a download that a page starts is not refused. ") + Recreate);
                 if (!gone)
                     beginAttaching();
                 return;
@@ -980,6 +1004,21 @@ namespace WebOverlay
             bundleRegistered = true;
             registerFrame = InGameHost.Frame;
             state = State.Registering;
+        }
+
+        private bool denyDownloads()
+        {
+            denyDownloadsAt = InGameHost.NowMs + DenyDownloadsEveryMs;
+            downloadsDenied = browser != null
+                && browser.SendDevToolsMessage(InGameScripts.DenyDownloads(++devToolsId));
+            return downloadsDenied;
+        }
+
+        // Stops after a send that failed: the browser wrapper has warned once.
+        private void keepDownloadsDenied()
+        {
+            if (downloadsDenied && browser != null && InGameHost.NowMs >= denyDownloadsAt)
+                denyDownloads();
         }
 
         private void beginProof()
@@ -1024,7 +1063,7 @@ namespace WebOverlay
                 return;
             }
             screen = InGameScreen.Create(browser, "overlay " + title, role == Role.Hud, pageWidth, pageHeight,
-                inGame.Order, out string error);
+                inGame.Order, createdSequence, out string error);
             if (screen == null)
             {
                 fail(OverlayFailure.ViewFailed, "the overlay could not be put on the screen, because " + inner(error)
@@ -1538,8 +1577,8 @@ namespace WebOverlay
             else
             {
                 // Without a hello only what the view knows itself is left. The
-                // browser's address is not asked for this: after markup it was
-                // seen in the game to stay on the one before.
+                // browser's address is not asked for this: after markup it does
+                // not say what is loaded (the first session, docs/INTERNALS.md).
                 bool late = InGameHost.NowMs - finishedAt >= HelloAfterFinishedMs;
                 // Another allowed place than the target was reported for it.
                 if (strayAddress != null)

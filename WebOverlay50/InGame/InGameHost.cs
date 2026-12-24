@@ -84,6 +84,22 @@ namespace WebOverlay
         private static int failedForGood;
         private static volatile string failedForGoodReason;
 
+        // What SPT's shop setup threw when PrepareBrowser ran it early; null
+        // when it did not throw or was not run. Main thread.
+        private static string setupFailure;
+
+        // After such a throw SPT's mark could not be put back. Main thread.
+        private static bool setupMarkStuck;
+
+        // Whether noteBrowserWithoutSetup has nothing left to find out. Main thread.
+        private static bool browserWithoutSetupSettled;
+
+        // Whether this library has called SPT's setup in this session, whatever came of it. Main thread.
+        private static bool setupInvoked;
+
+        // The place of screen items among those with the same order number.
+        private static long lastSequence;
+
         private static readonly HashSet<string> warnedKinds = new HashSet<string>();
         private static readonly ConditionalWeakTable<InGameView, object> warnedFullViews =
             new ConditionalWeakTable<InGameView, object>();
@@ -403,7 +419,11 @@ namespace WebOverlay
         /// the assembly is loaded but any of that does not hold or the call
         /// threw. A refusal is not remembered: the next call checks again,
         /// because once the player has opened the shop the first case
-        /// applies. Never throws. Main thread.
+        /// applies. A call that threw is the exception: the setup is not run
+        /// from here again, and SPT's mark is put back to false, so that SPT
+        /// runs its setup itself when the player opens the shop; if the mark
+        /// cannot be put back, every further view is refused with a text that
+        /// asks for a restart. Never throws. Main thread.
         /// </summary>
         internal static bool PrepareBrowser(out string refusal)
         {
@@ -419,26 +439,29 @@ namespace WebOverlay
                         + "). Use a window overlay until then.";
                     return false;
                 }
-                if (browserProcessRuns())
-                    return true;
-
-                bool shopLoaded = false;
-                Type patch = null;
-                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                // SPT's setup threw when it was run early (below) and its mark
+                // could not be put back. SPT will then not run it again, the
+                // shop may load without it, and no view is built on that.
+                if (setupMarkStuck)
                 {
-                    try
-                    {
-                        if (assembly.GetName().Name == shopAssemblyName)
-                            shopLoaded = true;
-                        if (patch == null)
-                            patch = assembly.GetType(shopPatchTypeName, false);
-                    }
-                    catch
-                    {
-                        // An assembly that cannot be asked does not hold the type.
-                    }
+                    refusal = setupStuckText();
+                    return false;
+                }
+                if (browserProcessRuns())
+                {
+                    noteBrowserWithoutSetup();
+                    return true;
                 }
 
+                // SPT's setup threw when it was run early (below). It is not
+                // run from here a second time.
+                if (setupFailure != null)
+                {
+                    refusal = setupFailedText();
+                    return false;
+                }
+
+                Type patch = findSetup(out bool shopLoaded);
                 if (patch == null)
                 {
                     if (!shopLoaded)
@@ -462,7 +485,34 @@ namespace WebOverlay
 
                 // Running it this early left the shop working (measured, see
                 // docs/INTERNALS.md).
-                setup.Invoke(null, null);
+                try
+                {
+                    setupInvoked = true;
+                    setup.Invoke(null, null);
+                }
+                catch (Exception ex)
+                {
+                    // SPT sets its mark before it does the work (read in SPT
+                    // 5.0.0). Left set after a throw, the mark would keep SPT
+                    // from running the setup itself when the player opens the
+                    // shop, and would let the next overlay start the browser
+                    // without it. So the mark is put back first, and no view
+                    // is created before the shop has started the browser. Not
+                    // provoked in the game.
+                    try
+                    {
+                        applied.SetValue(null, false);
+                    }
+                    catch
+                    {
+                        setupMarkStuck = true;
+                    }
+                    Exception cause = ex is TargetInvocationException && ex.InnerException != null
+                        ? ex.InnerException : ex;
+                    setupFailure = describe(cause);
+                    refusal = setupMarkStuck ? setupStuckText() : setupFailedText();
+                    return false;
+                }
 
                 if (!(bool)applied.GetValue(null))
                 {
@@ -471,7 +521,11 @@ namespace WebOverlay
                 }
                 if (browserProcessRuns())
                 {
-                    refusal = refusalText("the setup started the browser");
+                    // From here on the first case applies, so the sentence
+                    // does not send anyone to the shop.
+                    refusal = "SPT's one-time shop setup started the game's browser, which the library does not"
+                        + " expect of it, so this in-game overlay was not created. Create it again, and report"
+                        + " this line.";
                     return false;
                 }
 
@@ -686,6 +740,86 @@ namespace WebOverlay
                 return "unnamed";
             }
         }
+
+        // The type that holds SPT's shop setup, or null; shopLoaded says whether
+        // SPT's shop assembly is there at all.
+        private static Type findSetup(out bool shopLoaded)
+        {
+            shopLoaded = false;
+            Type patch = null;
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                try
+                {
+                    if (assembly.GetName().Name == shopAssemblyName)
+                        shopLoaded = true;
+                    if (patch == null)
+                        patch = assembly.GetType(shopPatchTypeName, false);
+                }
+                catch
+                {
+                    // An assembly that cannot be asked does not hold the type.
+                }
+            }
+            return patch;
+        }
+
+        // A browser process runs although SPT's setup has not: something made
+        // a browser view before the shop was first opened, and SPT's setup
+        // then throws when the player opens the shop (measured, see
+        // docs/INTERNALS.md). This library runs the setup before its first
+        // view, so it is not the one. Said once, so that the log names the
+        // state; a look that finds the setup done, or no setup to look at,
+        // is the last one.
+        private static void noteBrowserWithoutSetup()
+        {
+            if (browserWithoutSetupSettled)
+                return;
+            // A browser that runs after the library's own call of the setup is
+            // no sign of another mod; the call's outcome has its own lines.
+            if (setupInvoked)
+            {
+                browserWithoutSetupSettled = true;
+                return;
+            }
+            try
+            {
+                FieldInfo applied = findSetup(out _)?.GetField("_applied", BindingFlags.NonPublic | BindingFlags.Static);
+                if (applied != null && applied.FieldType == typeof(bool) && !(bool)applied.GetValue(null))
+                {
+                    warn("The game's browser was already running when an in-game overlay was created, although SPT's"
+                        + " one-time shop setup had not run. This library did not start it. If the in-game shop does"
+                        + " not open in this session, look for a mod that shows a web page before the shop is first"
+                        + " opened.");
+                }
+            }
+            catch
+            {
+                // Nothing to say about a setup that cannot be looked at.
+            }
+            browserWithoutSetupSettled = true;
+        }
+
+        private static string setupFailedText()
+        {
+            return "SPT's one-time shop setup failed when the library ran it early (" + setupFailure + "), so no"
+                + " in-game overlay is created before the game's shop was opened once in this session. Open the"
+                + " shop once, then create the overlay again. If the shop does not open or stays empty, restart"
+                + " the game and report this line.";
+        }
+
+        private static string setupStuckText()
+        {
+            return "SPT's one-time shop setup failed when the library ran it early (" + setupFailure + ") and could"
+                + " not be reset, so the in-game shop may not work in this session and no in-game overlay is"
+                + " created. Restart the game and report this line.";
+        }
+
+        /// <summary>
+        /// The next place among screen items with the same order number: a
+        /// higher one is drawn over a lower one. Any thread.
+        /// </summary>
+        internal static long NextSequence() => Interlocked.Increment(ref lastSequence);
 
         private static string refusalText(string detail)
         {

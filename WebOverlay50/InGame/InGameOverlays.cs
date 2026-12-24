@@ -5,9 +5,9 @@ namespace WebOverlay
     /// <summary>
     /// SPT 5.0 only. Shows web pages inside the game's own picture: the page
     /// is rendered by the browser the game ships and drawn by the game, on
-    /// screen or on an object of the mod's own. There is no window, so such
-    /// an overlay is there in exclusive fullscreen, in recordings of the game
-    /// and wherever the game draws.
+    /// screen or on an object of the mod's own. There is no window: such an
+    /// overlay is part of what the game draws. That is meant for exclusive
+    /// fullscreen and for recordings of the game; neither was tested.
     ///
     /// This is an addition, not a replacement: <see cref="WebOverlays"/>
     /// keeps creating windows, and nothing here is used unless a mod calls

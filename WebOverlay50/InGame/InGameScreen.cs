@@ -55,7 +55,6 @@ namespace WebOverlay
         private static readonly HashSet<string> warned = new HashSet<string>();
         private static GameObject canvasObject;
         private static GameObject blocker;
-        private static long lastSequence;
 
         private InGameBrowser browser;
         private string title;
@@ -114,7 +113,7 @@ namespace WebOverlay
         /// refused; the browser must then be treated as disposed.
         /// </summary>
         internal static InGameScreen Create(InGameBrowser browser, string name, bool hud, int width, int height,
-            int order, out string error)
+            int order, long sequence, out string error)
         {
             error = null;
             InGameScreen item = null;
@@ -134,7 +133,7 @@ namespace WebOverlay
                     title = name,
                     hud = hud,
                     order = order,
-                    sequence = ++lastSequence,
+                    sequence = sequence,
                     panelWidth = clampSide(width),
                     panelHeight = clampSide(height),
                     pictureWidth = Screen.width,
@@ -264,7 +263,7 @@ namespace WebOverlay
             {
                 if (hud || isGone)
                     return;
-                sequence = ++lastSequence;
+                sequence = InGameHost.NextSequence();
                 applyOrder();
             }
             catch (Exception ex)
@@ -560,8 +559,10 @@ namespace WebOverlay
             Vuplex.WebView.Internal.KeyboardManager.Instance._setFocusedWebViewPrefab(prefab);
         }
 
-        // Measured: a page got the Escape that closed its panel as a keydown,
-        // one frame after it had given the keyboard up. So the keyboard
+        // Added after a close key that had closed the top panel reached the
+        // page of the panel below as a keydown (measured); that the leftover
+        // focus was the cause was not shown, and the panel below is also held
+        // back by the delayed handover in InGameView. The keyboard
         // manager's focused component is cleared when it is still this one;
         // another panel's stays. The manager is only looked up, not made. A
         // method of its own for the same reason as the one above.
