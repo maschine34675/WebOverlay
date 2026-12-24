@@ -27,7 +27,8 @@ double) stops compiling on every minor that adds a member to the interface.
 - The SPT 5.0 build was run with the library's own demo and test plugin only,
   on one machine, in borderless fullscreen at 1920x1080. No other mod was run.
   Exclusive fullscreen, display scaling other than 100 %, more than one
-  monitor, image cursors and multiplayer setups of any kind were not tested there.
+  monitor, image cursors, the mouse passing through an overlay in a raid and
+  multiplayer setups of any kind were not tested there.
 - On SPT 4.1 the code is the same as in 1.14.0; only the version number and the
   name of the zip changed.
 
@@ -73,12 +74,17 @@ double) stops compiling on every minor that adds a member to the interface.
   12, 4 and 4 ms after the quit was announced (one more ran without
   diagnostics and has no figure); an earlier one, with a build that still called
   `Thread.Join`, took 22 ms. No focus signal was logged during the wait in these
-  runs. The game ended by itself in all seven sessions of the 5.0 test.
+  runs. The game ended by itself in all seven sessions of the 5.0 test. Two more
+  sessions ran the build with the version number 1.15.0, the second with the
+  demo alone, which showed three of its four overlays in the main menu and all
+  four in a raid: the thread ended 15 and 23 ms after the quit was announced,
+  and the game ended by itself in both.
 - The 4.1 build is the code of 1.14.0 with a new version number. It keeps
   `Thread.Join` in the wait.
 - Not measured on SPT 5.0: exclusive fullscreen or any display mode other than
   `FullScreenWindow`, display scaling other than 100 %, more than one monitor,
-  image cursors, the fault tests of
+  image cursors, the mouse passing through an interactive overlay while the
+  game holds it, the fault tests of
   [`docs/FAULT-TESTS.md`](docs/FAULT-TESTS.md), any multiplayer setup,
   and any consumer other than the library's own demo and test plugin. The
   account of what was run is in [`docs/INTERNALS.md`](docs/INTERNALS.md).

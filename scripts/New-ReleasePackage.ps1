@@ -107,6 +107,7 @@ function Get-LibraryFiles([string] $output) {
 # wants.
 $readme = Get-Content -Raw (Join-Path $repositoryRoot 'README.md')
 $readme = $readme.Replace('https://github.com/maschine34675/WebOverlay/blob/main/', "https://github.com/maschine34675/WebOverlay/blob/v$version/")
+$readme = $readme.Replace('https://github.com/maschine34675/WebOverlay/tree/main/', "https://github.com/maschine34675/WebOverlay/tree/v$version/")
 $readme = $readme.Replace('https://raw.githubusercontent.com/maschine34675/WebOverlay/main/', "https://raw.githubusercontent.com/maschine34675/WebOverlay/v$version/")
 
 # The demo ships as its own zip: it is a try-it-out plugin plus reference

@@ -389,10 +389,10 @@ The window closes, the game is gone from the screen, and the process keeps
 running until it is ended by hand.
 
 The history and figures in this entry are SPT 4.1. On SPT 5.0 the game ended
-by itself in all seven test sessions; the overlay thread ended 4 to 12 ms after
-the quit was announced where nothing was disposed early (22 ms in an earlier
-run with a build that still called `Thread.Join` in the wait), and after 283 ms
-in the one run with early disposal of the current build (details in
+by itself in all nine sessions that were run; the overlay thread ended 4 to
+23 ms after the quit was announced where nothing was disposed early (22 ms in
+an earlier run with a build that still called `Thread.Join` in the wait), and
+after 283 ms in the one run with early disposal of the current build (details in
 [API.md](API.md#the-types)). The diagnostics advice and the lines below apply
 there too; the steps of a stuck quit were not exercised on 5.0.
 

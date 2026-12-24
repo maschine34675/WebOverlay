@@ -1364,11 +1364,13 @@ of 17.2 s from the quit on).
 ### SPT 5.0
 
 This is the account of the test of the 5.0 build: seven sessions on 2026-12-24
-on one test machine, with the library sources of branch `spt50`, the library's
-own test plugin ([tools/GameTest](../tools/GameTest/README.md)) and its demo.
-No other mod's overlay was run. The builds tested logged 1.14.0; 1.15.0 is the
-first version number under which a 5.0 build is offered. Every statement below
-is about these sessions and about nothing beyond them.
+on one test machine, with builds from the sources that became this version, the
+library's own test plugin ([tools/GameTest](../tools/GameTest/README.md)) and its demo.
+No other mod's overlay was run. The builds of these seven logged 1.14.0; 1.15.0
+is the first version number under which a 5.0 build is offered, and two later
+sessions with the build that carries it have their own part below. Every
+statement in this section is about these nine sessions and about nothing beyond
+them.
 
 The game was client 1.3.5.1.48982, IL2CPP on Unity 6000.5.7f1, with BepInEx
 6.0.0-be.94 on .NET 10.0.16, Direct3D11, display mode `FullScreenWindow`,
@@ -1471,11 +1473,38 @@ warning and no error, and at the quit the overlay thread ended 15 ms after the
 quit was announced. The game ended by itself. This session is not one of the
 seven above.
 
+A second session with that build ran the demo alone, without the test plugin,
+in the main menu and in a raid on one map. Each of the demo's four overlays was
+shown: the click-through HUD, the cube with its card and the glass panel from
+the menu on, the framed panel in the raid only.
+
+- In the menu, a click on the first button of the glass panel was logged by the
+  plugin, and after a click on the third the page showed the answer of the
+  request that takes three seconds. With the click-through forced by the hotkey
+  the page showed the forced state and a click on the first button was not
+  logged; the hotkey released it again.
+- In the raid the cube's card showed heading, position and speed, fed from the
+  main thread at about 180 messages a second. The framed panel freed the cursor
+  and showed the frame rate.
+- The player character was killed by a bot 37 seconds into the raid. The
+  overlays stayed up on the screen that follows; there a click on the framed
+  panel's button was logged, and the toggle key, pressed while the panel had
+  the keyboard, closed it.
+- The quit was sent from that screen with three overlays open. The overlay
+  thread ended 23 ms after the quit was announced and the game ended by itself.
+  The library and the demo logged no warning and no error.
+
+Not looked at in that session: the image cursor on the glass panel's buttons,
+and whether the mouse passes through the glass panel while the game holds it.
+
 #### What was not measured on SPT 5.0
 
 - Exclusive fullscreen and any display mode other than `FullScreenWindow`.
 - Display scaling other than 100 %, more than one monitor.
 - Image cursors: no cursor walk, no figures.
+- The mouse passing through an interactive overlay while the game holds it
+  (`ClickThroughWhileGameHoldsMouse`): such an overlay was open in a raid, and
+  no input was sent through it.
 - The fault tests of [FAULT-TESTS.md](FAULT-TESTS.md) (a stalled overlay
   thread, a killed browser and so on). .NET 10 has no thread abort, so the 4.1
   outcome in which the runtime's thread abort ends a stalled sleep is not

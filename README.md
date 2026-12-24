@@ -365,7 +365,9 @@ source, [`WebOverlay.Demo/DemoPlugin.cs`](https://github.com/maschine34675/WebOv
 is the reference consumer - every pattern in it is there because something
 needed it. The SPT 5.0 demo is built from the same source, plus
 [`WebOverlay.Demo50/DemoDriver.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo50/DemoDriver.cs);
-not every part of it was run on 5.0.
+on 5.0 one session showed three of its four overlays in the main menu and all
+four in a raid; the image cursor and the mouse passing through were not checked
+there.
 
 ## Templates
 

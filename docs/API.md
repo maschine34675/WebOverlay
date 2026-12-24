@@ -46,6 +46,7 @@ the 4.1 build (the probe at the desk and the game test) unless they say SPT
 5.0. On SPT 5.0 only the library's own test plugin and demo were run, on one
 machine, in `FullScreenWindow` at 1920x1080 and 100% display scaling.
 Exclusive fullscreen, other scaling, more than one monitor, image cursors, the
+mouse passing through an interactive overlay while the game holds it, the
 fault tests and multiplayer setups of any kind were not measured there.
 
 ## Lifecycle and threading
@@ -422,6 +423,8 @@ the consumer disposed nothing early, the overlay thread ended 12, 4 and 4 ms
 after the quit was announced (one more such quit ran without diagnostics and
 has no figure). An earlier one, with a build that still called `Thread.Join` in
 the wait, took 22 ms. No focus signal was logged during the wait in these runs.
+In two later sessions, with the build that carries the number 1.15.0, the thread
+ended after 15 and 23 ms and the game ended by itself.
 The 5.0 build does not use `Thread.Join` for the wait: on
 .NET 10 a `Join` from a thread in a single-threaded apartment, which the game's
 main thread is there, lets Windows deliver messages sent to it, and in one run
