@@ -24,6 +24,12 @@ are the same, with these differences in types of BepInEx:
 - `WebOverlayPlugin` itself derives from `BasePlugin` (and so has a public
   `Load()`) instead of `BaseUnityPlugin`. A mod has no reason to call it.
 
+Since 1.16.0 the 5.0 build also has something the 4.1 build does not: pages
+that the game draws itself, without a window. It is an addition with types of
+its own, described in [In-game overlays on SPT 5.0](#in-game-overlays-on-spt-50).
+What the other sections say about an overlay's window, thread or browser
+profile is about window overlays.
+
 What changes is your plugin around the calls:
 
 | | SPT 4.1 | SPT 5.0 |
@@ -177,6 +183,9 @@ hold the shared thread while it runs.
 
 ## The types
 
+`InGameOverlays`, `IInGameOverlay`, `InGameOptions` and `InGameSurface` (SPT 5.0
+only, 1.16.0) are listed in
+[In-game overlays on SPT 5.0](#in-game-overlays-on-spt-50).
 
 `WebOverlays` (static):
 
@@ -1700,3 +1709,614 @@ refusal. What a real click on a download link does, and what the browser shows
 with `AllowDownloads = true` over a HUD, is not measured. A download is not the
 file dialog of `<input type="file">`: that one is in
 [Popups, file inputs and DevTools](#popups-file-inputs-and-devtools-in-an-interactive-hud).
+
+## In-game overlays on SPT 5.0
+
+Arrived in 1.16.0, in the build for SPT 5.0 only. An in-game overlay shows a
+page that is rendered by the browser the game ships (the one behind the game's
+own shop) and drawn by the game itself: over the game's picture, or on an
+object of your own. There is no window. It is an addition:
+`WebOverlays.Create` and window overlays are unchanged, the build for SPT 4.1
+has none of the types below, and no browser of the game is started and nothing
+is drawn with it unless a mod calls `InGameOverlays.Create`.
+
+What you get back is an `IInGameOverlay`, which is an `IWebOverlay`:
+`Navigate`, `LoadHtml`, `Show`, `Hide`, `Toggle`, channels and requests,
+`ExecuteScript`, `UserScripts`, the events, and the page's own
+`window.overlay`. Not all of them behave as they do in a window; read
+[Differences to a window overlay](#differences-to-a-window-overlay) before
+you choose.
+
+The library ships no part of that browser; it uses what is in the game
+folder. Whether a mod may use the game's browser this way is a question of
+that component's licence terms, which the mod author has to judge; the library
+makes no statement about it.
+
+### Window overlay or in-game overlay
+
+| You want | Take |
+|---|---|
+| The page to be part of the game's picture | An in-game overlay. By the way it is drawn it needs no window over the game, so exclusive fullscreen and recordings or streams of the game are what it is for; neither was tried. |
+| The page on an object in the game world, or inside an interface of your own | An in-game overlay with `InGameSurface.Detached`. |
+| The same mod for SPT 4.1 and 5.0 | A window overlay. |
+| `VirtualHosts`, `AcceptCertificates`, DevTools, downloads, or a browser profile apart from the game's | A window overlay. |
+| A window the player moves and resizes, or a see-through HUD that takes clicks | A window overlay. |
+| A navigation you did not allow to be stopped before it happens | A window overlay. |
+| A remote `https` page whose certificate is checked | A window overlay. |
+
+A mod can use both kinds. The in-game engine does not use the WebView2 runtime
+that window overlays need (read from the code). Window overlays next to in-game
+overlays were run once: a click-through HUD and a framed panel were on screen
+together with in-game ones, and after they were closed an in-game panel took a
+real click. By the way they are drawn, a window overlay lies over every in-game
+overlay, whatever its `Order`. What input, close keys and the cursor do while
+both kinds are up was not run.
+
+### Creating one
+
+`InGameOverlays` (static):
+
+| Member | Meaning |
+|---|---|
+| `IsAvailable` | Whether an in-game overlay can be created right now: false before the library has started, while the game quits, when the game's browser is not there, and after the library has given up on that browser until the game is restarted. Asking does not start the browser, and true does not show that the browser will start. |
+| `Create(title, options = null, inGame = null)` | A new `IInGameOverlay`, or null. Any thread. Returns at once; the browser starts over the next frames, and `Ready`, `PageLoaded` or `Failed` say how it went. |
+
+`options` is the same `OverlayOptions` a window takes; `inGame` is an
+`InGameOptions`. `Create` returns null when `IsAvailable` is false, with one
+exception: after the library has given up on the game's browser for the
+session, it returns a handle that raises `Failed` with `EnvironmentFailed` and
+a message that says the game has to be restarted. So on `Failed`, log
+`Failure` and `FailureMessage`, `Dispose()`, and fall back; and dispose in
+your driver's `OnDestroy`. Require the version with
+`[BepInDependency("com.anvil.weboverlay", ">=1.16.0")]`.
+
+The samples show only the calls. A 5.0 plugin gets no Unity messages itself,
+so call them from a driver component of your own, as
+[`examples/spt50/InGamePlugin.cs`](../examples/spt50/InGamePlugin.cs) does;
+that file is a whole plugin with a window as the fallback.
+
+**A panel on a hotkey.** It takes keyboard and mouse while it is shown.
+
+```csharp
+private IInGameOverlay panel;
+
+// From your driver's Update.
+private void UpdatePanel()
+{
+    if (!Input.GetKeyDown(KeyCode.F9))
+        return;
+    if (panel != null)
+    {
+        panel.Toggle();
+        return;
+    }
+    if (!InGameOverlays.IsAvailable)
+        return; // or open a window with WebOverlays.Create
+
+    var created = InGameOverlays.Create("My panel", new OverlayOptions
+    {
+        Width = 900,
+        Height = 600,
+        CloseKeys = new[] { 0x1B, WebOverlayPlugin.VirtualKey(KeyCode.F9) },
+    });
+    if (created == null)
+        return;
+    created.Failed += () =>
+    {
+        Log.LogWarning("panel failed (" + created.Failure + "): " + created.FailureMessage);
+        created.Dispose();
+        if (ReferenceEquals(panel, created))
+            panel = null;
+    };
+    created.LoadHtml("<!doctype html><body style='background:#10110d;color:#d0cdbd'>"
+        + "<h1>Hello</h1><input placeholder='type here'></body>");
+    panel = created;
+}
+```
+
+**A HUD.** `Transparent` on the screen covers the whole picture and never takes
+input.
+
+```csharp
+private IInGameOverlay hud;
+
+private void OpenHud()
+{
+    hud = InGameOverlays.Create("My HUD", new OverlayOptions { Transparent = true });
+    if (hud == null)
+        return;
+    var created = hud;
+    created.Failed += () =>
+    {
+        Log.LogWarning("HUD failed (" + created.Failure + "): " + created.FailureMessage);
+        created.Dispose();
+        if (ReferenceEquals(hud, created))
+            hud = null;
+    };
+    hud.LoadHtml("<!doctype html><body style='margin:0;background:transparent;color:#fff'>"
+        + "<div id='n' style='position:absolute;top:24px;right:24px'></div>"
+        + "<script>overlay.on('ammo', function (v) {"
+        + " document.getElementById('n').textContent = v; });</script></body>");
+    hud.Post("ammo", "30", PostOptions.LatestOnly);
+}
+```
+
+**A detached overlay on an object of your own.** The library draws nothing.
+You put the picture on the object, tell the page where the pointer is, and say
+when the overlay has input.
+
+```csharp
+private IInGameOverlay page;
+private GameObject quad;
+private Material material;
+private bool pressed;
+private float lastX, lastY;
+
+private void OpenPage()
+{
+    page = InGameOverlays.Create("My screen",
+        new OverlayOptions
+        {
+            Width = 1280,
+            Height = 720,
+            CloseKeys = new[] { 0x1B, WebOverlayPlugin.VirtualKey(KeyCode.F10) },
+        },
+        new InGameOptions { Surface = InGameSurface.Detached });
+    if (page == null)
+        return;
+    page.Ready += Dress;
+    page.TextureChanged += Dress;
+    page.Failed += () =>
+    {
+        Log.LogWarning("screen failed: " + page?.FailureMessage);
+        ClosePage();
+    };
+    page.LoadHtml("<!doctype html><body style='background:#10110d;color:#d0cdbd'>"
+        + "<input placeholder='type here'></body>");
+}
+
+// Ready and TextureChanged arrive on the main thread, where CreateMaterial
+// works.
+private void Dress()
+{
+    Camera camera = Camera.main;
+    if (camera == null)
+        return; // open it where there is a world to put it in
+    Material next = page?.CreateMaterial();
+    if (next == null)
+        return;
+    if (quad == null)
+    {
+        quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        // It must not push the player or catch the game's rays.
+        UnityEngine.Object.Destroy(quad.GetComponent<Collider>());
+        Transform view = camera.transform;
+        quad.transform.position = view.position + view.forward;
+        quad.transform.rotation = view.rotation;
+        quad.transform.localScale = new Vector3(0.8f, 0.45f, 1f);
+    }
+    quad.GetComponent<Renderer>().sharedMaterial = next;
+    if (material != null)
+        UnityEngine.Object.Destroy(material);
+    material = next;
+}
+
+// From your driver's Update.
+private void UpdatePage()
+{
+    Camera camera = Camera.main;
+    if (page == null || quad == null || camera == null)
+        return;
+    if (Input.GetKeyDown(KeyCode.F10))
+        page.SetInput(!page.HasInput);
+    if (!page.HasInput)
+    {
+        // The input went away while the button was down: release it.
+        if (pressed)
+        {
+            pressed = false;
+            page.PointerUp(lastX, lastY, 0);
+        }
+        return;
+    }
+
+    // Where the mouse ray meets the quad's plane, in the quad's own space.
+    Vector3 mouse = Input.mousePosition;
+    Ray ray = camera.ViewportPointToRay(
+        new Vector3(mouse.x / Screen.width, mouse.y / Screen.height, 0f));
+    var plane = new Plane(quad.transform.forward, quad.transform.position);
+    bool inside = false;
+    if (plane.Raycast(ray, out float distance))
+    {
+        Vector3 hit = quad.transform.InverseTransformPoint(ray.GetPoint(distance));
+        // The page counts 0 to 1 from its top left corner.
+        float x = hit.x + 0.5f;
+        float y = 0.5f - hit.y;
+        inside = x >= 0f && x <= 1f && y >= 0f && y <= 1f;
+        if (inside)
+        {
+            lastX = x;
+            lastY = y;
+        }
+    }
+    if (inside)
+    {
+        page.PointerMove(lastX, lastY);
+        if (Input.GetMouseButtonDown(0))
+        {
+            pressed = true;
+            page.PointerDown(lastX, lastY, 0);
+        }
+        float wheel = Input.mouseScrollDelta.y;
+        if (wheel != 0f)
+            page.Scroll(lastX, lastY, 0f, -wheel * 100f);
+    }
+    // A press that began on the page is released there, also when the mouse
+    // has left it since.
+    if (pressed && !Input.GetMouseButton(0))
+    {
+        pressed = false;
+        page.PointerUp(lastX, lastY, 0);
+    }
+}
+
+private void ClosePage()
+{
+    page?.Dispose();
+    page = null;
+    pressed = false;
+    if (quad != null)
+        UnityEngine.Object.Destroy(quad);
+    if (material != null)
+        UnityEngine.Object.Destroy(material);
+    quad = null;
+    material = null;
+}
+```
+
+The samples compile against the library; they were not run as written. What
+was seen with a quad in the world in a raid:
+
+- With the material from `CreateMaterial()` the page was upright and readable.
+  The quad is part of the scene: the player's weapon was drawn in front of it,
+  and the game's own image effects lay over it (its blur over part of it).
+- The test plugin found the pointer on the quad itself and called
+  `PointerMove`, `PointerDown`, `PointerUp` and `Scroll`: the click and the
+  wheel steps arrived in the page where they were aimed.
+- A transparent page was see-through (seen with a probe before the library's
+  code was written, as are the next two points).
+- A ray from the camera's position hit the player's own collider first. A mod
+  that finds the pointer with `Physics.Raycast` has to leave that collider out;
+  the sample above asks no collider.
+- On a canvas in the menu, the browser's texture drawn with Unity's default
+  texture coordinates came out upside down, and a `RawImage` with `uvRect` =
+  `(0, 1, 1, -1)` showed it upright but darker than the page's colours. How the
+  colours of `CreateMaterial()` come out on an interface of your own was not
+  tried.
+
+A scene change takes your object with it (and whatever hangs under the camera);
+a mod that keeps the overlay across one builds the object again.
+
+### InGameOptions and InGameSurface
+
+Both arrived in 1.16.0.
+
+| `InGameOptions` | Default | Meaning |
+|---|---|---|
+| `Surface` | `InGameSurface.Screen` | Where the picture goes, see the next table. |
+| `TakeInputWhenShown` | true | A panel takes keyboard and mouse when it is shown and gives them back when it is hidden. With false that is left to `SetInput`. No effect on a HUD or a detached overlay. |
+| `Order` | 0 | The place among the in-game overlays on the screen: a higher number is drawn over a lower one. Within one number HUDs are below panels, otherwise the later created is over the earlier, and a panel that takes input or is clicked moves in front of the other panels with the same number. |
+
+| Surface | Who draws | Page size | Input |
+|---|---|---|---|
+| `InGameSurface.Screen`, `Transparent` false: a **panel** | The library, over the game's picture, centred unless `SetBounds` places it | `Width` x `Height`; 0 means 80% of the picture's width and 85% of its height | With `TakeInputWhenShown` or `SetInput` |
+| `InGameSurface.Screen`, `Transparent` true: a **HUD** | The library, over the whole picture | The game's picture; `Width`, `Height` and `SetBounds` do nothing | Never |
+| `InGameSurface.Detached` | Nobody but you: `Texture` or `CreateMaterial()` | `Width` x `Height`; 0 means 1280 and 720 | With `SetInput` only |
+
+Sizes are kept between 16 and 4096 pixels. There is no frame and no title bar
+in any of them.
+
+### IInGameOverlay
+
+It is an `IWebOverlay` and adds these, all since 1.16.0:
+
+| Member | Meaning |
+|---|---|
+| `Texture` | The page's picture, a `Texture2D`; null until `Ready`, and after a failure or `Dispose`. The library owns it: do not destroy it. Main thread only. |
+| `CreateMaterial()` | A new material that shows the page the right way up; null until `Ready`. You own it and destroy it. Main thread only. |
+| `TextureChanged` | The texture object was replaced, which a change of size can do; a material made before keeps the old one. In the one resize that was looked at the object stayed, and the event was never seen raised. |
+| `HasInput` | Whether this overlay holds keyboard and mouse right now. |
+| `SetInput(on)` | Take them or give them back. No effect on a HUD. While the overlay is hidden or not ready the wish is kept and applies once it shows; `Hide`, a failure and a close key take the wish back. |
+| `InputChanged` | `HasInput` changed, with the new value. Not raised by `Dispose`. |
+| `PointerMove(x, y)` | Where the pointer is. `x` and `y` run from 0 to 1 over the page, origin top left. |
+| `PointerDown(x, y, button)`, `PointerUp(x, y, button)` | Button 0 is the left one, 1 the right one, 2 the middle one. |
+| `Scroll(x, y, deltaX, deltaY)` | The wheel at that point. Deltas in page pixels, positive `deltaY` scrolls down. Only the vertical axis was measured: three calls of 120 scrolled a list by 360 pixels in one run. |
+| `SendKey(key)` | One key press: a single character, or a name as `KeyboardEvent.key` has it (`Enter`, `Backspace`, `Tab`, `ArrowLeft`). For keys the mod makes up itself; typed keys arrive without it. In one run `"a"` typed `a`, `"B"` typed a capital `B` while the page's key event reported `b`, and `"Backspace"` removed a character. |
+
+The pointer members and `SendKey` are meant for detached overlays. On the
+screen the library feeds mouse and keyboard itself.
+
+### Threading and events
+
+- `Texture` and `CreateMaterial()` are for the game's main thread. Off it they
+  return null, with one warning.
+- Every other member may be called from any thread and returns at once. The
+  work is done later on the game's main thread, never inside the call: do not
+  expect `IsVisible` or `HasInput` to have changed when `Show()` or
+  `SetInput(true)` returns. Use `VisibilityChanged`, `InputChanged` or
+  `Show(completed)`.
+- Events arrive on the game's main thread, so a handler may touch Unity
+  objects. That holds for the default `OverlayThread` as well as for
+  `MainThread`; `DispatchOnMainThread` changes nothing here. With `Manual` they
+  wait for your `PumpEvents()`. A `Ready` or `Failed` subscribed after the fact
+  arrives later in the same way, never inside the `+=`.
+- `OnRequest` handlers and the answers of `Request`, `ExecuteScript` and
+  `Show(completed)` arrive on the game's main thread too, also under the
+  default dispatch (with `Manual` they wait for `PumpEvents()`). A handler
+  written for a window overlay that reads a file would hold up the game's frame
+  here.
+- Such a handler runs inside the library's frame, so keep it short.
+- The command queue is the in-game engine's own, apart from the window
+  overlays': 1,024 waiting commands per overlay, 4,096 in all. Past that a
+  command is dropped with a warning, and `TryPost` answers false. `Hide()`,
+  `Dispose()`, `SetInput(false)`, `PointerUp` and answers are not refused.
+
+### Input
+
+A HUD never takes input. A panel takes it when shown (`TakeInputWhenShown`) or
+through `SetInput`; a detached overlay only through `SetInput`. It has it while
+the wish is set, the overlay is ready and visible, and, for a panel, no shape
+without area parks it.
+
+- **While any in-game overlay has input** the game's own controls are held back
+  (commands that end something already begun still go through), the cursor is
+  free, and clicks beside a panel do not reach the game's interface: an
+  invisible layer over the whole picture takes them. Measured in the menu, in a
+  raid and on the raid end screen.
+- **Unity's `Input` is not held back.** Your plugin, and every other plugin that
+  polls keys, still sees what is typed into the page. That is why a mod's
+  hotkey works while its panel is open, and why a hotkey that is a letter
+  would fire while the player types.
+- **A panel without input** takes neither clicks nor keys: the mouse goes to
+  what is under it, and its close keys do nothing (the case in the last point
+  of this list is different).
+- **Close keys** (`CloseKeys`, Escape by default) act while the overlay is the
+  top holder of input. They hide a panel; on a detached overlay they only give
+  the input back. The game did not see that key press in the test: the
+  inventory did not open and the menu stayed. A key that types a character (a
+  letter, digit, space, punctuation) counts only with Ctrl or Alt held, and not
+  while AltGr is held, so typing does not close the page. Any other key counts
+  by itself. If none of your close keys can count on its own, Escape is added,
+  with a warning.
+- **A hotkey that is also a close key.** A `Show`, `Toggle` or `SetInput(true)`
+  made in the frame in which that key closed the overlay is ignored (a
+  `Show(completed)` answers `Superseded`), so one press closes and the next
+  opens. Seen with F7 and `Toggle`. Listing the hotkey is also worth it because
+  the game gets its controls back only after the close keys have been let go,
+  or after two seconds.
+- **Several overlays with input** form a stack. Typing goes to the top one, a
+  click on a lower panel makes it the top, and a close key acts on the top
+  only. When the top one closes, the next gets the keyboard once no key is held
+  any more (it waits two seconds at most). A click does not lift a panel over
+  one with a higher `Order`, although the typing then goes to the clicked one.
+- **A detached overlay with input** gets the keyboard through the browser's own
+  keyboard listener; the pointer is yours to feed. If the input goes away while
+  a mouse button is down on the page, send the `PointerUp` yourself, as the
+  sample does. The invisible layer (canvas
+  sorting order 29000) also covers an interface of your own below that order:
+  give a canvas that must stay clickable a higher one.
+- **The wheel over a panel**: one notch scrolled 104 page pixels. A drag
+  reaches the page and does not scroll it.
+- **When the game's controls cannot be held back** (a game update changed what
+  the library uses), the panel is shown, takes no input, and its close keys
+  still hide it, with a warning. This was not provoked in the game.
+
+### Differences to a window overlay
+
+**Options that have no meaning here** and are accepted and ignored: `Frame`,
+`MinWidth`, `MinHeight`, `ContextMenu`, `RememberBounds`, `PersistenceKey`,
+`FreeCursorWhileShown`, `ClickThroughWhenUnfocused`,
+`ClickThroughWhileGameHoldsMouse` and `RecoverStuckCursor`. `DevTools` is
+ignored with one Info line; `AllowDownloads` and `Interactive` are ignored with
+a warning each (the engine refuses downloads in any case, see below, and a HUD
+never takes input, so use a panel for a page the player clicks).
+
+**Options that make the overlay fail:** `VirtualHosts` (`Failed` with
+`VirtualHostFailed`; serve the files from a local server, use `LoadHtml`, or
+use a window overlay) and `AcceptCertificates` (`Failed` with
+`AcceptCertificatesInvalid`). Both failures were seen in the game.
+
+**Options that work:** `Width`, `Height`, `Transparent`, `Opacity` (0.15 to 1,
+for overlays on the screen; 0.5 on a panel was seen half see-through, and on a
+detached overlay the material is yours), `StartHidden`, `CloseKeys`,
+`AllowedOrigins`, `UserScripts`, `InjectTheme` (the page read the theme's
+colour in the game), `Dispatch`. `Transparent` on the screen always makes a
+HUD: there is no see-through panel.
+
+**Members without effect or with less of it:**
+
+- `OpenDevTools()` does nothing but one Info line, `SetClickThrough` does
+  nothing, and `KeyPressed` is never raised.
+- `SetShape` does not cut anything out. Only a shape without any area acts: it
+  takes a panel or HUD off the screen (and a panel gives its input back until
+  the shape has area again; such an overlay takes no pointer). Another shape
+  is ignored with one Info line.
+- The page's `overlay.beginMove()` and `beginResize()` answer `'refused'`, with
+  one warning (seen in the game). Place a panel with `SetBounds`.
+- `SetBounds` places and sizes a panel, sizes the page of a detached overlay
+  and does nothing to a HUD. It holds for the life of the overlay and is not
+  saved for the next game session.
+- `Dispose()` raises nothing: no `Closed`, `VisibilityChanged` or
+  `InputChanged`, where a window overlay raises `Closed` and
+  `VisibilityChanged(false)` for a visible overlay under the default dispatch.
+  Requests, script results and visibility answers that are still owed are
+  given.
+
+**There is no** DevTools and no popup: a page that asks for a new window gets
+none, with one warning.
+
+**Dialogs.** In one run `alert` returned at once, `confirm` returned false,
+`prompt` returned null and nothing was shown. A click on a file input gave the
+page the input's `cancel` event, and no file dialog appeared.
+
+**Downloads.** The engine asks the game's browser to refuse every download. The
+browser's own download switch was not enough: with it alone, a link with a
+`download` attribute wrote a file into the Windows user's Downloads folder.
+With the additional order in the current engine, five tries in one session
+wrote no file: links with a `download` attribute to a `data:` address (from a
+panel and from a HUD), to a `blob:` address and to the page's own local `https`
+address, and a frame sent to a `data:` address (that last one was never seen
+writing a file without the order). Not measured: a download started by a
+server's answer, whether the order also reaches the game's own shop pages while
+an in-game overlay lives (the shop opened and showed its content), and whether
+the browser drops it when another view closes (the library repeats it every two
+seconds). The library logs nothing when a download is refused. If the browser
+does not take the order at all, a warning says so.
+
+**Permissions, passwords, autofill.** A window overlay denies permission
+requests and switches password saving and autofill off. The in-game engine sets
+none of these. One run saw this: on a local `https` page, geolocation, camera,
+microphone, notifications and clipboard reading read `prompt` and clipboard
+writing `granted`; a microphone request was refused, a geolocation request had
+neither succeeded nor failed after 13 s, and no prompt was on the screen. A page
+loaded with `LoadHtml` read `denied` for all six. Password saving and autofill
+were not looked at.
+
+**Certificates.** SPT switches certificate checking off for the game's browser
+when the shop is first opened, for the whole browser and for the rest of the
+session. The browser's start-up settings can only be set before its process
+starts, and the shop would stop working otherwise, so the library runs that
+one-time step of SPT early, before the first in-game overlay, and says so in
+one Info line. An in-game overlay therefore cannot tell a genuine remote
+`https` page from a forged one:
+
+- `Navigate` to an `https` address that is not on this machine (`127.0.0.1`,
+  `localhost`, `[::1]`) is refused unless its origin is in `AllowedOrigins`.
+  Refused as the first target it is `Failed` with `ViewFailed`.
+- That refusal covers the page's own address only. Scripts, styles, images,
+  requests, frames and redirects that a page takes from a remote `https`
+  address are neither filtered nor checked, listed or not: do not load any from
+  another machine. A listed remote `https` origin is worth no more than plain
+  `http`.
+- An `https` server on this machine, such as SPT's with its self-signed
+  certificate, loads with no option (SPT's own page at `127.0.0.1` loaded in one
+  run). Nothing pins it: whatever answers on that port is trusted.
+
+**The shop step.** When a browser process of the game already runs, the library
+does not run that step; if SPT has not run it either, one warning per game
+session says so. When SPT's step is not what the library knows, or throws when
+the library runs it, the overlay is `Failed` with `EnvironmentFailed` and a
+message that says what to do, mostly to open the shop once and create the
+overlay again. These error paths were run outside the game only.
+
+**One browser profile** for all in-game overlays and the game's shop: cookies,
+local storage and cache are shared among them. Window overlays keep their own,
+separate profiles. Use a port of your own for a local server, and store nothing
+there that another mod must not read.
+
+**A navigation cannot be stopped in this browser.** A window overlay refuses a
+navigation that is not allowed and the page stays. It also holds frames to the
+allow-list; an in-game overlay does not, so a frame goes wherever the page
+sends it. For the page itself, the library shuts the new document out once the
+browser reports it (takes nothing from it, sends nothing to it), logs a warning
+that names the address, and loads your page again.
+
+- The foreign document is on screen for the frames in between: about 50 ms in
+  the test, and 0.3 s for a second navigation to the same address, for which
+  the browser reports no address. A send or script made before the report
+  arrives can still reach it.
+- A user script without `Origins` is registered for every new document, so it
+  runs in such a document too. Put no secrets in one.
+- When your page is left three times within ten seconds, the third time ends
+  in a blank page and a warning, until you call `Navigate` or `LoadHtml`.
+  `Failed` is not raised. Going to a document that does not load counts too.
+- A page can make this browser report an address it never
+  went to. For a loaded page the library acts on a reported address only
+  together with a navigation the browser also reported, and otherwise ignores
+  it with a warning.
+- Another document of your own origin that the page loads by itself (a link,
+  `location.reload()`) is accepted when the library's page script reports in
+  from it. A document that never reports in gets nothing sent and no
+  `PageLoaded`, with a warning.
+
+**Pages and scripts:**
+
+- `LoadHtml` takes at most 1,400,000 characters; more is refused with a
+  warning. Serve a large page from a local server.
+- `ExecuteScript(script, result)`: a script that throws answers the text
+  `"null"`. The answer is null (no text) when the page's
+  Content-Security-Policy forbids `eval` (the script then runs once, with one
+  warning), when the document was replaced, after 10 seconds, when the call
+  failed or when the overlay was disposed.
+- Where `eval` is allowed, a script run for its result runs inside an `eval`,
+  so its top-level `let`, `const` and `class` do not become globals of the page
+  (`var` and function declarations do). Where the policy refuses `eval`, the
+  script runs unwrapped.
+- A frame of the page gets no `window.overlay`; in a window it gets its own,
+  although what it sends does not arrive there either.
+- A hidden overlay's page reports `document.visibilityState` as `hidden` and
+  runs no animation frames. A plain `overlay.on(channel, fn)` handler went on
+  getting every message in one run; a handler registered with
+  `{ latest: true }` waits for an animation frame and got none until `Show()`;
+  timers ran about once a second. The texture of a hidden detached overlay is
+  not updated; hide your object yourself.
+- The library's test pages reported 59 to 61 animation frames per second, with
+  the game at about 120 frames per second in the menu and at about 200 in a
+  raid, so a HUD's animation steps at about half the game's rate or less in
+  those two cases; how far its picture lags behind the game was not measured.
+- Retained values and buffered sends are kept across a reload of the same
+  target and dropped when you load another one, as in a window.
+- `Navigate` to the loaded address with only the part after `#` changed moves
+  inside the document, without `PageLoaded`; the very same address again
+  reloads it.
+- A load the browser never starts is reported after 10 seconds as a failed
+  load, with a warning.
+
+**Failures.** `Failure` is `EnvironmentFailed` (no browser, or the shop step
+above did not go through), `ViewFailed` (this overlay could not be built, or a refused
+first address), `VirtualHostFailed`, `AcceptCertificatesInvalid`,
+`RendererCrashed` or `Unknown` (the overlay's per-frame work kept failing). A
+page process that ends is answered by loading the page again, twice at most,
+then `RendererCrashed`; that was not run in the game. The library gives up on
+the browser for the session only when creating a browser view fails; a part
+missing in a later call costs that call, with one warning. `Transparency` is
+`Composition` for a `Transparent` overlay and `None` otherwise.
+
+### What it costs
+
+Frame times in a Factory raid, in windows of 5 s. Each row is one reading:
+
+| | Frame time |
+|---|---|
+| First session: no HUD | 5.2 ms (190.9 fps) |
+| First session: a full-screen HUD, one message per frame | 5.4 ms (185.2 fps) |
+| A later raid: no overlay visible | 5.5 ms (182 fps) |
+| The same raid: a full-screen HUD that is not fed | 5.5 ms (181.9 fps) |
+| The same raid: that HUD, one message per frame | 5.78 ms (172.9 fps) |
+| Last session: a fed HUD, a detached quad and a hidden panel | mean 4.9 ms (203 fps), 95th percentile 5.1 ms, slowest 5.6 ms; no reading without overlays |
+
+In the first build of the engine, the first panel of a session was `Ready` 37
+frames after `Create` (about 0.35 s), later ones after 18 frames. What a panel
+or a detached overlay alone costs per frame, and what any of them costs in
+memory, was not measured.
+
+### What was not tested
+
+The measurements in this chapter were made on one machine (SPT 5.0.0,
+borderless fullscreen at 1920x1080, display scaling 100 %, one monitor) with no
+other mod, most of them once. Some come from a probe that ran before the
+library's code was written; the others from five sessions in the game with the
+library and its test plugin, the first three with builds up to the engine as
+first committed, the last two with later builds (the download order only in the
+fifth). What carries no figure and no "seen" or "measured" may be stated from
+the code alone.
+
+Not tested: exclusive fullscreen, recording or streaming, other resolutions and
+display scaling, more than one monitor, any other mod next to it, multiplayer
+setups, a renderer crash, AltGr with close keys, a failed input lock,
+`EventDispatch.Manual`, `TextureChanged` ever being raised, downloads started by
+a server's answer, camera and notification requests, whether the download order
+also reaches the game's own shop pages, whether the browser drops it when
+another view closes, and whether a browser process stays behind after the game
+quits (in the quits with in-game overlays alive the game itself was gone within
+5 s). The full record is in [INTERNALS.md](INTERNALS.md).

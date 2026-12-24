@@ -39,7 +39,7 @@ on top.
   Keys always go to the game, so anything the player types belongs in a
   window, not a HUD. A HUD never holds the foreground, so `FreeCursorWhileShown`
   does nothing for it and a modal HUD asks the game for the cursor itself and
-  blocks the game's input itself (the library has no game references) and
+  blocks the game's input itself (for window overlays the library has no game references) and
   releases both on `Failed`, `Closed` and at raid end - see the recipe "A modal
   interactive HUD" in `docs/RECIPES.md`.
 - Require 1.13.0 and use these instead of building them yourself: let the mouse
@@ -126,6 +126,14 @@ on top.
   `SemanticVersioning.Version`. Copy
   [`examples/spt50/WebOverlayGate.cs`](examples/spt50/WebOverlayGate.cs); the
   rules are in `docs/SOFT-DEPENDENCY.md`.
+- A page that the game draws itself, over its own picture or on an object of
+  the mod's own, instead of in a window, is `InGameOverlays.Create`. Arrived
+  in 1.16.0, on SPT 5.0 only. It differs from a window overlay in ways a mod
+  has to know before choosing it: read
+  [In-game overlays on SPT 5.0](docs/API.md#in-game-overlays-on-spt-50)
+  first, start from
+  [`examples/spt50/InGamePlugin.cs`](examples/spt50/InGamePlugin.cs), and
+  require `">=1.16.0"`.
 - More in [On SPT 5.0](docs/API.md#on-spt-50).
 
 ## Never do this

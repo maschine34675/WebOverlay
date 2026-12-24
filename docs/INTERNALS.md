@@ -624,8 +624,10 @@ abort are about the 4.1 build.
   they need no game folder to build. What differs sits behind `#if SPT50` in the
   shared files, or in a small file that exists only in a 5.0 folder
   (`Platform.cs`, `WebOverlayDriver.cs`, `DemoDriver.cs`,
-  `GameTestMessages.cs`). Assembly name, namespace, plugin GUID and public API
-  are the same in both builds.
+  `GameTestMessages.cs`). The [in-game engine](#the-in-game-engine-spt-50) is a
+  folder that only the 5.0 build compiles. Assembly name, namespace and plugin
+  GUID are the same in both builds, and so is the public API apart from that
+  engine's types.
 - **A component forwards Unity's messages.** Under BepInEx 6 on IL2CPP the
   plugin class is a `BasePlugin`, a plain object that Unity sends no messages.
   `Load` adds `WebOverlayDriver`, a `MonoBehaviour` that hands `Update`,
@@ -671,6 +673,365 @@ abort are about the 4.1 build.
   `EventDispatch.Manual`. After `Dispose`, the pending answers of a `Manual`
   handle are delivered on the library's thread in both builds, which on 5.0 is
   the unattached one.
+
+### The in-game engine (SPT 5.0)
+
+`InGameOverlays.Create` shows a page that is rendered by the browser the game
+ships and drawn by the game, on screen or on an object of the mod's own. There
+is no window. Arrived in 1.16.0, in the 5.0 build only. What the rest of this
+part says about windows, WebView2 and the library's own thread does not apply
+to it. The measurements it rests on are listed under
+[The in-game engine, before its code was written](#the-in-game-engine-before-its-code-was-written)
+and [The in-game engine, in the running game](#the-in-game-engine-in-the-running-game).
+
+#### Why there is a second engine
+
+- **A window is not part of the game's picture.** A page the game draws is:
+  it can be put on an object in the game world, and it is meant to go
+  wherever the picture goes. It is also meant to be there in exclusive
+  fullscreen, where the window engine refuses to show a window, and in
+  recordings of the game; neither was tested.
+- **It is an addition.** `WebOverlays.Create` and the window engine are as
+  before. The two share the `IWebOverlay` contract, the options, the channel
+  envelopes, the page shim (`ChannelProtocol`) and the log. No browser view,
+  canvas or input node is made until a mod creates an in-game overlay; until
+  then the engine's frame finds nothing to do. The 4.1 build has none of it.
+- **The library ships no part of that browser.** It uses what is in the game
+  folder.
+
+#### The files
+
+All of it is in `WebOverlay50/InGame/`. Outside that folder,
+`WebOverlayDriver.cs` calls its frame and its shutdown.
+
+| File | What it holds |
+|---|---|
+| `InGameApi.cs` | the public types: `InGameSurface`, `InGameOptions`, `IInGameOverlay` |
+| `InGameOverlays.cs` | the public factory, and the private copy of the options |
+| `InGameOverlayHandle.cs` | what a consumer holds: where handlers run, latched events, answers given once |
+| `InGameHost.cs` | the command queue, the frame, `IsAvailable`, SPT's shop setup |
+| `InGameView.cs` | one overlay's state: start-up, load state, navigation, messaging, visibility, input |
+| `InGameBrowser.cs` | one view of the game's browser, and its events as plain managed ones |
+| `InGameScreen.cs` | the library's canvas, one item per overlay, the click blocker |
+| `InGameInput.cs` | which overlay has input, the lock on the game's controls, keys |
+| `InGameScripts.cs` | the scripts that run in the page; text work only |
+
+- **Browser types and game types stay in their own files.** Types of the
+  browser's interop assembly are named in `InGameBrowser.cs` and
+  `InGameScreen.cs` only, types of the game (`EFT.*`) in `InGameInput.cs`
+  only. Both sets are generated from the installed game and can change with a
+  game update. A type or member that is missing throws when the method naming
+  it is compiled, which is at the call of that method, so a `try` inside it
+  never runs. Calls that could meet such a type therefore go through methods
+  that are not inlined, or through lambdas, with the `try` in the caller, and
+  `InGameHost` names none of them, so that it loads when the browser's assembly
+  is missing. The intent is that a failure costs one part and not the rest:
+  without the assembly `IsAvailable` is false; when creating a browser view
+  fails because a part of the browser is missing, the engine gives up for the
+  session and its overlays fail with `EnvironmentFailed`, window overlays
+  untouched; a part missing in a later call costs that call, with one warning;
+  with the game's input types changed a panel is still shown, takes no
+  keyboard and mouse, and its close keys still hide it. This is how the code is
+  arranged. None of these failures was provoked in the game.
+- **SPT is reached by reflection, and nothing is patched.** There is no
+  reference to an SPT assembly and no Harmony patch.
+
+#### One thread and one queue
+
+- **Everything that touches Unity, the game or the browser runs on the game's
+  main thread.** The driver component calls `InGameHost.Tick` from `Update`
+  and `LateTick` from `LateUpdate`. The library's own thread has no part in
+  it; it is not attached to the game's runtime.
+- **A consumer's call never runs inline,** also not from the main thread: it
+  is queued, so a call made inside an event handler cannot re-enter the view
+  that raised the event. `Tick` drains what was waiting when it began, so a
+  command that posts another one cannot hold the frame. `LateTick` drains once
+  more, so that a call from a plugin whose `Update` ran after the driver's
+  still reaches the browser in the same frame.
+- **The queue is bounded like the window engine's:** 4,096 droppable commands
+  in all and 1,024 per overlay. Obligations are never refused and count
+  against neither: `Dispose`, `Hide` without a completion, `SetInput(false)`,
+  `PointerUp`, and the answers owed to callers and to the page. A `Hide` with
+  a completion is droppable and answers `QueueRefused`. The two numbers are
+  taken over from the window engine and were not measured here.
+- **Events arrive on the game's main thread** under `OverlayThread`, the
+  default, and under `MainThread` alike; `Manual` queues them for
+  `PumpEvents`. After `Dispose` no event is raised (a window overlay still
+  raises `Closed` and `VisibilityChanged` for a visible one under the default);
+  answers still owed are given once.
+- **Nothing is awaited.** The start-up tasks of the browser and of its canvas
+  component are looked at once per frame.
+- **An overlay whose frame throws 30 times in a row is failed.** The number is
+  a choice, not a measurement.
+
+#### The life of an overlay
+
+| State | What happens | Deadline |
+|---|---|---|
+| `New` | options checked, SPT's shop setup, browser view made | - |
+| `Starting` | the view starts; then transparent background, popups, downloads and the browser's dialogs off | 90 s, then `ViewFailed` |
+| `Warming` | a first load of `about:blank` | 10 s, then on anyway |
+| `Registering` | the page scripts are registered; two frames pass | - |
+| `Proving` | `about:blank` again, waiting for the page script to report in | 2 s after the load, 10 s in all; then on without channels (`ChannelsFailed`) |
+| `Attaching` | screen overlays only: the screen item starts | 10 s, then `ViewFailed` |
+| `Ready` | the recorded target is loaded, a parked `Show` is applied or superseded, `Ready` is raised | - |
+| `Failed`, `Closed` | the end | - |
+
+- **Failing is one path.** Input is given back, the screen item destroyed,
+  `Closed` and `VisibilityChanged(false)` raised if the overlay was visible,
+  every outstanding answer settled, the browser view disposed, then `Failed`.
+  `VirtualHosts` and `AcceptCertificates` fail an overlay at `New`: the engine
+  does not apply them.
+- **The view keeps its own load state,** because this browser's load events
+  carry no id. The same target again is a reload and keeps buffered sends and
+  retained values; another target drops both when its load starts, as in the
+  window engine. A load the browser has not started after 10 s is reported as
+  failed.
+- **A view disposed while it is still starting** is closed when its start-up
+  is over, after 120 s at the latest.
+- **A renderer that ends** is answered by loading the page again, twice in an
+  overlay's life; after that the overlay fails with `RendererCrashed`. Not
+  measured.
+- **At the quit the library disposes no browser view itself.** The canvas and
+  the input node are removed and the queue forgotten. The browser's canvas
+  component disposes the view inside it when it is destroyed (read from the
+  component, not watched at a quit), so a screen overlay's view can go with
+  the canvas; the browser's processes are left to the game. Whether one stays
+  behind was not measured.
+
+#### The page side
+
+- **The scripts are registered through the browser's DevTools channel, after
+  a first blank load.** The browser's own page-load scripts run after the
+  page's, which is too late for `window.overlay`. A DevTools registration on a
+  new view missed its first document; with a blank load before it, the next
+  document had it (measured). The channel sends no reply, so the `Proving`
+  step is what shows that the registration took.
+- **The core script gives the page the bridge the window engine's shim
+  expects.** It defines `window.chrome.webview` over the browser's own message
+  object (`window.vuplex.postMessage` out, the `vuplexmessage` event in, and
+  the `vuplexready` event for a document in which the object comes later), then
+  runs the library's unchanged shim, defines the runner for script results and
+  says hello. It runs only in the top frame of an inline document (`data:`,
+  `about:`) or of an allowed origin. A foreign document and every frame get no
+  bridge and no `window.overlay`. When the mod navigates to a new origin, a
+  new copy with the longer list is registered and the load waits two frames;
+  older copies stay and do nothing there.
+- **A token stands in for the sender.** A message of this browser names no
+  sender. Each overlay has a random token of 32 hex digits, held in a closure
+  of the core script, which puts it in front of every message; the host drops
+  what does not start with it. The post function is taken the first time the
+  script sees it, so that a page replacing it later is not handed the token.
+- **The hello names the document:** `inline`, or its origin. A document
+  becomes ready on the finished load plus a hello that fits the target. A
+  document whose hello names another allowed origin gets nothing, and buffered
+  sends are dropped. Another document of the target's origin that the page
+  loads by itself (a link, `location.reload()`) is accepted by its hello.
+  Without a hello for 2 s, a document the view loaded itself is taken as ready
+  with a warning (from an address, after a look at where the browser is); one
+  the page went to on its own gets nothing and no `PageLoaded`.
+- **The browser's address property does not decide which document is
+  loaded.** It reports nothing for a first `LoadHtml` (measured), after markup
+  it can keep the address from before (read from what the first session
+  showed), and a page can make the browser report an address it never went to
+  (measured). It is asked only where no hello came, and for moves to a
+  fragment.
+- **A script with a result is wrapped.** This browser returns a plain string
+  conversion, not JSON (measured), so the runner evaluates the script and
+  hands back its JSON text. Where the page's policy forbids `eval`, the script
+  is run without the wrapper (the refused attempt ran none of it), so that its
+  effects happen, the answer is null and one warning says why.
+- **User scripts** are registered one each, with the window engine's limits,
+  origin and frame rules, so a syntax error stops only its own script. One
+  difference: a script without `Origins` is registered as it is, so it also
+  runs in a foreign document for as long as that one is there.
+- **The library sets nothing for permission requests, password saving or
+  autofill** here, where the window engine denies the requests and switches the
+  other two off. One run saw, from a page at a local `https` address,
+  geolocation, camera, microphone, notifications and clipboard-read read as
+  `prompt` and clipboard-write as `granted`, a microphone request refused with
+  `NotAllowedError`, a geolocation request unanswered after 13 s and no prompt
+  on screen; from markup (a `data:` address) all six read `denied`.
+
+#### Navigation: there is no veto
+
+- **This browser cannot be told to refuse a navigation,** and stopping one
+  after the fact did not work (measured). So the engine shuts the new document
+  out instead: nothing is taken from it or sent to it, one warning names the
+  address, and the mod's target is loaded again in the next frame. Three such
+  returns within ten seconds end in a blank page until the mod calls
+  `Navigate` or `LoadHtml`; `Failed` is not raised. Allowed are the origins the
+  mod has navigated to and `AllowedOrigins`, and for a markup target `data:`
+  and `about:`.
+- **The foreign document is on screen for the frames in between,** and a send
+  or script issued in the instant of the navigation can still reach it.
+- **A reported address is weighed before it is acted on,** because a page can
+  make one up. It counts at once while the current document is not ready yet,
+  or within half a second of a load start. For a ready document without one it
+  waits half a second for a start and is then ignored with a warning. A second
+  navigation to the same foreign address brought no report at all (measured),
+  so a document that the page went to on its own and that has said no hello is
+  also asked for its address after 250 ms.
+- **A move to a fragment** of the loaded address stays inside the document.
+  The very same address with its fragment is reloaded instead.
+- **`https` to another machine needs `AllowedOrigins`.** With SPT this browser
+  does not check certificates (see
+  [SPT's shop setup, run early](#spts-shop-setup-run-early)), so a `Navigate`
+  to a remote `https` address is refused unless its origin is listed; refused
+  as the first target it fails the overlay with `ViewFailed`, so that a mod's
+  fallback runs. This is a decision. It covers the page's own address only:
+  what a page pulls from a remote `https` address (scripts, styles, images,
+  requests, frames, redirects) is neither filtered nor checked. A page at a
+  local `https` address loads: the SPT server's own page at `127.0.0.1` was
+  shown, with `window.isSecureContext` true and `window.overlay` there.
+- **Markup is limited to 1,400,000 characters,** because it travels as a
+  `data:` address. The limit is a choice; 308,333 characters were loaded in
+  the game, and where the browser itself would stop was not measured.
+
+#### Downloads
+
+- **The browser's own switch was not enough.** When a view has started, the
+  library calls the browser's download switch (`SetDownloadsEnabled(false)`).
+  With that alone, a link with a `download` attribute and a `data:` address,
+  clicked by script, wrote its file into the Windows user's Downloads folder
+  (the fourth session, one run). The call had not failed.
+- **So the browser is also told over the DevTools channel:**
+  `Page.setDownloadBehavior` with `behavior: deny`. `registerBundle` sends it
+  after `Page.enable` and before the page scripts, and `keepDownloadsDenied`
+  sends it again every two seconds while the view lives. The setting belongs to
+  the browser, not to the view; the repeat is there in case the browser drops
+  it when another view's channel closes, and that need is not shown. A send
+  that fails is warned about, and the repeat stops. `AllowDownloads = true` is
+  answered with a warning and changes nothing.
+- **What was seen with it** (the fifth session): five tries wrote no file. A
+  link to a `data:` address, the script that had written a file in the session
+  before; a link to a `blob:` address; a frame pointed at a
+  `data:application/octet-stream` address, which was never seen writing a file
+  without the block; the first script again from a HUD after a second panel had
+  been created and disposed; and a `download` link to the own address of a page
+  at a local `https` address. The block logs nothing when it refuses. The
+  game's shop opened with its content with the block active.
+- **Not measured:** a download started by a server's answer, whether the block
+  also reaches the shop's own pages while an in-game overlay lives, and whether
+  the browser drops it when another view's channel closes.
+
+#### Input
+
+- **A wish and a state.** `SetInput` and `TakeInputWhenShown` record a wish.
+  An overlay holds input only while the wish is set and it is ready and
+  visible; a panel also only while no empty shape parks it. A HUD never does.
+- **The game is held back by a node on its input tree.** All of the game's
+  input goes through one tree, which asks its children from the end of its
+  list, and the player registers with low priority (read in the game's
+  client). `InGameInputNode`, a class injected into the game's runtime, is
+  kept at that end and put back when a raid starting or ending has moved it.
+  It blocks every command except those that end something already begun, so
+  that a key held at that moment does not stay pressed in the game, empties
+  the axes and asks for a free cursor. The game's event system for its
+  interface is switched on under a flag of the library's own (64; the game
+  uses 1 and 2), because in a raid there is none without it (measured), and a
+  click would not reach the page.
+- **Overlays with input form a stack** (`InGameFocus`). The first one engages
+  the lock and the last one releases it. The top one has the keyboard and the
+  close keys; a click on a lower panel makes it the top.
+- **The release is deferred** to a later frame, and after a close key, `Hide`
+  or `SetInput(false)` until no close key is held, plus a frame (2 s at most).
+  It was added so that the press that closes a panel does not reach the game
+  as well.
+- **The keyboard is handed over late.** After the top changes, the next one
+  gets it once no key or mouse button is held, plus one frame (2 s at most).
+  The wait was added after the panel below had received the closing Escape as
+  a keydown, and the extra frame after it had still received the release.
+- **The browser types to the canvas component that was clicked last,** so the
+  library points it at a panel that was opened or raised by a key, and clears
+  it when that panel gives the keyboard up. The clearing was added after the
+  Escape that closed a panel had reached a page one frame later (measured);
+  that the leftover focus was the cause was not shown.
+- **Close keys are read from Unity by the library,** first thing in an
+  overlay's frame. A key that types a character counts only with Ctrl or Alt
+  held, not with AltGr; if none of the listed keys can close on its own, Escape
+  is added. A press does not count in the frame the overlay took input or
+  became the top, and `Show`, `Toggle` or `SetInput(true)` from the frame in
+  which a close key closed the overlay is ignored, so that one key can be a
+  mod's toggle and a close key.
+- **A detached overlay** gets its pointer from the mod, its keyboard from the
+  browser's own keyboard listener while it has input, and the click blocker so
+  that the game's interface is not clicked underneath.
+
+#### The picture on the screen
+
+- **One canvas for all of it,** kept across scenes: screen space overlay, no
+  scaler, so that one unit is one pixel, and sorting order 29000. With that
+  order a panel was drawn over the menu, in a raid and over the shop, and a
+  click beside it did not reach the game's menu bar (measured).
+- **Each screen overlay is one item,** drawn by the browser's own canvas
+  component (`CanvasWebViewPrefab`) around the view. A plain `RawImage` showed
+  the page upside down or too dark and passed no pointer on (measured); the
+  component showed it upright and in the page's colours, and passed clicks and
+  keys on. It is told to let a drag reach the page, to keep page messages out of
+  the log, and to scroll 100/12 times as far per notch.
+- **The item is never deactivated,** because the component starts itself in
+  Unity's `Start`, which an inactive object does not get. Hidden means fully
+  transparent and no pointer target; the page stops rendering ten frames
+  later, and a show after that reveals the item two frames after rendering is
+  on again. Both delays are choices, not measurements.
+- **One invisible blocker** covers the screen directly below the lowest item
+  that has the pointer, so that a click beside a panel does not reach the
+  game's interface. A HUD is no pointer target and does not call for it.
+- **Order:** `InGameOptions.Order`, within one number HUDs below panels, then
+  a sequence number (`InGameHost.NextSequence`), later over earlier. An overlay
+  takes it when its queued creation runs, not when its screen item is made,
+  which follows a start-up of no fixed length. A panel that takes input, or is
+  clicked and moves to the top of the input stack, takes a new number and so
+  moves in front of the others with the same `Order`. In the fourth session a
+  panel covered the HUD's status strip, a panel created later was drawn over an
+  earlier one, and a click on the earlier one brought it in front.
+- **The page follows its item's size.** The component is meant to resize the
+  page; the library looks ten frames after a change and resizes it itself
+  where that has not happened. A HUD follows the size of the game's picture,
+  looked at once a second.
+- **A detached overlay has no item.** The mod takes the texture or a material.
+  A resize kept the texture object in the one run that looked, and
+  `TextureChanged` was never seen raised.
+
+#### SPT's shop setup, run early
+
+- **The conflict.** The game's shop uses the same browser. SPT prepares it
+  when the player first opens the shop, by switching certificate checking off
+  for the whole browser, and the browser takes that setting only while its
+  process does not run. A browser view made before that made SPT's call throw
+  and the shop did not open (measured).
+- **So the setup runs before the first view.** While no browser process runs,
+  `InGameHost.PrepareBrowser` calls
+  `SPTushonka.Custom.Patches.ExpansionsOpenPatch.PatchPrefix()` itself and
+  writes one Info line. Certificate checking is then off for the game's
+  browser for the rest of the session, as SPT does it when the shop is opened.
+- **Nothing to run** when no SPT shop assembly is loaded or SPT's mark, the
+  field `_applied`, is already true.
+- **A browser process that already runs** lets the overlay go on without the
+  setup. If SPT's mark is false then, one warning per game session says that
+  the library did not start that browser and that the shop may not open.
+- **The shape is checked first:** a public static `PatchPrefix` without
+  parameters that returns void, and a private static `bool` field `_applied`.
+  A type, method or field that is missing or has another shape, or a static
+  constructor that throws, refuses the overlay with nothing invoked. So does a
+  setup that returns without setting its mark. A refused overlay fails with
+  `EnvironmentFailed` and a text that asks for the shop to be opened once. These
+  refusals are not remembered: the next overlay checks again.
+- **A setup that throws is not run a second time.** SPT sets `_applied` before
+  it does the work (read in SPT 5.0.0), so the library puts the mark back to
+  false, for SPT's own first opening of the shop to run the setup again. It
+  remembers the failure and refuses this and every later in-game overlay until
+  a browser process runs, that is until the player has opened the shop; then
+  overlays are created again.
+- **A mark that cannot be put back** refuses every in-game overlay for the rest
+  of the session, browser process or not, with a text that asks for a restart.
+- **A setup that itself started the browser** refuses that one overlay and asks
+  for it to be created again.
+- **The error paths were run outside the game only,** in a console harness
+  against the library DLL with a stand-in for SPT's type; none was provoked in
+  the game. In the game the normal path ran: the Info line, and the shop opened
+  with its content afterwards (the first, second, fourth and fifth session).
 
 ## What was measured in the running game
 
@@ -1364,13 +1725,15 @@ of 17.2 s from the quit on).
 ### SPT 5.0
 
 This is the account of the test of the 5.0 build: seven sessions on 2026-12-24
-on one test machine, with builds from the sources that became this version, the
+on one test machine, with builds from the sources that became 1.15.0, the
 library's own test plugin ([tools/GameTest](../tools/GameTest/README.md)) and its demo.
 No other mod's overlay was run. The builds of these seven logged 1.14.0; 1.15.0
 is the first version number under which a 5.0 build is offered, and two later
-sessions with the build that carries it have their own part below. Every
-statement in this section is about these nine sessions and about nothing beyond
-them.
+sessions with the build that carries it have their own part below. The in-game
+engine came after all of this and has its own parts at the end of this section,
+starting with [what was measured before its code was
+written](#the-in-game-engine-before-its-code-was-written). Every statement
+before those parts is about these nine sessions and about nothing beyond them.
 
 The game was client 1.3.5.1.48982, IL2CPP on Unity 6000.5.7f1, with BepInEx
 6.0.0-be.94 on .NET 10.0.16, Direct3D11, display mode `FullScreenWindow`,
@@ -1511,6 +1874,279 @@ and whether the mouse passes through the glass panel while the game holds it.
   expected there; what happens instead was not measured.
 - Multiplayer setups of any kind.
 - Any consumer mod other than the library's own demo and test plugin.
+
+#### The in-game engine, before its code was written
+
+Measured on 2026-12-24 with probe plugins, not with the library, on the
+released SPT 5.0.0 and on the same machine as the sessions of the next part.
+One session each, unless said otherwise.
+
+1. **The shop conflict.** With a browser view made first and nothing else
+   done, a click on the shop's menu button made SPT's setup throw, because the
+   browser was already running, and the shop did not open. In a further
+   attempt the shop's page failed on the server's certificate, so the shop
+   needs the setting SPT tries to make.
+2. **Messages.** The browser's post function and its `vuplexmessage` event
+   carried the library's channel envelopes both ways: 100 requests and replies,
+   median 8.33 ms, none wrong or lost.
+3. **The shop step.** `PatchPrefix()` called by reflection before any view
+   returned, `_applied` was true and no browser process ran. Seven views were
+   then made, and the shop opened with its content afterwards, with no
+   exception in the log.
+4. **A script before the page's.** The browser's own page-load scripts ran
+   after the page's inline script. A DevTools registration on a new view was
+   missing in its first document and there in the second; with one
+   `about:blank` load before registering, the first document after it had it.
+5. **Script results** are string conversions: `"text"` gave `text`, an object
+   `[object Object]`, an array `1,2`, `undefined` gave `undefined`, a throw
+   `Error: xx`.
+6. **Resize** from 640 x 360 to 800 x 500: the page saw the new size, the
+   texture object stayed the same, and a material made before kept showing it.
+7. **Drawing a page on a canvas.** A `RawImage` showed it upside down; flipped,
+   upright but darker. The browser's canvas component around an existing view
+   showed it upright, in the page's colours and see-through where the page is,
+   and passed a click and typed keys to the page in the menu.
+8. **The input lock in a raid** (Factory). The interface's event system was
+   absent until it was switched on. `Add` put the probe's node into the
+   input tree after the player's input owner and the interface's root. With it
+   there, Tab did not open the inventory and typed keys reached the page; after
+   it was removed, Tab opened the inventory again. A click on the component's
+   item arrived.
+9. **A page on an object in the world** showed upright on two quads, the
+   transparent one see-through. It goes through the game's post-processing and
+   looked blurred and darkened. A ray from the camera's position hit the
+   player's own head collider first.
+10. **Pointer and keys through the browser's interface,** on a view with no
+    canvas component: click, pointer move, button down and up (right button
+    included) arrived at the right pixel. A normalized scroll of 0.1 arrived as
+    a wheel `deltaY` of 30 on a page 360 pixels high. Single keys and key
+    names arrived as keydown and keyup and edited a field (for `B` the field
+    got `B` while the event's `key` read `b`).
+11. **Stopping a navigation.** A page that sent itself to another address, by
+    script or by a clicked link, was replaced in all four cases although
+    `StopLoad` was called from the load start or the address report and
+    returned without error. The load start and the address report arrived in
+    the same frame. Loading the first page again brought it back. For a page
+    loaded with `LoadHtml` the view's address was empty.
+12. **Popups.** With popups set to be reported only, `window.open` returned
+    null and a `target="_blank"` link opened nothing; one request was reported
+    for each, and the number of browser processes did not change.
+13. **A full-screen HUD** (1920 x 1080, transparent, its graphic no pointer
+    target): a click on the menu under it reached the game. The page's
+    `requestAnimationFrame` ran 60 times a second while the game drew 120. It
+    stayed, sharp, from the menu into a raid, where Tab opened the inventory as
+    usual. In the menu the frame rate stayed at its cap of 120; in the raid a
+    frame took 4.87 ms with it, 4.95 ms with one more animating page of
+    1200 x 800 and 5.23 ms with three more.
+
+#### The in-game engine, in the running game
+
+Five sessions on 2026-12-24 on one machine: SPT 5.0.0, borderless fullscreen
+at 1920 x 1080, display scaling 100 %, one monitor, with the library's own test
+plugin ([tools/GameTest](../tools/GameTest/README.md)) and no other mod. Each
+line below is one run unless said otherwise.
+
+Which build ran when:
+
+- The first three ran the builds up to the engine as first committed: the first
+  the code as first put together, the second and third after the changes that
+  followed.
+- The fourth added the reworked error path of the shop setup, the stacking by
+  order of creation and comments.
+- The fifth added the download block.
+- The code of 1.16.0 differs from the fifth session's build in the wording of
+  two warnings (`AllowDownloads`, and the page script warning, which names
+  downloads only when the order to refuse them was not taken), in the shop
+  setup's error handling (the warning about a browser that runs without the
+  setup is left out once the library has called the setup itself; no run
+  reached that branch) and in comments.
+
+**First session** (main menu and one Factory raid):
+
+- A panel of 900 x 600 was ready 37 frames after it was created (about 0.35 s,
+  the first browser view of the process), later panels after 18 (about 0.1 s).
+  It was sharp and centred. The shop step logged its line at the first overlay.
+- The test plugin's self test passed 23 of 23 checks on a panel: a channel post
+  and its echo, `Retain` across a reload, `LatestOnly`, requests both ways
+  (one answered from a thread pool thread), a request deadline, six script
+  results, raw messages both ways, and two forged messages without the token,
+  which were dropped.
+- A click landed on the page pixel aimed at (one off vertically), button down
+  and up arrived, typed text reached the focused field, a slider could be
+  dragged.
+- A click beside the panel on the game's menu bar did not reach the game. With
+  only the HUD up, the same click opened the game's screen.
+- Escape closed the panel, with its events in one frame; the test's `Toggle`
+  hotkey opened it again. With that hotkey also a close key, one press closed
+  an open panel and the `Toggle` of the same frame was ignored; one press
+  opened a hidden one and it stayed open.
+- A hidden panel's page reported `document.visibilityState` "hidden" and its
+  `requestAnimationFrame` stopped.
+- In the raid the panel was sharp over the game. W, A, S, D and Tab went to the
+  page and the inventory did not open. Escape closed the panel, the game's
+  screen stayed as it was, and a Tab after that opened the inventory.
+- A detached overlay on a quad in the world was upright and part of the scene.
+  `PointerDown` and `PointerUp` from the plugin reached the page's button, typed
+  keys reached its field, and Escape gave the input back and left the picture.
+- Of two panels, typing went to the top one, a click on the lower one made it
+  the top, and one Escape closed only the top one.
+- `LoadHtml` of 308,333 characters loaded in 86 ms and the page had all of it;
+  1,500,000 were refused with the warning. A user script with a syntax error
+  did not stop the second one. A `Navigate` to a remote `https` address that
+  was not listed failed the overlay with `ViewFailed`.
+- A quit from the raid with two panels up: the game was gone within 5 s, with
+  no line of the library in the log at the quit.
+
+Three things were wrong in that session:
+
+1. After the page had gone to a foreign address, the library loaded the mod's
+   markup again and the new document ran, but it never became ready: no
+   `PageLoaded`, no retained values, sends buffered for good. Read from the
+   code, the readiness rule asked the browser for its address, which after
+   `LoadHtml` was still the foreign one.
+2. One wheel notch arrived as `deltaY` 12.
+3. When a close key closed the top panel, the page of the panel below got the
+   same Escape as a keydown one frame later.
+
+**Second and third session** (main menu and one Factory raid between them):
+
+- The self test passed 23 of 23 on a panel, and in the third session also 23 of
+  23 on a HUD and on a detached overlay.
+- The first of the three: a markup page that sent itself to
+  `https://127.0.0.1:6969/` came back with `PageLoaded` and its retained value
+  after about 50 ms (7 frames at 120 fps), in both sessions. A second
+  navigation to the same address brought no address report; the second session
+  returned after 2.1 s, the third, with the early look at the address, after
+  0.3 s. A third within ten seconds ended in the blank page with its warning,
+  and a `LoadHtml` from the mod brought the page back.
+- The second: one notch arrived as `deltaY` 104 and scrolled a list by 104
+  pixels.
+- The third: of two panels, Escape closed the top one. In the second session
+  the panel below got the release of the key but not the press, in the third,
+  with the extra frame, neither. A letter typed afterwards without a click
+  reached it. A single panel closed by Escape got no key event of it.
+- A page that posted an address report of the browser's own message protocol,
+  naming an address it had not gone to, was not reloaded: one warning 0.5 s
+  later said it was ignored, and the page stayed loaded.
+- On a page whose policy allows inline scripts but not `eval`, a script with a
+  result answered null with one warning, and ran exactly once; which of the two
+  refusals the browser gave was not recorded.
+- Fragments: `Navigate` to an address with `#a` loaded it; to `#b` it moved
+  inside the document, with no `PageLoaded` and no warning within 13 s; the
+  same address again reloaded after 0.3 s; `#c` read back as `location.href`
+  with no reload.
+- The game's shop opened with its content after four in-game overlays had been
+  created. A panel opened over it, took typed text and closed with Escape; the
+  shop stayed open and reacted to the mouse, and its exit led to the menu.
+- The player character was killed by the test setup with a panel holding input.
+  The panel stayed on the raid end screen and took clicks and text; a click on
+  the game's button under the blocker did not reach it, and after Escape the
+  same click did.
+- A shape without area took the input away in the same frame and a click
+  reached the game; taking the shape back gave the input back.
+- `SetBounds(100, 100, 600, 400)` moved the panel and the page reported
+  600 x 400, sharp. Whether the canvas component or the library resized it was
+  not recorded.
+- A quit with two panels, the HUD and a detached overlay alive: the game was
+  gone within 5 s, with no line of the library at the quit.
+
+**Fourth session** (main menu, the game at about 120 frames per second):
+
+- The self test passed 23 of 23 on a panel.
+- `alert` returned `undefined`, `confirm` `false` and `prompt` `null`, the three
+  calls in 12 ms together, with no dialog on screen.
+- `overlay.beginMove()` and `overlay.beginResize('bottom-right')` both resolved
+  with `refused`, with one warning.
+- A clicked file input gave the page the click and, in the same frame, the
+  input's `cancel` event. No file dialog was on screen.
+- A `download` link wrote its file despite the browser's switch (see
+  [Downloads](#downloads)).
+- A HUD got a `LatestOnly` post every frame. Visible, a plain `overlay.on`
+  handler ran about 120 times a second, one with `{ latest: true }` about 60
+  and a 100 ms timer 10. Hidden for 15 s, `document.visibilityState` read
+  "hidden", the plain handler went on at 120 a second, the `latest` handler got
+  no call and the timer ran once a second. Shown again, the `latest` handler
+  ran again.
+- `Opacity = 0.5` drew a screen panel half transparent. With `InjectTheme` the
+  page read `--wo-gold` as `#c2ad6d`.
+- `VirtualHosts` failed the overlay with `VirtualHostFailed`,
+  `AcceptCertificates` with `AcceptCertificatesInvalid`.
+- `SendKey` on a detached overlay with a focused field: `a` typed `a`; `B` typed
+  a capital `B` while the key event's `key` read `b`; `Backspace` removed one
+  character.
+- With an in-game panel, HUD and detached overlay alive, a click-through window
+  HUD and a framed window panel were created; both loaded and were on screen
+  together with the in-game ones. After they were closed the game had its focus
+  again and the in-game panel took a real click.
+- The shop opened with its content with the in-game HUD alive, the HUD drawn
+  over it, and its exit led to the menu.
+- The stacking was as described under
+  [The picture on the screen](#the-picture-on-the-screen).
+- A quit from the menu with four in-game overlays alive: the process was gone
+  within 5 s.
+- The test plugin found no main camera in the menu for its quad; the detached
+  overlay was ready and took `SendKey`.
+
+**Fifth session** (main menu and one Factory raid, the game at about 200 frames
+per second in the raid):
+
+- The self test passed 23 of 23 on a panel.
+- The download tries are listed under [Downloads](#downloads), the local
+  `https` page and the permission readings under
+  [Navigation](#navigation-there-is-no-veto) and
+  [The page side](#the-page-side).
+- The shop opened with its content with the download block active.
+- A detached overlay of 1024 x 640, on a quad in front of the camera with the
+  material from `CreateMaterial()`, showed its page upright and readable. The
+  player's weapon was drawn in front of it and the game's blur lay over part of
+  it. The test plugin cast the mouse onto the quad and called `PointerMove`,
+  `PointerDown`, `PointerUp` and `Scroll`: a click at screen 860, 415 arrived at
+  394, 174 in the page (the button sits at 396, 174) and its message reached the
+  mod; three wheel steps were three wheel events that scrolled the list by
+  360 px.
+- A quit inside the raid with three in-game overlays alive: the process was gone
+  within 5 s. The two exceptions logged in that time came from the game's own
+  player teardown (`EFT.Player.OnDestroy`).
+- The library's log of the session had its ready line and the Info line about
+  the shop step, and no warning.
+
+**The error paths of the shop setup, in a console harness** against the library
+DLL, each case its own process, with a stand-in for SPT's type (the build of the
+fourth session; this code was the same in the fifth). No shop assembly, or the
+mark already true: go on, nothing invoked. The right shape: invoked once, Info
+line. A throw before or after setting the mark: every call refused, the mark
+back to false, invoked once. A return without the mark: refused, invoked again
+on each create. A method with a parameter, a public mark, a missing mark or
+type, a throwing static constructor: refused. A mark that cannot be written
+with a throwing setup: refused on every call with the restart text. Nothing was
+thrown to the caller.
+
+Frame times in the Factory raid, windows of 5 s:
+
+| Session | Overlay | Frame time | Frames per second |
+|---|---|---|---|
+| first | none | 5.2 ms | 190.9 |
+| first | full-screen HUD, one `LatestOnly` post every frame | 5.4 ms | 185.2 |
+| later | none visible | 5.5 ms | 182 |
+| later | full-screen HUD, not fed | 5.5 ms (p95 5.58) | 181.9 |
+| later | full-screen HUD, one message every frame | 5.78 ms (p95 5.91) | 172.9 |
+| fifth | full-screen HUD fed every frame, detached quad, hidden panel (one reading, no baseline) | 4.9 ms (p95 5.1, slowest 5.6) | 203 |
+
+**Not measured:**
+
+- Exclusive fullscreen, recordings and streams, other resolutions than
+  1920 x 1080, display scaling other than 100 %, more than one monitor.
+- Any other mod next to it, and multiplayer setups of any kind.
+- A renderer crash and its recovery, a browser that reports no start of a load,
+  a lock on the game's controls that cannot be taken.
+- AltGr with close keys.
+- `EventDispatch.Manual`, and whether `TextureChanged` is ever raised.
+- Downloads started by a server's answer, whether the download block also
+  reaches the shop's own pages, and whether the browser drops it when another
+  view's channel closes.
+- Camera and notification requests.
+- The error paths of the shop setup in the game.
+- Whether a browser process stays behind after the game has quit.
 
 ## The proof behind it
 

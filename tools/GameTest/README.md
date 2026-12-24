@@ -212,6 +212,78 @@ The Driver is a separate net472 program. No cursor walk was run on SPT 5.0, so
 Driver is part of the 5.0 measurements. The measurements are in
 [docs/INTERNALS.md](../../docs/INTERNALS.md#spt-50).
 
+## The in-game test plugin (5.0 only)
+
+A second plugin in the same DLL as the 5.0 build of Consumer
+(`Consumer50/InGameTest.cs`, pages in `Consumer50/InGameTestPage.cs`): a test
+consumer of the in-game engine, plugin `com.anvil.weboverlay.gametest.ingame`,
+depending on the library `>=1.16.0`. It uses the public interface of the
+library only, with the one exception of the `devtools` command below, and it
+reports to the BepInEx log alone.
+
+### Config entries (section `InGame`)
+
+At start `Panel`, `Hud`, `Detached` and `Detached input` are set to false,
+`Hud feed` to true and `Command` is emptied; the other entries keep their saved
+values.
+
+| Entry | Default | Effect |
+| --- | --- | --- |
+| `Panel` | false | true creates a screen panel of 900 x 600 with the test page and shows it; false disposes it. |
+| `Hud` | false | true creates a transparent full-screen HUD; false disposes it. |
+| `Hud feed` | true | true posts the frame number to the HUD every frame. false stops that and the HUD page's own frame counter, to measure an idle HUD. |
+| `Detached` | false | true creates a detached overlay of 1024 x 640 on a quad in front of the main camera; false disposes it. |
+| `Detached input` | false | Calls `SetInput` on the detached overlay; while it has input the plugin feeds it the mouse (move, the three buttons, wheel). |
+| `Take input when shown` | true | `InGameOptions.TakeInputWhenShown`, read when an overlay is created. |
+| `Close keys include F7` | false | Adds F7 to the close keys (Escape), read when an overlay is created. |
+| `Order` | 0 | `InGameOptions.Order`, read when an overlay is created. |
+| `Command` | empty | One command, run when the value changes; the entry then empties itself. |
+
+F7 toggles the panel while it exists.
+
+### Commands
+
+The overlays are named `panel`, `hud`, `detached`, `second`, `variant`,
+`badscript` and `remote`. `[overlay]` defaults to `panel` unless said otherwise.
+
+| Command | Effect |
+| --- | --- |
+| `state` | Logs the plugin's and every overlay's state, and the detached quad's corners on the screen. |
+| `selftest [overlay]` | The message, request, script and forged-message checks against a loaded test page (`panel`, `hud` or `detached`). |
+| `html-large`, `html-toolarge` | `LoadHtml` with 300,000 filler characters; with 1,500,000 characters in all, which is expected to be refused. |
+| `csp` | Loads a page that forbids `eval` and checks `ExecuteScript` on it. |
+| `page` | Loads the test page into the panel again. |
+| `navigate <url>` | `Navigate` on the panel. |
+| `nav-foreign <url>` | The panel's page sends itself to the address by script. |
+| `forge-url <address>` | The panel's page forges the browser's report of a new address. |
+| `reload [overlay]` | Loads the overlay's last target again. |
+| `show`, `hide`, `toggle`, `input-on`, `input-off`, `dispose` `[overlay]` | The member of that name (`SetInput` for the two input commands). |
+| `bounds <x> <y> <w> <h> [overlay]` | `SetBounds`; `-` keeps a value. |
+| `park [overlay]`, `unpark [overlay]` | `SetShape` with a shape without area, and with null. |
+| `second-panel`, `second-dispose` | A second panel of 500 x 350 at 40,40. |
+| `badscript` | A panel with two user scripts of which the first does not parse; checks that the second ran. |
+| `remote <https url>` | A panel navigated to the address; for one not on this machine the refusal is checked. |
+| `script <javascript>` | `ExecuteScript` on the panel and logs the answer. |
+| `script-on <overlay> <javascript>` | The same on a named overlay. |
+| `sendkey <key> [overlay]` | `SendKey`, on `detached` unless an overlay is named. |
+| `variant <opacity\|theme\|vhost\|cert>` | A further panel with one option set: `Opacity` 0.5, `InjectTheme`, `VirtualHosts`, `AcceptCertificates` (the last two are expected to fail). |
+| `variant-dispose` | Disposes it. |
+| `devtools <overlay> <json>` | Sends one raw DevTools message to that overlay's browser view. It reaches into the library's private parts by reflection: a test tool only, which no mod may do. |
+
+### Log lines (Info)
+
+- `CMD <command> start frame=<n>` and, when it ends, `CMD <command> done`. An
+  `... error <type>: <message>` or `CMD <verb> refused: <why>` line may come before the `done`.
+- `EVENT <what> overlay=<name> frame=<n>[ thread=not-main][ after-dispose][ <detail>]` - what an
+  overlay raised (`Ready`, `Failed`, `PageLoaded`, `VisibilityChanged`, `InputChanged`,
+  `TextureChanged`, `ChannelMessage`, `MessageReceived`, ...) and what commands answered
+  (`ShowOutcome`, `HideOutcome`, `ScriptResult result=...`, `DevTools sent=...`). `KeyPressed`
+  would be a finding, since the engine does not raise it.
+- `STATE ...` - what the plugin created, disposed and saw.
+- `CHECK <name> PASS <detail>` or `CHECK <name> FAIL <detail>`; a selftest or `csp` ends with
+  `CHECK <command> SUMMARY passed=<n> failed=<n> overlay=<name>`.
+- `PAGE overlay=<name> frame=<n> <text>` - what a page sent on its `log` channel.
+
 ## Running a test: what went wrong before
 
 - A test harness that throttles an idle game spoils a cursor measurement: at 5 frames per

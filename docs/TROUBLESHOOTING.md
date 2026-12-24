@@ -8,6 +8,12 @@ The entries hold for SPT 4.1 and SPT 5.0 unless they name one. Measurements
 quoted here are of the 4.1 build unless they say SPT 5.0, where only the
 library's own test plugin and demo were run.
 
+The entries whose heading starts with "In-game overlay" are about pages that the
+game draws itself (`InGameOverlays`, SPT 5.0, since 1.16.0); what differs there
+from a window is listed in [API.md](API.md#differences-to-a-window-overlay).
+The log lines they quote start with "overlay 'title' (owner): " where they are
+about one overlay.
+
 ## On SPT 5.0: the library or a mod does not load
 
 - **The zip of the other SPT line.** Release zips carry the line in their name,
@@ -461,6 +467,269 @@ library is shared.
 The full account of the test in the game, with its limits, is in
 [INTERNALS.md](INTERNALS.md#what-was-measured-in-the-running-game).
 
+## In-game overlay: `Create` returns null, or `IsAvailable` is false
+
+`InGameOverlays` is in the SPT 5.0 build only, since 1.16.0. `IsAvailable` is
+false, and `Create` returns null:
+
+- before the library has started, and from the moment the game announces its
+  quit;
+- when the library's per-frame component could not be added (the log has "the
+  per-frame component could not be added");
+- when the game's browser assembly cannot be loaded. No line says so; the
+  library looks again after a few seconds.
+
+`IsAvailable` is also false after the library has given up on the game's
+browser for the session. The log then has one warning:
+
+> no further in-game overlay can be created until the game is restarted, so use window overlays until then. The reason: ... Check for an update of the library and verify the game files.
+
+`Create` still returns a handle in that case, which raises `Failed`; see the
+next entry. A null with `IsAvailable` true comes with the warning "an in-game
+overlay could not be created (...). Use a window overlay instead, and report
+this with the log if it happens again."
+
+A true `IsAvailable` does not show that the browser will start: listen for
+`Failed` all the same, and fall back to `WebOverlays.Create`.
+
+## In-game overlay: `Failed` with `EnvironmentFailed`
+
+`FailureMessage` says which case it is, and the log has the same sentence.
+
+**SPT's shop setup.** Before the first in-game overlay the library runs SPT's
+one-time setup for the game's shop, see
+[API.md](API.md#differences-to-a-window-overlay). It does so only while no
+browser process of the game runs and SPT has not marked the setup as done. The
+message says what went wrong. None of the refusals below was provoked in the
+game; they were run outside it with a stand-in for SPT's setup.
+
+*The setup is not what the library knows.* The brackets say what was found. The
+library did not run it, or ran it and the setup did not report itself as done:
+
+> This SPT version's shop setup is not what the library knows (...), so no in-game overlay is created before the game's shop was opened once in this session. Open the shop once, then create the overlay again.
+
+*The setup threw when the library ran it.* The library puts SPT's mark back, so
+that SPT runs the setup itself when the shop is first opened, and it does not
+run it a second time. This and every later in-game overlay is refused until the
+game's browser runs, that is, until the shop was opened:
+
+> SPT's one-time shop setup failed when the library ran it early (...), so no in-game overlay is created before the game's shop was opened once in this session. Open the shop once, then create the overlay again. If the shop does not open or stays empty, restart the game and report this line.
+
+*The setup threw and the mark could not be put back.* No in-game overlay is
+created for the rest of the session:
+
+> SPT's one-time shop setup failed when the library ran it early (...) and could not be reset, so the in-game shop may not work in this session and no in-game overlay is created. Restart the game and report this line.
+
+*The setup started the game's browser.* That one overlay is refused:
+
+> SPT's one-time shop setup started the game's browser, which the library does not expect of it, so this in-game overlay was not created. Create it again, and report this line.
+
+Opening the shop is a way through one session, not a repair. Look for a newer
+version of the library and report the line. Use a window overlay meanwhile.
+
+A related warning does not refuse anything. It is written once per game session
+when a browser process was already running and SPT's setup had not run:
+
+> The game's browser was already running when an in-game overlay was created, although SPT's one-time shop setup had not run. This library did not start it. If the in-game shop does not open in this session, look for a mod that shows a web page before the shop is first opened.
+
+**A restart is needed.**
+
+> No in-game overlay is created until the game is restarted, because the game's browser could not be used earlier in this session (...). Use a window overlay until then.
+
+The reason in brackets is from the first failure. A part of the game's browser
+is missing or does not fit this version of the library; a new overlay in the
+same session does not help. Update the library and verify the game files.
+
+**The first failure itself** reads "the overlay has no browser view, because
+..." or "the game's browser could not be started, because of ...". Dispose the
+overlay and use a window overlay.
+
+Other causes of `Failed` have other values: `VirtualHosts` and
+`AcceptCertificates` make an in-game overlay fail by design, and `ViewFailed`
+is this one overlay's browser view or screen item.
+
+## In-game overlay: the page is loaded again by itself, or stays blank
+
+This browser cannot stop a navigation. When the page goes to an address that is
+not allowed, the library ignores that document and loads the mod's page again:
+
+> overlay 'title' (owner): the page went to https://..., which is not allowed; loading the mod's page again. Add the origin to AllowedOrigins if the page is meant to go there.
+
+The other page is visible for a moment (about 50 ms in the test, 0.3 s for a
+second navigation to the same address). If the page is meant to go there, add
+the origin to `OverlayOptions.AllowedOrigins`; if not, look for the link,
+form, redirect or script that sends it. When the page is left three times
+within ten seconds, the third time ends in a blank page:
+
+> the mod's page was left 3 times within 10 seconds (last: ...); showing a blank page until the mod calls Navigate or LoadHtml.
+
+`Failed` is not raised, so a mod does not learn of it from that event. Call
+`Navigate` or `LoadHtml` again once the cause is gone. A page that went to a
+document that did not load is handled the same way ("the page went to a
+document that did not load (...)").
+
+Related lines:
+
+- "the browser reported the address ... without a navigation, and it was
+  ignored" - a page can make this browser report an address it never went to.
+  Nothing is reloaded. If the overlay does not show your page any more, load it
+  again.
+- "the page loaded another document by itself and the page script did not
+  report in from it, so nothing is sent to that document and PageLoaded is not
+  raised for it."
+- "the page did not load (...)" - with "the browser reported no start of it
+  within 10 seconds" when the load never began. Call `Navigate` or `LoadHtml`
+  again when the page can be loaded.
+
+The "loading the mod's page again" line and the first two of these are written
+at most once a minute per overlay, so a later case can pass without a line.
+
+## In-game overlay: `Navigate` to an https address is refused
+
+> Navigate to https://host was refused: with SPT the game's browser does not check certificates, so a remote https page cannot be told from a forged one. List the origin in OverlayOptions.AllowedOrigins to load it all the same.
+
+This applies to every `https` address that is not on this machine
+(`127.0.0.1`, `localhost`, `[::1]`). As the first address of an overlay it is
+`Failed` with `ViewFailed`; later the page stays as it is. Listing the origin
+loads it, without any certificate check, so it is worth no more than plain
+`http`; the library warns about such an entry ("With SPT the game's browser
+does not check certificates, so such an origin is worth no more than plain
+http"). A page whose certificate has to be checked belongs in a window overlay.
+`AcceptCertificates` is not a way here: it makes an in-game overlay fail.
+
+The refusal covers the page's own address only. What a page loads by itself from
+a remote `https` address (scripts, styles, images, requests, frames,
+redirects) is neither filtered nor checked, listed or not. A page at an `https`
+address on this machine loads.
+
+## In-game overlay: `ExecuteScript` answers null
+
+> the page's content security policy forbids eval, so ExecuteScript runs the script but answers null. Allow 'unsafe-eval' in the page to get results.
+
+The script ran, once; only its result is lost. Allow `'unsafe-eval'` in the
+page's Content-Security-Policy, or have the page send what you need with a
+channel or answer a `Request`. The line is written once per overlay.
+
+A script that threw answers the text `"null"`, as in a window overlay, not
+null. Null without that line means: the script did not answer within 10 seconds,
+the document was replaced, the page is not your target, the call failed or was
+not accepted, or the overlay failed or was disposed.
+
+## In-game overlay: the panel takes no input
+
+Clicks go through the panel to the game, or typing does nothing.
+
+- **The overlay is a HUD** (`Transparent` on the screen). A HUD never takes
+  input; `Interactive` does not change that. Use a panel.
+- **Nothing asked for it.** With `TakeInputWhenShown = false`, and for a
+  detached overlay, the mod calls `SetInput(true)`.
+- **A close key took it back**, the overlay is hidden or not `Ready` yet, or a
+  shape without area parks it. `HasInput` and `InputChanged` say what holds.
+- **The game's controls could not be held back.** The panel is shown, its close
+  keys still hide it, and the log has:
+
+  > overlay 'title' (owner): the game's controls could not be held back, so this overlay takes no keyboard and mouse. A game update may have changed them; look for a newer version of the library.
+
+  An earlier line, written once, starts "the game's controls could not be held
+  back" too and names what was missing. This was not provoked in the game.
+
+A detached overlay that has input but gets no clicks is not being fed: the
+library does not know where your object is, so the mod calls `PointerMove`,
+`PointerDown` and `PointerUp`.
+
+## In-game overlay: a close key does not close the panel
+
+- **The key types a character** (a letter, digit, space or punctuation). It
+  counts only with Ctrl or Alt held, so that typing into the page does not
+  close it, and not while AltGr is held. When no close key could count on its
+  own, the library adds Escape and says so:
+
+  > every one of the CloseKeys types a character and closes only with Ctrl or Alt held, so Escape closes the overlay as well. Add a key such as a function key to CloseKeys.
+
+  With codes the game cannot read at all the line is "none of the CloseKeys can
+  be read in the game, so Escape closes the overlay instead." Use a function
+  key.
+- **Escape was not listed.** `CloseKeys` replaces the default; list `0x1B` with
+  your own keys if Escape should close as well.
+- **The panel has no input**, or is not the top one of several. Close keys act
+  only on the overlay that holds input at the top. The exception is a panel for
+  which the game's controls could not be held back, see the entry above.
+- **A detached overlay** is not hidden by a close key; the key only gives the
+  input back.
+
+## In-game overlay: a hotkey fires while the player types in a panel
+
+The library holds back the game's controls, not Unity's `Input`, so a plugin
+that polls keys still sees what is typed. Give the hotkey a key that types
+nothing, or check `HasInput` before you act on it. The same is true for other
+plugins' hotkeys, which the library cannot reach.
+
+## In-game overlay: the page looks paused while hidden
+
+A hidden in-game overlay's page reports `document.visibilityState` as `hidden`
+and runs no animation frames, and the library stops rendering it. In one run a
+hidden HUD page went on getting every message in a plain
+`overlay.on(channel, fn)` handler, a handler registered with `{ latest: true }`
+got none, and a timer of 100 ms ran about once a second. A `latest` handler
+waits for an animation frame, so keep what must stay current in a plain handler.
+An animation or a counter driven by `requestAnimationFrame` stands still until
+`Show()`. A detached overlay that is hidden leaves your object where it is with
+a picture that is no longer updated; hide the object yourself.
+
+## In-game overlay: a download does nothing
+
+An in-game overlay is meant to write no file: the library switches the browser's
+downloads off, orders it to refuse them, and repeats that order every two
+seconds while the overlay lives. A refused download logs nothing.
+
+What was seen: in one run with the switch alone, a link with a `download`
+attribute and a `data:` address wrote a file into the Windows user's Downloads
+folder. With the order added, five tries in one later run wrote no file, among
+them the same link and one with a `blob:` address. Not measured: a download
+started by a server's answer, and whether the order also reaches the game's own
+shop pages while an in-game overlay lives.
+
+`AllowDownloads` has no effect here and gets one warning:
+
+> overlay 'title' (owner): AllowDownloads has no effect with the in-game engine, which asks the game's browser to refuse every download.
+
+To offer a download, use a window overlay with `AllowDownloads = true`.
+
+If the browser does not take the order, the log says so, and a download may
+then be written:
+
+> overlay 'title' (owner): the game's browser took no order to refuse downloads, so a download that a page of this overlay starts may be written to the user's Downloads folder.
+
+Where the browser takes no such message at all, the line is the one about page
+scripts instead, and it ends the same way:
+
+> overlay 'title' (owner): the game's browser took no page scripts, so window.overlay and the user scripts are missing in every page of this overlay, and a download that a page starts is not refused. Dispose the overlay and create it again; if it repeats, report it with the log.
+
+Neither line was seen in the game.
+
+## In-game overlay: a page asks for microphone, camera or location
+
+The library sets nothing for a page's permission requests in the in-game engine
+(a window overlay denies them), and no prompt was seen. What one run saw:
+
+- From an `https` page on this machine, a microphone request was refused with
+  `NotAllowedError`. A location request had neither succeeded nor failed after
+  13 seconds. A camera request was not tried.
+- A page loaded with `LoadHtml` read every permission asked about, these three
+  among them, as `denied`.
+
+Do not build on these requests in an in-game page, and give any such call a
+time limit of its own.
+
+## In-game overlay: my own interface cannot be clicked
+
+While a detached overlay has input, an invisible layer over the whole picture
+keeps clicks from the game's interface, on a canvas with sorting order 29000.
+It covers a mod's own canvas below that order too. Give the canvas that has to
+stay clickable a higher `sortingOrder`, or give the input back with
+`SetInput(false)` first. The same layer is under a panel that has input, so
+while one is up, clicks beside it do not reach what is below the layer.
+
 ## Reporting a problem
 
 A report that can be acted on has:
@@ -469,6 +738,8 @@ A report that can be acted on has:
   `BepInEx/LogOutput.log` in the SPT folder, on both SPT lines), the mod's
   version, and the SPT version;
 - the window mode (borderless windowed, windowed, fullscreen);
+- whether it was a window overlay or an in-game overlay (for the latter *Log
+  cursor state* also writes when each overlay is ready, shown and hidden);
 - `BepInEx/LogOutput.log` from a session where the problem happened -
   ideally with the matching **Diagnostics** switch on: *Log cursor state* for
   anything mouse- or focus-shaped, *Log page problems* for anything that

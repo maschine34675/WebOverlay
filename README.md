@@ -6,6 +6,17 @@ interface in HTML instead of an immediate-mode toolkit.
 A page can be a URL, or just a string of markup - **no web server needed** -
 and it can talk to the game in both directions.
 
+On SPT 5.0 a mod can also have the game itself draw its page, without a window:
+`InGameOverlays.Create` renders it with the browser the game ships and shows it
+as a panel or a transparent HUD, or hands the mod a texture for an object of
+its own. It arrived in 1.16.0 and differs from a window overlay in several
+ways, certificates among them: read "In-game overlays on SPT 5.0" in
+[`docs/API.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/API.md#in-game-overlays-on-spt-50)
+before choosing it. The library ships no part of that browser, and whether a mod
+may use it this way is a matter of that component's licence terms, which the
+mod author has to judge. Where this file speaks of windows, it means the window
+overlays.
+
 ![The demo plugin: an HTML panel, a transparent HUD and a WebGL cube over the game](https://raw.githubusercontent.com/maschine34675/WebOverlay/main/assets/demo.gif)
 
 ## At a glance
@@ -14,9 +25,9 @@ and it can talk to the game in both directions.
 |---|---|
 | Current version | see [Releases](https://github.com/maschine34675/WebOverlay/releases) - the changelog names what each one changed |
 | Tested with | SPT 4.1.x (BepInEx 5), in game. SPT 5.0.0 (BepInEx 6, IL2CPP): in game with the library's own demo and test plugin only - [`docs/INTERNALS.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/INTERNALS.md) says what was run |
-| Game coupling | none at compile time - the library references only BepInEx and Unity; its one game integration (asking EFT for the cursor) is reflective and falls back harmlessly |
-| Needs | Windows with the WebView2 runtime (in-box on current Windows 10/11 - and any machine that has run the SPT 4.1 launcher has it, the launcher's own UI is WebView2) |
-| Window modes | borderless windowed or windowed; exclusive fullscreen is refused with a log line |
+| Game coupling | window overlays: none at compile time - they use only BepInEx and Unity, and their one game integration (asking EFT for the cursor) is reflective and falls back harmlessly. The in-game overlays of the SPT 5.0 build use the game's input system and browser, and run SPT's one-time shop setup by reflection |
+| Needs | Windows. Window overlays need the WebView2 runtime (in-box on current Windows 10/11 - and any machine that has run the SPT 4.1 launcher has it, the launcher's own UI is WebView2); in-game overlays do not use it |
+| Window modes | borderless windowed or windowed; exclusive fullscreen is refused with a log line. An in-game overlay has no window; exclusive fullscreen was not tested with it |
 | Not for | untrusted or arbitrary remote content - the security defaults assume pages the mod itself provides |
 
 Links in this file point at the repository rather than at neighbouring files,
@@ -383,7 +394,9 @@ same check that holds the quickstart:
 pattern).
 
 [`examples/spt50/`](https://github.com/maschine34675/WebOverlay/tree/main/examples/spt50)
-holds the same templates for SPT 5.0, compiled by
+holds the same templates for SPT 5.0 and, for that line only,
+[`InGamePlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/examples/spt50/InGamePlugin.cs)
+(a panel the game draws itself, with a window as the fallback), all compiled by
 `tools/Check-Quickstart.ps1 -Spt50`.
 
 ## Used by
@@ -415,14 +428,15 @@ Shipping mods built on this library, each a worked answer to "how do I":
 
 ## Requirements
 
-- Windows with the Microsoft WebView2 runtime. Without it, the first
-  `WebOverlays.Create` still returns a handle whose `Failed` event fires
-  shortly after; later calls return null.
+- Windows. Window overlays need the Microsoft WebView2 runtime. Without it,
+  the first `WebOverlays.Create` still returns a handle whose `Failed` event
+  fires shortly after; later calls return null. In-game overlays do not use it.
 - Borderless windowed or windowed mode - in exclusive fullscreen a window over
   the game would minimise it, so `Show()` refuses and logs.
 - The library runs a browser of its own, with its own user data folder, so it
   neither disturbs nor is disturbed by any other application's WebView2 - the
-  SPT 4.1 launcher included.
+  SPT 4.1 launcher included. In-game overlays use the game's browser instead,
+  and share its profile with the game's shop.
 - Driver-level frame generation (AMD Fluid Motion Frames, Lossless Scaling,
   NVIDIA Smooth Motion) can stutter while any overlay window is up, at an
   unchanged frame rate: a window over the game changes how Windows presents

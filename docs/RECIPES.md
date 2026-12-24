@@ -263,8 +263,9 @@ screen.
 
 **Blocking the game's input is the mod's job.** While the dialog is open the
 player's mouse and keys should not also drive the character. How the game is
-told to ignore them is a game call, and the library will not make it: it
-stays free of game references, so no member of it blocks input. The mod
+told to ignore them is a game call, and for a window overlay the library will
+not make it: that part stays free of game references, so no member of a window
+overlay blocks input. The mod
 raises its block when it shows the HUD and drops it when the HUD goes.
 
 **Keys.** The HUD never has the keyboard: every key goes to the game, the page

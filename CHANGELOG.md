@@ -15,6 +15,207 @@ every entry below names the version a member arrived in - see
 covered by "additive": a class that implements `IWebOverlay` itself (a test
 double) stops compiling on every minor that adds a member to the interface.
 
+## [1.16.0]
+
+### Forge version notes
+
+- Nothing changes for the mods that use the library today: window overlays are
+  as they were in 1.15.0.
+- On SPT 5.0 a mod can now choose to have the game itself draw its page - as a
+  panel, a transparent HUD or a surface of the mod's own - instead of showing
+  it in a window over the game. That is meant for exclusive fullscreen and for
+  recordings of the game; neither of the two was tested.
+- SPT 4.1 gets the same code as 1.15.0 with a new version number. There is one
+  zip per SPT line, as before.
+- The new part was run on one machine with SPT 5.0.0, in borderless fullscreen
+  at 1920x1080 with display scaling at 100 % and one monitor, with the
+  library's own test plugins and no other mod. Not tested: exclusive fullscreen,
+  other resolutions and display scaling, more than one monitor, any other mod
+  next to it and multiplayer setups of any kind.
+
+### Added
+
+- In the SPT 5.0 build only, a second way to show a page, the in-game engine:
+  the page is rendered by the browser the game ships, arrives as a texture and
+  is drawn by the game, with no window. It is an addition. `WebOverlays.Create`
+  and the window overlays are unchanged, and until a mod calls
+  `InGameOverlays.Create` the library starts no browser of the game and draws
+  nothing with it. The library ships no part of that browser, and whether a mod
+  may use it this way is a matter of that component's licence terms, which the
+  mod author has to judge.
+- `InGameOverlays` (arrived in 1.16.0):
+  - `IsAvailable` - whether an in-game overlay can be created now; asking does
+    not start the browser.
+  - `Create(title, options, inGame)` - returns an `IInGameOverlay`, or null
+    when `IsAvailable` is false; callable from any thread, and the browser
+    starts over the next frames. After the library has given up on the game's
+    browser until a restart, the handle is returned and raises `Failed` with
+    `EnvironmentFailed`.
+- `InGameOptions` (arrived in 1.16.0):
+  - `Surface` - where the picture goes, `Screen` by default.
+  - `TakeInputWhenShown` - whether a panel takes keyboard and mouse when it is
+    shown; on by default.
+  - `Order` - which of the screen overlays is drawn over which.
+- `InGameSurface` (arrived in 1.16.0):
+  - `Screen` - the library draws the page over the game's picture, as a panel,
+    or with `OverlayOptions.Transparent` as a HUD that covers the whole picture
+    and never takes input.
+  - `Detached` - the library draws nothing; the mod puts the page on an object
+    of its own and tells the page where the pointer is.
+- `IInGameOverlay`, which is an `IWebOverlay` (arrived in 1.16.0, as are its
+  members):
+  - `Texture` - the page's picture, null until `Ready`; main thread only.
+  - `CreateMaterial()` - a new material that shows the page the right way up,
+    owned by the caller; main thread only.
+  - `TextureChanged` - the texture object was replaced.
+  - `HasInput` - whether the overlay takes keyboard and mouse.
+  - `SetInput(on)` - takes keyboard and mouse or gives them back.
+  - `InputChanged` - `HasInput` changed.
+  - `PointerMove(x, y)` - moves the page's pointer; coordinates run from 0 to 1
+    from the top left. The pointer members and `SendKey` are for `Detached`
+    overlays.
+  - `PointerDown(x, y, button)` - presses a mouse button: 0 left, 1 right,
+    2 middle.
+  - `PointerUp(x, y, button)` - releases it.
+  - `Scroll(x, y, deltaX, deltaY)` - turns the wheel, in page pixels.
+  - `SendKey(key)` - one key press: a character or a `KeyboardEvent.key` name.
+- What a mod author should know before choosing it. The details are in
+  [`docs/API.md`](docs/API.md).
+  - **Certificates.** SPT switches certificate checking off for the game's
+    browser when the in-game shop is first opened, for the whole browser and
+    the rest of the session. An in-game overlay therefore cannot tell a genuine
+    remote https page from a forged one. The library runs that step of SPT
+    early, before its first browser view, so that the shop keeps working, and
+    says so in the log. If it does not find the step in the shape it knows, or
+    the step fails when run early, the in-game overlay raises `Failed` with
+    `EnvironmentFailed` and the message says what to do, such as opening the
+    shop once and creating the overlay again. These error paths were run only
+    outside the game, with a stand-in for SPT's step.
+  - **A remote https page is refused.** `Navigate` to an https address that is
+    not on this machine is refused unless its origin is in
+    `OverlayOptions.AllowedOrigins`; refused as the first target, the overlay
+    raises `Failed` with `ViewFailed`. This is about the page's own address
+    only: scripts, styles, images, requests, frames and redirects that a page
+    pulls from a remote https address are neither filtered nor checked, and
+    frames are not held to the allow-list.
+  - All in-game overlays and the game's shop share one browser profile:
+    cookies, local storage and cache.
+  - A navigation cannot be stopped in this browser. When a page goes to an
+    address that is not allowed, the library takes nothing from that document
+    and sends nothing to it once it has noticed, logs a warning and loads the
+    mod's page again; the other document is on screen in between. Three such
+    returns within ten seconds end in a blank page until the mod calls
+    `Navigate` or `LoadHtml`, without `Failed`.
+  - `VirtualHosts` and `AcceptCertificates` make the overlay fail. The options
+    that describe a window are accepted and ignored.
+  - There are no DevTools and no popups. Script dialogs show nothing: `alert`
+    returns at once, `confirm` returns false and `prompt` null. A file input
+    gets its `cancel` event and no dialog. `OpenDevTools` and `SetClickThrough`
+    do nothing, and `KeyPressed` is never raised.
+  - The engine asks the game's browser to refuse every download: the library
+    switches the browser's download setting off, sends the browser an order to
+    deny downloads and repeats that order every two seconds. The setting
+    belongs to the browser, not to one overlay. `AllowDownloads` has no effect.
+  - The library sets nothing for permission requests, password saving or
+    autofill here (a window overlay denies the first and switches the other two
+    off). In one run a microphone request from a local https page was refused
+    and no prompt was on the screen.
+  - Screen overlays with the same `Order`: HUDs lie under panels, otherwise a
+    later one is drawn over an earlier one, and a panel that takes input or is
+    clicked moves in front of the other panels.
+  - `SetShape` cuts nothing out: only a shape without any area takes the
+    overlay off the screen. The page's `beginMove` and `beginResize` are
+    refused; a panel is placed with `SetBounds`.
+  - `LoadHtml` takes at most 1,400,000 characters.
+  - `ExecuteScript` with a result runs the script inside an `eval` where the
+    page allows it, so its top-level `let`, `const` and `class` do not become
+    globals of the page (`var` and function declarations do). Where the page's
+    content security policy forbids `eval`, the script runs unwrapped and the
+    answer is null.
+  - While any in-game overlay has input, the game's controls are held back,
+    the cursor is free and clicks beside a panel do not reach the game's
+    interface. A close key hides a panel, or makes a `Detached` overlay give
+    the input back; one that types a character needs Ctrl or Alt.
+  - A hidden overlay's page reports `visibilityState` "hidden" and gets no
+    animation frames. A plain `overlay.on` handler keeps getting messages; one
+    registered with `{ latest: true }` gets none until the overlay is shown.
+    `Dispose` raises no event.
+- The test plugin of the 5.0 build holds a second plugin that runs the in-game
+  engine on command and writes what it sees to the log. It is in no release.
+
+### Measured
+
+On one machine with SPT 5.0.0 at 1920x1080, in the main menu and in a Factory
+raid, with one run each unless said otherwise. The groups below say which
+build of this version each figure belongs to.
+
+Seen with several of the builds:
+
+- The library's test pages reported 59 to 61 animation frames per second, with
+  the game at about 120 frames per second in the menu and about 200 in a raid.
+- The game's shop opened and showed its content in sessions where in-game
+  overlays had been created first.
+
+With earlier builds of this version:
+
+- The test plugin's self test passed 23 of 23 checks on a panel, on a HUD and
+  on a `Detached` overlay.
+- The first in-game overlay of a process was ready after about 0.35 s, later
+  ones after about 0.1 s.
+- In the raid, over 5 s windows: 5.5 ms per frame with no overlay visible,
+  5.5 ms with a full-screen HUD that was not fed, 5.78 ms with the same HUD fed
+  one message per frame.
+- After a page went to an address that is not allowed, the mod's page was back
+  after about 50 ms; a second navigation to the same address took 0.3 s.
+- One wheel notch over a panel scrolled 104 page pixels.
+- A panel that held input stayed usable on the raid end screen, and the game's
+  button beside it did not take a click until the panel had closed.
+- With a panel, a second panel, a HUD and a `Detached` overlay alive, the game
+  was gone within 5 s of the quit.
+
+With a build that did not yet send the order to deny downloads:
+
+- `alert`, `confirm`, `prompt`, a file input, `beginMove` and `beginResize`
+  behaved as described above.
+- A link with a `download` attribute did write a file into the Windows user's
+  Downloads folder, with only the browser's download setting switched off.
+- A hidden HUD: the plain handler went on at the game's frame rate, the
+  `{ latest: true }` handler got nothing, a 100 ms timer ran once a second.
+- `Opacity` 0.5 drew a panel half transparent; `VirtualHosts` and
+  `AcceptCertificates` made the overlay fail.
+- `SendKey` on a `Detached` overlay typed `a` and a capital `B` (the key event
+  read `b`), and `Backspace` removed a character.
+- A window panel and a window HUD were on screen together with in-game
+  overlays.
+
+With the build that sends that order (this version differs from it in the
+wording of two warnings, in one branch of the shop step's error handling that
+no run reached, and in comments):
+
+- The self test passed 23 of 23 checks on a panel.
+- Five tries to download wrote no file into the Downloads folder.
+- A page at a local https address loaded and was shown.
+- In a raid, a `Detached` overlay with the material from `CreateMaterial()` on
+  a quad of the test plugin showed the page upright and readable, and the
+  pointer members reached the page where aimed. The game's own image effects
+  lay over the quad.
+- In the raid, with a fed HUD, that quad and a hidden panel alive: 4.9 ms per
+  frame over five seconds, one reading without a baseline.
+- Quit inside the raid with three in-game overlays alive: the game was gone
+  within 5 s.
+
+### Not tested
+
+Exclusive fullscreen, recordings and streams of the game, other resolutions
+than 1920x1080, display scaling other than 100 %, more than one monitor, any
+other mod next to it, multiplayer setups, a crash of the page's renderer, AltGr
+with close keys, an input lock that cannot be taken, whether a browser process
+stays behind after the game quits, `EventDispatch.Manual`, `TextureChanged`
+ever being raised, downloads started by a server's answer, camera and
+notification requests, whether the refusal of downloads also reaches the
+game's own shop pages, and whether the browser drops it when the view of
+another overlay goes away.
+
 ## [1.15.0]
 
 ### Forge version notes
