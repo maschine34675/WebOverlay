@@ -604,10 +604,52 @@ namespace WebOverlay.GameTest
                 {
                     QuitTrace.Info("overlay thread probe: threw " + ex.GetType().Name + ": " + ex.Message);
                 }
+                // A plain number says little: it needs no object of the game.
+                // The steps below go from a text over an object the game
+                // already has to one this thread creates, and end with many
+                // of them, because a thread the collector does not know may
+                // only fail when it collects.
+                probeStep("Application.unityVersion", () => Application.unityVersion);
+                probeStep("Screen.fullScreenMode", () => Screen.fullScreenMode.ToString());
+                probeStep("Cursor.visible", () => Cursor.visible.ToString());
+                probeStep("Camera.main", () =>
+                {
+                    Camera camera = Camera.main;
+                    return camera == null ? "null" : camera.name;
+                });
+                probeStep("GameObject.Find", () => (GameObject.Find("WebOverlayNoSuchObject") == null).ToString());
+                probeStep("new GameObject", () =>
+                {
+                    var created = new GameObject("WebOverlayProbeObject");
+                    string name = created.name;
+                    UnityEngine.Object.Destroy(created);
+                    return name;
+                });
+                probeStep("20000 texts", () =>
+                {
+                    int length = 0;
+                    for (int i = 0; i < 20000; i++)
+                        length += Application.productName.Length;
+                    return length.ToString();
+                });
+                QuitTrace.Info("overlay thread probe: all steps done");
             });
             this.Logger.LogInfo(failure == null
                 ? "overlay thread probe: posted to the overlay thread"
                 : "overlay thread probe: not posted (" + failure + ")");
+        }
+
+        private static void probeStep(string name, Func<string> read)
+        {
+            QuitTrace.Info("overlay thread probe: step " + name + ": about to run");
+            try
+            {
+                QuitTrace.Info("overlay thread probe: step " + name + ": read " + read());
+            }
+            catch (Exception ex)
+            {
+                QuitTrace.Info("overlay thread probe: step " + name + ": threw " + ex.GetType().Name + ": " + ex.Message);
+            }
         }
 
         private void applyProbeLog()
