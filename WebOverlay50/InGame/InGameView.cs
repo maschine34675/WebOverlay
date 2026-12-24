@@ -132,8 +132,13 @@ namespace WebOverlay
         // to the browser and not to this view, and whether the browser drops
         // it when another view's channel closes was not measured.
         private const int DenyDownloadsEveryMs = 2000;
+        // After the engine closed a browser view: the browser then drops what
+        // the other views had ordered (measured for permissions, see
+        // docs/INTERNALS.md), and when exactly was not measured.
+        private const int HurryAfterCloseMs = 3000;
+        private const int HurryEveryMs = 250;
         private bool downloadsDenied;
-        private long denyDownloadsAt;
+        private long ordersSentAt;
 
         // Target and load state (design section 7).
         private string targetUrl;
@@ -919,9 +924,9 @@ namespace WebOverlay
             {
                 bool panel = role == Role.Panel;
                 width = placedWidth ?? (options.Width > 0 ? options.Width
-                    : panel ? UnityEngine.Screen.width * 80 / 100 : 1280);
+                    : panel ? UnityEngine.Screen.width * InGameScreen.DefaultWidthPercent / 100 : 1280);
                 height = placedHeight ?? (options.Height > 0 ? options.Height
-                    : panel ? UnityEngine.Screen.height * 85 / 100 : 720);
+                    : panel ? UnityEngine.Screen.height * InGameScreen.DefaultHeightPercent / 100 : 720);
             }
             pageWidth = clampSize(width);
             pageHeight = clampSize(height);
@@ -989,14 +994,16 @@ namespace WebOverlay
             bool sent = browser.SendDevToolsMessage(InGameScripts.PageEnable(++devToolsId));
             if (sent && !denyDownloads())
                 warn("the game's browser took no order to refuse downloads, so a download that a page of this"
-                    + " overlay starts may be written to the user's Downloads folder.");
+                    + " overlay starts may be written to the user's Downloads folder, and this overlay does not"
+                    + " refuse the permission requests of its pages.");
             for (int i = 0; sent && i < bundle.Length; i++)
                 sent = browser.SendDevToolsMessage(InGameScripts.AddScriptOnNewDocument(++devToolsId, bundle[i]));
             if (!sent)
             {
                 reportChannels(false, "the game's browser took no page scripts, so window.overlay and the user"
                     + " scripts are missing in every page of this overlay"
-                    + (downloadsDenied ? ". " : ", and a download that a page starts is not refused. ") + Recreate);
+                    + (downloadsDenied ? ". " : ", and neither a download that a page starts nor a permission"
+                        + " request is refused by this overlay. ") + Recreate);
                 if (!gone)
                     beginAttaching();
                 return;
@@ -1008,16 +1015,32 @@ namespace WebOverlay
 
         private bool denyDownloads()
         {
-            denyDownloadsAt = InGameHost.NowMs + DenyDownloadsEveryMs;
+            ordersSentAt = InGameHost.NowMs;
             downloadsDenied = browser != null
                 && browser.SendDevToolsMessage(InGameScripts.DenyDownloads(++devToolsId));
+            if (downloadsDenied)
+                denyPermissions();
             return downloadsDenied;
+        }
+
+        // One message per permission: the channel carries no answers, so a
+        // name this browser does not know must not take the others with it.
+        private void denyPermissions()
+        {
+            foreach (string permission in InGameScripts.DeniedPermissions)
+            {
+                if (!browser.SendDevToolsMessage(InGameScripts.DenyPermission(++devToolsId, permission)))
+                    return;
+            }
         }
 
         // Stops after a send that failed: the browser wrapper has warned once.
         private void keepDownloadsDenied()
         {
-            if (downloadsDenied && browser != null && InGameHost.NowMs >= denyDownloadsAt)
+            if (!downloadsDenied || browser == null)
+                return;
+            int every = InGameHost.BrowserClosedWithin(HurryAfterCloseMs) ? HurryEveryMs : DenyDownloadsEveryMs;
+            if (InGameHost.NowMs - ordersSentAt >= every)
                 denyDownloads();
         }
 
@@ -1063,6 +1086,7 @@ namespace WebOverlay
                 return;
             }
             screen = InGameScreen.Create(browser, "overlay " + title, role == Role.Hud, pageWidth, pageHeight,
+                placedWidth != null || options.Width > 0, placedHeight != null || options.Height > 0,
                 inGame.Order, createdSequence, out string error);
             if (screen == null)
             {
@@ -1162,7 +1186,10 @@ namespace WebOverlay
         {
             InGameBrowser view = browser;
             browser = null;
-            view?.Dispose();
+            if (view == null)
+                return;
+            view.Dispose();
+            InGameHost.NoteBrowserClosed();
         }
 
         // ---- The browser's events ----
@@ -1357,8 +1384,9 @@ namespace WebOverlay
                 awaitingStart = false;
                 // A Started that still comes soon belongs to this load.
                 startOverdueUntil = now + LateStartMs;
-                failTarget("the browser reported no start of it within " + LoadStartTimeoutMs / 1000 + " seconds; if"
-                    + " this repeats, dispose the overlay, create it again and report it with the log");
+                failTarget("the browser reported no start of it within " + LoadStartTimeoutMs / 1000 + " seconds. An"
+                    + " address that answers with a download ends like this, because downloads are refused. If it is"
+                    + " a page and this repeats, dispose the overlay, create it again and report it with the log");
             }
         }
 
@@ -1428,19 +1456,30 @@ namespace WebOverlay
             closeDocument();
             if (gone)
                 return;
+            // Nothing is loaded again for a view that shows no page of the mod.
+            bool again = !gaveUp && (targetUrl != null || targetHtml != null);
             if (!sameEnd)
             {
-                if (recoveries >= MaxRecoveries)
+                if (again && recoveries >= MaxRecoveries)
                 {
                     fail(OverlayFailure.RendererCrashed, "the overlay is dead, because " + inner(how)
                         + " and this keeps happening; dispose it and create a new one.");
                     return;
                 }
-                recoveries++;
                 countedEndAt = now;
-                warn("loading the page again (attempt " + recoveries + "), because " + inner(how) + ".");
+                if (again)
+                {
+                    recoveries++;
+                    warn("loading the page again (attempt " + recoveries + "), because " + inner(how) + ".");
+                }
+                else
+                {
+                    warn(inner(how) + "; no page is loaded again, because "
+                        + (gaveUp ? "the mod's page had been given up before" : "the mod has set none")
+                        + ". Call Navigate or LoadHtml to load one.");
+                }
             }
-            if (!gaveUp)
+            if (again)
                 loadTarget();
         }
 
@@ -1777,11 +1816,20 @@ namespace WebOverlay
             // so a longer list needs another copy of it.
             string core = InGameScripts.Core(Transparency, options.InjectTheme, OverlayHost.DiagnosePage,
                 secret, originArray());
-            if (browser.SendDevToolsMessage(InGameScripts.AddScriptOnNewDocument(++devToolsId, core)))
-                loadNotBefore = InGameHost.Frame + RegisterFrames;
-            else
+            if (!browser.SendDevToolsMessage(InGameScripts.AddScriptOnNewDocument(++devToolsId, core)))
+            {
                 warn("the page script could not be registered for " + origin + ", so pages there have no"
                     + " window.overlay. " + Recreate);
+                return;
+            }
+            loadNotBefore = InGameHost.Frame + RegisterFrames;
+            // The new copy is registered behind the user scripts, and the
+            // earlier registrations cannot be taken back.
+            if (InGameScripts.UserScriptRunsOn(options.UserScripts, origin))
+                warnOnce("late origin", "the origin " + origin + " was first named after the overlay had started, so"
+                    + " in pages there the UserScripts run before window.overlay exists. List every origin whose"
+                    + " user scripts need window.overlay in OverlayOptions.AllowedOrigins when the overlay is"
+                    + " created.");
         }
 
         private string[] originArray()
@@ -2443,10 +2491,14 @@ namespace WebOverlay
             }
             if (!mapped.Exists(key => !InGameKeys.TypesCharacter(key)))
             {
-                warn(mapped.Count == 0
-                    ? "none of the CloseKeys can be read in the game, so Escape closes the overlay instead."
-                    : "every one of the CloseKeys types a character and closes only with Ctrl or Alt held, so Escape"
-                        + " closes the overlay as well. Add a key such as a function key to CloseKeys.");
+                bool listed = options.CloseKeys != null && options.CloseKeys.Length > 0;
+                warn(!listed
+                    ? "CloseKeys is empty. An in-game overlay with input holds the game's controls, so Escape is"
+                        + " added as the way out."
+                    : mapped.Count == 0
+                        ? "none of the CloseKeys can be read in the game, so Escape closes the overlay instead."
+                        : "every one of the CloseKeys types a character and closes only with Ctrl or Alt held, so"
+                            + " Escape closes the overlay as well. Add a key such as a function key to CloseKeys.");
                 mapped.Add(EscapeKey);
             }
             closeKeys = mapped.ToArray();

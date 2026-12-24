@@ -208,6 +208,37 @@ namespace WebOverlay
             "{\"id\":" + id.ToString(CultureInfo.InvariantCulture)
             + ",\"method\":\"Page.setDownloadBehavior\",\"params\":{\"behavior\":\"deny\"}}";
 
+        /// <summary>
+        /// What a page may not ask the player's system for, as the window
+        /// engine refuses every permission request: each entry is the inside
+        /// of a DevTools permission descriptor. Writing to the clipboard is
+        /// left alone, as a window overlay's page may do that too.
+        /// </summary>
+        internal static readonly string[] DeniedPermissions =
+        {
+            "\"name\":\"geolocation\"",
+            "\"name\":\"notifications\"",
+            "\"name\":\"camera\"",
+            "\"name\":\"microphone\"",
+            "\"name\":\"clipboard-read\"",
+            "\"name\":\"midi\",\"sysex\":true",
+            "\"name\":\"midi\"",
+            "\"name\":\"display-capture\"",
+            "\"name\":\"accelerometer\"",
+            "\"name\":\"gyroscope\"",
+            "\"name\":\"magnetometer\"",
+            "\"name\":\"ambient-light-sensor\"",
+            "\"name\":\"idle-detection\"",
+            "\"name\":\"local-fonts\"",
+            "\"name\":\"window-management\"",
+        };
+
+        /// <summary>The DevTools message that tells the browser to answer requests for one permission with no.</summary>
+        internal static string DenyPermission(int id, string descriptor) =>
+            "{\"id\":" + id.ToString(CultureInfo.InvariantCulture)
+            + ",\"method\":\"Browser.setPermission\",\"params\":{\"permission\":{" + descriptor
+            + "},\"setting\":\"denied\"}}";
+
         /// <summary>The DevTools message that registers a script to run at the start of every new document.</summary>
         internal static string AddScriptOnNewDocument(int id, string source) =>
             "{\"id\":" + id.ToString(CultureInfo.InvariantCulture)
@@ -327,8 +358,27 @@ namespace WebOverlay
             }
         }
 
-        // The window engine's rules (OverlayWindow.prepareUserScripts), with its sentences.
-        private static void addUserScripts(List<string> scripts, UserScript[] requested, Action<string> warn)
+        /// <summary>
+        /// Whether one of the user scripts that <see cref="Bundle"/> registers
+        /// runs in documents of that origin: one without an origin list, or
+        /// one whose list names it.
+        /// </summary>
+        internal static bool UserScriptRunsOn(UserScript[] userScripts, string origin)
+        {
+            var scopes = new List<string[]>();
+            addUserScripts(new List<string>(), userScripts, null, scopes);
+            foreach (string[] scope in scopes)
+            {
+                if (scope == null || Array.IndexOf(scope, origin) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        // The window engine's rules (OverlayWindow.prepareUserScripts), with its sentences. For every script
+        // that is added, scopes (when given) gets its accepted origins, or null for a script without a list.
+        private static void addUserScripts(List<string> scripts, UserScript[] requested, Action<string> warn,
+            List<string[]> scopes = null)
         {
             if (requested == null)
                 return;
@@ -354,18 +404,21 @@ namespace WebOverlay
                         + " characters, the limit is " + OverlayOptions.MaxUserScriptLength + ".");
                     continue;
                 }
-                string text = guardUserScript(script, label, warn);
+                string text = guardUserScript(script, label, warn, out string[] scope);
                 if (text == null)
                     continue;
                 scripts.Add(text);
+                scopes?.Add(scope);
                 used++;
             }
         }
 
         // As the window engine wraps it: a restriction is a check in front of the source, read from
         // window.origin, and a script without one is not touched. Null when the script must not run at all.
-        private static string guardUserScript(UserScript script, string label, Action<string> warn)
+        private static string guardUserScript(UserScript script, string label, Action<string> warn,
+            out string[] scope)
         {
+            scope = null;
             var conditions = new List<string>();
             if (script.TopFrameOnly)
                 conditions.Add("window === window.top");
@@ -391,6 +444,7 @@ namespace WebOverlay
                     warn?.Invoke(label + " is skipped: none of its origins is valid.");
                     return null;
                 }
+                scope = accepted.ToArray();
                 conditions.Add("[" + string.Join(",", accepted.Select(JsonString)) + "].indexOf(window.origin) >= 0");
             }
             if (conditions.Count == 0)

@@ -65,6 +65,7 @@ namespace WebOverlay
         private static readonly object sync = new object();
         private static readonly Queue<Command> commands = new Queue<Command>();
         private static readonly List<InGameView> registered = new List<InGameView>();
+        private static long browserClosedAt = -1;
         private static volatile bool shutDown;
         // The droppable commands among the queued ones. Only these count
         // against QueueLimit: obligations share the queue, and a burst of page
@@ -820,6 +821,16 @@ namespace WebOverlay
         /// higher one is drawn over a lower one. Any thread.
         /// </summary>
         internal static long NextSequence() => Interlocked.Increment(ref lastSequence);
+
+        /// <summary>The engine disposed a browser view; the other views send their orders to the browser again.</summary>
+        internal static void NoteBrowserClosed() => Interlocked.Exchange(ref browserClosedAt, NowMs);
+
+        /// <summary>Whether the engine disposed a browser view within that many milliseconds.</summary>
+        internal static bool BrowserClosedWithin(int milliseconds)
+        {
+            long at = Interlocked.Read(ref browserClosedAt);
+            return at >= 0 && NowMs - at < milliseconds;
+        }
 
         private static string refusalText(string detail)
         {

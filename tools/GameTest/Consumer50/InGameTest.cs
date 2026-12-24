@@ -122,6 +122,11 @@ namespace WebOverlay.GameTest
 
         private readonly List<Subject> subjects = new List<Subject>();
         private readonly List<Job> jobs = new List<Job>();
+        private bool pumpVariant;
+        private volatile int serverPort;
+        private volatile System.Net.Sockets.TcpListener server;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> served =
+            new System.Collections.Concurrent.ConcurrentQueue<string>();
         private readonly List<PendingReply> replies = new List<PendingReply>();
         private readonly HashSet<string> errorsLogged = new HashSet<string>();
         private Selftest selftest;
@@ -168,8 +173,11 @@ namespace WebOverlay.GameTest
                 + " html-large, html-toolarge, csp, page, navigate <url>, nav-foreign <url>, forge-url <address>, reload,"
                 + " show, hide, toggle, input-on, input-off, dispose, bounds <x> <y> <w> <h>, park, unpark, second-panel,"
                 + " second-dispose, badscript, remote <https url>, script <javascript>, script-on <overlay> <javascript>,"
-                + " sendkey <key> [overlay], variant <opacity|theme|vhost|cert>, variant-dispose,"
-                + " devtools <overlay> <json>.");
+                + " navigate-on <overlay> <url>,"
+                + " sendkey <key> [overlay], variant <opacity|theme|vhost|cert|manual|default|nokeys|empty|"
+                + "userscript|userscript-listed>, variant-dispose,"
+                + " pump [on|off], devtools <overlay> <json>, screen, screenmode <w> <h> <exclusive|borderless|windowed>,"
+                + " serve, serve-stop.");
 
             // A value left in the .cfg never opens or runs anything at start.
             panelSwitch.Value = false;
@@ -210,11 +218,14 @@ namespace WebOverlay.GameTest
             guard("pointer feed", updatePointer);
             guard("deferred replies", updateReplies);
             guard("jobs", updateJobs);
+            guard("pump", updatePump);
+            guard("served", updateServed);
         }
 
         /// <summary>Disposes whatever still exists.</summary>
         internal void DriverDestroy()
         {
+            stopServer();
             for (int i = subjects.Count - 1; i >= 0; i--)
             {
                 Subject subject = subjects[i];
@@ -791,6 +802,40 @@ namespace WebOverlay.GameTest
                     logState();
                     return null;
 
+                // screen: what the game says about its window and display.
+                case "screen":
+                    logScreen();
+                    return null;
+
+                // screenmode <width> <height> <exclusive|borderless|windowed>: sets it
+                // behind the game's settings screen, which then shows something else.
+                case "screenmode":
+                    setScreenMode(args);
+                    return null;
+
+                // pump [on|off]: one PumpEvents on the variant, or one every frame.
+                case "pump":
+                    subject = required(verb, VariantName);
+                    if (subject == null)
+                        return null;
+                    if (name == "on" || name == "off")
+                        pumpVariant = name == "on";
+                    else
+                        subject.Overlay.PumpEvents();
+                    Log.LogInfo("STATE pump every-frame=" + pumpVariant);
+                    return null;
+
+                // serve: a loopback server of the test's own. /file answers as an
+                // attachment, everything else as a page with a link to it.
+                case "serve":
+                    startServer();
+                    return null;
+
+                case "serve-stop":
+                    stopServer();
+                    Log.LogInfo("STATE serve stopped");
+                    return null;
+
                 case "selftest":
                     subject = required(verb, name);
                     return subject == null ? null : startChecks(verb, subject, steps(subject));
@@ -821,6 +866,18 @@ namespace WebOverlay.GameTest
                     subject = required(verb, PanelName);
                     if (subject != null && requiredArgument(verb, rest))
                         navigate(subject, rest);
+                    return null;
+
+                // navigate-on <overlay> <url>: Navigate on any overlay.
+                case "navigate-on":
+                    if (args.Length < 2)
+                    {
+                        Log.LogInfo("CMD navigate-on refused: give an overlay and an address.");
+                        return null;
+                    }
+                    subject = required(verb, name);
+                    if (subject != null)
+                        navigate(subject, rest.Substring(args[0].Length).Trim());
                     return null;
 
                 case "nav-foreign":
@@ -924,7 +981,7 @@ namespace WebOverlay.GameTest
                         sendDevTools(subject, rest.Substring(args[0].Length).Trim());
                     return null;
 
-                // variant <opacity|theme|vhost|cert>: a third panel with one option set.
+                // variant <kind>: a third panel with one option set.
                 case "variant":
                     createVariant(name);
                     return null;
@@ -1033,6 +1090,9 @@ namespace WebOverlay.GameTest
         private void createVariant(string kind)
         {
             Action<OverlayOptions> adjust;
+            UserScript[] scripts = null;
+            bool place = true;
+            bool page = true;
             switch (kind)
             {
                 case "opacity":
@@ -1047,17 +1107,56 @@ namespace WebOverlay.GameTest
                 case "cert":
                     adjust = options => options.AcceptCertificates = new[] { new AcceptedCertificate("127.0.0.1:6969") };
                     break;
+                case "manual":
+                    adjust = options => options.Dispatch = EventDispatch.Manual;
+                    break;
+                // Neither a size nor a place: the library's default panel.
+                case "default":
+                    adjust = options =>
+                    {
+                        options.Width = 0;
+                        options.Height = 0;
+                    };
+                    place = false;
+                    break;
+                case "nokeys":
+                    adjust = options => options.CloseKeys = new int[0];
+                    break;
+                // No page is ever set.
+                case "empty":
+                    adjust = null;
+                    page = false;
+                    break;
+                // The user script notes whether window.overlay exists when it runs.
+                case "userscript":
+                    adjust = null;
+                    scripts = new[] { new UserScript(AtStartScript) };
+                    break;
+                case "userscript-listed":
+                    int port = serverPort;
+                    if (port <= 0)
+                    {
+                        Log.LogInfo("CMD variant refused: userscript-listed needs the test server, run serve first.");
+                        return;
+                    }
+                    adjust = options => options.AllowedOrigins = new[] { "http://127.0.0.1:" + port };
+                    scripts = new[] { new UserScript(AtStartScript) };
+                    break;
                 default:
-                    Log.LogInfo("CMD variant refused: give opacity, theme, vhost or cert.");
+                    Log.LogInfo("CMD variant refused: give opacity, theme, vhost, cert, manual, default, nokeys, empty,"
+                        + " userscript or userscript-listed.");
                     return;
             }
+            pumpVariant = false;
             disposeNamed(VariantName);
             Subject variant = create(VariantName, "InGame test variant " + kind, InGameSurface.Screen, false, 420, 280,
-                null, adjust);
+                scripts, adjust);
             if (variant == null)
                 return;
-            variant.Overlay.SetBounds(1440, 60, null, null);
-            load(variant, InGameTestPage.Test());
+            if (place)
+                variant.Overlay.SetBounds(1440, 60, null, null);
+            if (page)
+                load(variant, InGameTestPage.Test());
         }
 
         private void logState()
@@ -1065,11 +1164,143 @@ namespace WebOverlay.GameTest
             Log.LogInfo("STATE plugin InGameOverlays.IsAvailable=" + available() + " screen=" + Screen.width + "x"
                 + Screen.height + " cursorVisible=" + Cursor.visible + " cursorLock=" + Cursor.lockState
                 + " overlays=" + subjects.Count + " frame=" + Time.frameCount);
+            logScreen();
             foreach (Subject subject in subjects)
                 logSubject(subject);
             Vector2[] corners = find(DetachedName) == null ? null : quadOnScreen();
             if (corners != null)
                 Log.LogInfo("STATE detached-quad on screen" + describeCorners(corners));
+        }
+
+        // The mode is what a fullscreen test hangs on, so the game is asked, not assumed.
+        private void logScreen()
+        {
+            try
+            {
+                Resolution display = Screen.currentResolution;
+                Log.LogInfo("STATE screen mode=" + Screen.fullScreenMode + " fullScreen=" + Screen.fullScreen
+                    + " size=" + Screen.width + "x" + Screen.height + " display=" + display.width + "x" + display.height
+                    + " device=" + SystemInfo.graphicsDeviceType + " focused=" + Application.isFocused
+                    + " dpi=" + Screen.dpi.ToString("0", CultureInfo.InvariantCulture) + " frame=" + Time.frameCount);
+            }
+            catch (Exception ex)
+            {
+                Log.LogInfo("STATE screen unreadable: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        private void setScreenMode(string[] args)
+        {
+            if (args.Length < 3 || !int.TryParse(args[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int width)
+                || !int.TryParse(args[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int height))
+            {
+                Log.LogInfo("CMD screenmode refused: give width, height and exclusive, borderless or windowed.");
+                return;
+            }
+            FullScreenMode mode;
+            switch (args[2].ToLowerInvariant())
+            {
+                case "exclusive":
+                    mode = FullScreenMode.ExclusiveFullScreen;
+                    break;
+                case "borderless":
+                    mode = FullScreenMode.FullScreenWindow;
+                    break;
+                case "windowed":
+                    mode = FullScreenMode.Windowed;
+                    break;
+                default:
+                    Log.LogInfo("CMD screenmode refused: give exclusive, borderless or windowed.");
+                    return;
+            }
+            Screen.SetResolution(width, height, mode);
+            Log.LogInfo("STATE screenmode asked " + width + "x" + height + " " + mode + " frame=" + Time.frameCount);
+        }
+
+        private void updatePump()
+        {
+            if (pumpVariant)
+                find(VariantName)?.Overlay.PumpEvents();
+        }
+
+        // ---- a server of the test's own ----------------------------------------
+
+        private void startServer()
+        {
+            stopServer();
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            server = listener;
+            serverPort = port;
+            var thread = new Thread(() => serveLoop(listener)) { IsBackground = true, Name = "WebOverlay test server" };
+            thread.Start();
+            Log.LogInfo("STATE serve port=" + port + " page=http://127.0.0.1:" + port + "/ file=http://127.0.0.1:"
+                + port + "/file");
+        }
+
+        private void stopServer()
+        {
+            System.Net.Sockets.TcpListener listener = server;
+            server = null;
+            serverPort = 0;
+            try
+            {
+                listener?.Stop();
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        // On a thread of its own, which touches nothing of the game: what it has
+        // to say waits in a queue for the main thread.
+        private void serveLoop(System.Net.Sockets.TcpListener listener)
+        {
+            while (server == listener)
+            {
+                try
+                {
+                    using (System.Net.Sockets.TcpClient client = listener.AcceptTcpClient())
+                    {
+                        client.ReceiveTimeout = 2000;
+                        System.Net.Sockets.NetworkStream stream = client.GetStream();
+                        var buffer = new byte[4096];
+                        int read = stream.Read(buffer, 0, buffer.Length);
+                        string head = Encoding.ASCII.GetString(buffer, 0, Math.Max(read, 0));
+                        int end = head.IndexOf("\r\n", StringComparison.Ordinal);
+                        string[] parts = (end < 0 ? head : head.Substring(0, end)).Split(' ');
+                        string path = parts.Length > 1 ? parts[1] : "/";
+                        bool file = path.StartsWith("/file", StringComparison.Ordinal);
+                        byte[] body = Encoding.ASCII.GetBytes(file
+                            ? "served by test\r\n"
+                            : "<!doctype html><title>served</title><body style=\"background:#123;color:#fff;"
+                                + "font:20px sans-serif\"><p id=\"where\">served page</p>"
+                                + "<a id=\"dl\" href=\"/file\">file</a></body>");
+                        string header = "HTTP/1.1 200 OK\r\nContent-Type: "
+                            + (file ? "application/octet-stream" : "text/html; charset=utf-8")
+                            + (file ? "\r\nContent-Disposition: attachment; filename=\"wo-served-test.txt\"" : "")
+                            + "\r\nContent-Length: " + body.Length.ToString(CultureInfo.InvariantCulture)
+                            + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                        byte[] headBytes = Encoding.ASCII.GetBytes(header);
+                        stream.Write(headBytes, 0, headBytes.Length);
+                        stream.Write(body, 0, body.Length);
+                        served.Enqueue((file ? "attachment " : "page ") + path);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (server != listener)
+                        return;
+                    served.Enqueue("error " + ex.GetType().Name);
+                }
+            }
+        }
+
+        private void updateServed()
+        {
+            while (served.TryDequeue(out string what))
+                Log.LogInfo("EVENT Served " + what + " frame=" + Time.frameCount);
         }
 
         private void logSubject(Subject subject)
@@ -1222,6 +1453,8 @@ namespace WebOverlay.GameTest
             "(function(){var n=0,w=document.createTreeWalker(document,NodeFilter.SHOW_COMMENT),c;"
             + "while((c=w.nextNode()))n+=c.data.length;"
             + "return {comment:n,markup:document.documentElement.outerHTML.length};})()";
+
+        private const string AtStartScript = "window.igtAtStart = typeof window.overlay + '@' + location.origin;";
 
         private Func<bool> badScript()
         {

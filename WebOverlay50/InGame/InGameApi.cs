@@ -62,11 +62,17 @@ namespace WebOverlay
     /// <summary>
     /// SPT 5.0 only. An overlay that the game itself draws: the page is
     /// rendered by the browser the game ships and arrives as a texture, with
-    /// no window of its own. It is an <see cref="IWebOverlay"/> in every
-    /// respect a texture can be one: pages, channels, requests, scripts,
-    /// visibility and the events work as they do there. What belongs to a
-    /// window has no meaning here and is named in docs/API.md. Arrived in
-    /// 1.16.0.
+    /// no window of its own. It is used like any <see cref="IWebOverlay"/>:
+    /// pages, channels, requests, scripts, visibility and events. Two
+    /// differences to know before writing event handlers:
+    /// <see cref="IWebOverlay.KeyPressed"/> is never raised, and
+    /// <see cref="IDisposable.Dispose"/> raises no event here (no
+    /// <see cref="IWebOverlay.Closed"/>, <see cref="IWebOverlay.VisibilityChanged"/>
+    /// or <see cref="InputChanged"/>), so a mod restores its own state where
+    /// it calls Dispose. The other differences (virtual hosts,
+    /// AcceptCertificates, remote https pages, navigations that cannot be
+    /// stopped, SetShape and what belongs to a window) are listed under
+    /// "Differences to a window overlay" in docs/API.md. Arrived in 1.16.0.
     /// </summary>
     /// <remarks>
     /// Members that touch Unity objects (<see cref="Texture"/>,
@@ -75,6 +81,13 @@ namespace WebOverlay
     /// work is done on the game's main thread after the call has returned, in
     /// the same frame or a later one. Events arrive on the game's main thread
     /// unless the overlay asked for <see cref="EventDispatch.Manual"/>.
+    /// <para>
+    /// For a panel, <see cref="IWebOverlay.SetBounds"/> takes x and y in
+    /// pixels of the game picture, counted from its top left, not in desktop
+    /// coordinates. A panel that fits is kept wholly on the picture, also
+    /// after the picture's size changed; a place and a size the mod never
+    /// gave stay the default (centred, 80 by 85 percent of the picture).
+    /// </para>
     /// </remarks>
     public interface IInGameOverlay : IWebOverlay
     {

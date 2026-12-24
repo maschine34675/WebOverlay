@@ -35,9 +35,9 @@ namespace WebOverlay
         private const int SmallestSide = 16;
         private const int LargestSide = 4096;
 
-        // How much of a panel stays on the picture after the picture changed,
-        // so that the player can still reach it.
-        private const int KeptInside = 32;
+        // A panel's size where the mod gave none, in percent of the picture.
+        internal const int DefaultWidthPercent = 80;
+        internal const int DefaultHeightPercent = 85;
 
         // Frames the browser component gets to resize the page by itself
         // before the library asks the browser.
@@ -92,6 +92,14 @@ namespace WebOverlay
         private int top;
         private int panelWidth;
         private int panelHeight;
+        // What the mod gave, as an option or through SetBounds. What it did
+        // not give follows the picture: the default share of it, centred.
+        private bool widthGiven;
+        private bool heightGiven;
+        private bool leftGiven;
+        private bool topGiven;
+        private int wishedLeft;
+        private int wishedTop;
         private int pictureWidth;
         private int pictureHeight;
         private int framesUntilSizeCheck;
@@ -105,7 +113,10 @@ namespace WebOverlay
         /// start-up. <paramref name="hud"/>: stretched over the whole
         /// picture, never a pointer target, no keyboard. Otherwise a panel of
         /// that size in pixels, centred, with pointer and keyboard off until
-        /// asked. <paramref name="order"/> places it among the library's
+        /// asked; a side the mod gave no size for
+        /// (<paramref name="ownWidth"/>, <paramref name="ownHeight"/> false)
+        /// keeps the default share of the picture when the picture changes.
+        /// <paramref name="order"/> places it among the library's
         /// items: higher numbers are drawn later; within one number HUDs
         /// below panels, then in the order of creation. A drag on a panel
         /// reaches the page and does not scroll it. Null with
@@ -113,7 +124,7 @@ namespace WebOverlay
         /// refused; the browser must then be treated as disposed.
         /// </summary>
         internal static InGameScreen Create(InGameBrowser browser, string name, bool hud, int width, int height,
-            int order, long sequence, out string error)
+            bool ownWidth, bool ownHeight, int order, long sequence, out string error)
         {
             error = null;
             InGameScreen item = null;
@@ -136,6 +147,8 @@ namespace WebOverlay
                     sequence = sequence,
                     panelWidth = clampSide(width),
                     panelHeight = clampSide(height),
+                    widthGiven = ownWidth,
+                    heightGiven = ownHeight,
                     pictureWidth = Screen.width,
                     pictureHeight = Screen.height,
                 };
@@ -278,7 +291,8 @@ namespace WebOverlay
         /// <summary>
         /// A panel's place and size in pixels of the game picture, origin top
         /// left; null keeps a value. The browser component resizes the page
-        /// to the new size. No effect on a HUD.
+        /// to the new size. The panel is kept on the picture, see
+        /// <see cref="settle"/>. No effect on a HUD.
         /// </summary>
         internal void SetBounds(int? x, int? y, int? width, int? height)
         {
@@ -292,9 +306,19 @@ namespace WebOverlay
                     framesUntilSizeCheck = ResizeGraceFrames;
                 panelWidth = newWidth;
                 panelHeight = newHeight;
-                left = x ?? left;
-                top = y ?? top;
-                placePanel();
+                widthGiven |= width.HasValue;
+                heightGiven |= height.HasValue;
+                if (x.HasValue)
+                {
+                    leftGiven = true;
+                    wishedLeft = x.Value;
+                }
+                if (y.HasValue)
+                {
+                    topGiven = true;
+                    wishedTop = y.Value;
+                }
+                settlePanel();
             }
             catch (Exception ex)
             {
@@ -445,10 +469,7 @@ namespace WebOverlay
             }
             else
             {
-                // Whole pixels, or the page is drawn blurred.
-                left = (pictureWidth - panelWidth) / 2;
-                top = (pictureHeight - panelHeight) / 2;
-                placePanel();
+                settlePanel();
             }
 
             // No resolution or pixel density is set: with the component's
@@ -598,11 +619,34 @@ namespace WebOverlay
                 return;
             }
 
-            int keptX = Math.Min(KeptInside, panelWidth);
-            int keptY = Math.Min(KeptInside, panelHeight);
-            left = Math.Max(keptX - panelWidth, Math.Min(left, width - keptX));
-            top = Math.Max(keptY - panelHeight, Math.Min(top, height - keptY));
+            settlePanel();
+        }
+
+        // A panel's size where the mod gave none, and its place. Both are
+        // worked out from what the mod asked for every time, so a panel that
+        // had to move for a smaller picture returns when the picture grows.
+        private void settlePanel()
+        {
+            int width = widthGiven ? panelWidth : clampSide(pictureWidth * DefaultWidthPercent / 100);
+            int height = heightGiven ? panelHeight : clampSide(pictureHeight * DefaultHeightPercent / 100);
+            if (width != panelWidth || height != panelHeight)
+                framesUntilSizeCheck = ResizeGraceFrames;
+            panelWidth = width;
+            panelHeight = height;
+            left = settle(leftGiven, wishedLeft, panelWidth, pictureWidth);
+            top = settle(topGiven, wishedTop, panelHeight, pictureHeight);
             placePanel();
+        }
+
+        // Whole pixels, or the page is drawn blurred. Centred where the mod
+        // gave no place. A panel that fits is kept wholly on the picture, so
+        // that one that holds the game's controls can be seen and reached; a
+        // larger one covers the picture, and what does not fit is cut off.
+        private static int settle(bool given, int wished, int size, int picture)
+        {
+            if (!given)
+                return (picture - size) / 2;
+            return size <= picture ? Math.Clamp(wished, 0, picture - size) : Math.Clamp(wished, picture - size, 0);
         }
 
         // The component is meant to resize the page to its rectangle. That was

@@ -51,9 +51,13 @@ in both builds. The one threading rule that matters more on 5.0 is in
 the 4.1 build (the probe at the desk and the game test) unless they say SPT
 5.0. On SPT 5.0 only the library's own test plugin and demo were run, on one
 machine, in `FullScreenWindow` at 1920x1080 and 100% display scaling.
-Exclusive fullscreen, other scaling, more than one monitor, image cursors, the
-mouse passing through an interactive overlay while the game holds it, the
-fault tests and multiplayer setups of any kind were not measured there.
+Other scaling, more than one monitor, image cursors, the mouse passing through
+an interactive overlay while the game holds it, the fault tests and
+multiplayer setups of any kind were not measured there. In exclusive
+fullscreen there was one run: the window test plugin declined with its own
+message and no window HUD appeared. That is said of window overlays; in-game
+overlays were run in exclusive fullscreen, see
+[In-game overlays on SPT 5.0](#in-game-overlays-on-spt-50).
 
 ## Lifecycle and threading
 
@@ -454,7 +458,9 @@ main thread, or your next `PumpEvents()`, and it is still delivered after
 `Dispose()`. `Applied` means the overlay is now in the requested state and was
 not before; `AlreadyThere` that it already was, with no event raised;
 `RefusedFullscreen` that the game is in exclusive fullscreen and the overlay
-stays hidden and alive; `Superseded` that a newer `Show`, `Hide` or `Toggle`
+stays hidden and alive (on SPT 5.0,
+[in-game overlays](#in-game-overlays-on-spt-50) were run in that mode);
+`Superseded` that a newer `Show`, `Hide` or `Toggle`
 replaced the request while it waited for the browser view; `Failed` and
 `Disposed` what they say, with `Disposed` winning over everything the request
 may have done; `QueueRefused` that the library's command queue refused it
@@ -707,7 +713,9 @@ new OverlayOptions
   - a `LoadHtml` or `Navigate` from the `Ready` handler included - is ordered
   behind every registration, because the browser applies them in the order
   they were made. So `window.overlay` already exists for your
-  script (unless the shim itself was refused, see `ChannelsAvailable`), a script
+  script (unless the shim itself was refused, see `ChannelsAvailable`; an
+  in-game overlay has one more case, see
+  [Differences to a window overlay](#differences-to-a-window-overlay)), a script
   sees what the earlier ones left on `window`, and the very first document -
   from `Navigate` or `LoadHtml`, even called right after `Create` - already has
   all of them. `Ready` does not wait; it never meant "the page is loaded".
@@ -1736,7 +1744,7 @@ makes no statement about it.
 
 | You want | Take |
 |---|---|
-| The page to be part of the game's picture | An in-game overlay. By the way it is drawn it needs no window over the game, so exclusive fullscreen and recordings or streams of the game are what it is for; neither was tried. |
+| The page to be part of the game's picture | An in-game overlay. It needs no window over the game and was run in exclusive fullscreen (below). By the way it is drawn, recordings or streams of the game are what it is for too; that was not tried. |
 | The page on an object in the game world, or inside an interface of your own | An in-game overlay with `InGameSurface.Detached`. |
 | The same mod for SPT 4.1 and 5.0 | A window overlay. |
 | `VirtualHosts`, `AcceptCertificates`, DevTools, downloads, or a browser profile apart from the game's | A window overlay. |
@@ -1751,6 +1759,23 @@ together with in-game ones, and after they were closed an in-game panel took a
 real click. By the way they are drawn, a window overlay lies over every in-game
 overlay, whatever its `Order`. What input, close keys and the cursor do while
 both kinds are up was not run.
+
+**Exclusive fullscreen.** A window overlay cannot be shown there, so for
+players who use that mode take the in-game engine. It was run there on one
+machine (Direct3D 11, one display of 1920x1080 at 60 Hz), in two sessions:
+
+- A HUD that existed when the mode was switched on in the game's settings
+  stayed visible and kept being fed.
+- In the menu a panel passed the test plugin's self-test (23 of 23 checks),
+  took a real click at the right page coordinate, typed text and the wheel,
+  and Escape closed it.
+- In that mode the resolution was changed to 2560x1440 and to 1280x720, and
+  the HUD followed.
+- After Alt+Tab away and back, HUD and panel were alive, the HUD was fed, the
+  panel still had input and the textures were the same objects.
+- In a Factory raid a HUD and a detached quad were visible (at 2560x1440 the
+  quad was softened in places by the game's post-processing), and a shown
+  panel took a real click and closed on Escape.
 
 ### Creating one
 
@@ -2009,12 +2034,30 @@ Both arrived in 1.16.0.
 
 | Surface | Who draws | Page size | Input |
 |---|---|---|---|
-| `InGameSurface.Screen`, `Transparent` false: a **panel** | The library, over the game's picture, centred unless `SetBounds` places it | `Width` x `Height`; 0 means 80% of the picture's width and 85% of its height | With `TakeInputWhenShown` or `SetInput` |
+| `InGameSurface.Screen`, `Transparent` false: a **panel** | The library, over the game's picture, centred unless `SetBounds` places it | `Width` x `Height`; 0 means 80% of the picture's width and 85% of its height, following the picture | With `TakeInputWhenShown` or `SetInput` |
 | `InGameSurface.Screen`, `Transparent` true: a **HUD** | The library, over the whole picture | The game's picture; `Width`, `Height` and `SetBounds` do nothing | Never |
 | `InGameSurface.Detached` | Nobody but you: `Texture` or `CreateMaterial()` | `Width` x `Height`; 0 means 1280 and 720 | With `SetInput` only |
 
 Sizes are kept between 16 and 4096 pixels. There is no frame and no title bar
 in any of them.
+
+**Where a panel is.** For a panel, `SetBounds` x and y are pixels of the game
+picture, counted from its top left, not desktop coordinates. The library keeps
+the place you asked for and works out the real one from it, at creation, at
+`SetBounds` and after every change of the picture's size. A panel that fits the
+picture is kept wholly on it. One that is larger than the picture in one
+direction covers the picture in that direction, and what does not fit is cut
+off. A panel that had to move returns towards the asked place when the picture
+grows, as far as it fits. A place you never gave stays centred. A width or
+height you never gave (neither in `OverlayOptions` nor with `SetBounds`) is 80%
+of the picture's width or 85% of its height and follows the picture; a size you
+gave is in pixels and is not scaled with the picture.
+
+Seen in the game: a panel with no size and no place was 1536x918, centred, at
+1920x1080, and 1024x612, centred, after the picture changed to 1280x720. A
+900x600 panel sent to x 2000, y 100 on a 1280x720 picture was drawn at 380,100,
+and at 1020,100 after the picture went back to 1920x1080. A centred 900x600
+panel at 1280x720 in exclusive fullscreen was drawn at 190,60.
 
 ### IInGameOverlay
 
@@ -2024,7 +2067,7 @@ It is an `IWebOverlay` and adds these, all since 1.16.0:
 |---|---|
 | `Texture` | The page's picture, a `Texture2D`; null until `Ready`, and after a failure or `Dispose`. The library owns it: do not destroy it. Main thread only. |
 | `CreateMaterial()` | A new material that shows the page the right way up; null until `Ready`. You own it and destroy it. Main thread only. |
-| `TextureChanged` | The texture object was replaced, which a change of size can do; a material made before keeps the old one. In the one resize that was looked at the object stayed, and the event was never seen raised. |
+| `TextureChanged` | The texture object was replaced, which a change of size can do; a material made before keeps the old one. In the one resize that was looked at the object stayed, and the event was not raised in a session with changes of the HUD's size, a renderer crash and a raid. Handle it all the same. |
 | `HasInput` | Whether this overlay holds keyboard and mouse right now. |
 | `SetInput(on)` | Take them or give them back. No effect on a HUD. While the overlay is hidden or not ready the wish is kept and applies once it shows; `Hide`, a failure and a close key take the wish back. |
 | `InputChanged` | `HasInput` changed, with the new value. Not raised by `Dispose`. |
@@ -2050,6 +2093,10 @@ screen the library feeds mouse and keyboard itself.
   `MainThread`; `DispatchOnMainThread` changes nothing here. With `Manual` they
   wait for your `PumpEvents()`. A `Ready` or `Failed` subscribed after the fact
   arrives later in the same way, never inside the `+=`.
+- With `Manual`, one run saw no event for 11 seconds while the overlay's state
+  already said the page was loaded; one `PumpEvents()` call then delivered
+  `VisibilityChanged`, `Ready`, `PageLoaded` and the queued channel messages,
+  in that order, inside the call.
 - `OnRequest` handlers and the answers of `Request`, `ExecuteScript` and
   `Show(completed)` arrive on the game's main thread too, also under the
   default dispatch (with `Manual` they wait for `PumpEvents()`). A handler
@@ -2087,7 +2134,10 @@ without area parks it.
   letter, digit, space, punctuation) counts only with Ctrl or Alt held, and not
   while AltGr is held, so typing does not close the page. Any other key counts
   by itself. If none of your close keys can count on its own, Escape is added,
-  with a warning.
+  with a warning. An empty or null list gets Escape too, with a warning of its
+  own, because an overlay with input holds the game's controls; a window
+  overlay honours an empty list. Seen with an empty list: the warning when the
+  overlay first took input, and Escape closed it.
 - **A hotkey that is also a close key.** A `Show`, `Toggle` or `SetInput(true)`
   made in the frame in which that key closed the overlay is ignored (a
   `Show(completed)` answers `Superseded`), so one press closes and the next
@@ -2107,6 +2157,12 @@ without area parks it.
   give a canvas that must stay clickable a higher one.
 - **The wheel over a panel**: one notch scrolled 104 page pixels. A drag
   reaches the page and does not scroll it.
+- **The game window losing focus** is not told to the page. In one run with
+  Alt+Tab (task switcher open) it got no `blur`, `document.hasFocus()` stayed
+  true and `document.visibilityState` stayed `visible`. A key that is down at
+  that moment gets no `keyup`: with Alt+Tab in exclusive fullscreen the page
+  saw `keydown` for Control and Alt and no `keyup`. Do not rely on `keyup` to
+  end a held action. Before the first click in a panel `hasFocus()` was false.
 - **When the game's controls cannot be held back** (a game update changed what
   the library uses), the panel is shown, takes no input, and its close keys
   still hide it, with a warning. This was not provoked in the game.
@@ -2144,7 +2200,9 @@ HUD: there is no see-through panel.
 - The page's `overlay.beginMove()` and `beginResize()` answer `'refused'`, with
   one warning (seen in the game). Place a panel with `SetBounds`.
 - `SetBounds` places and sizes a panel, sizes the page of a detached overlay
-  and does nothing to a HUD. It holds for the life of the overlay and is not
+  and does nothing to a HUD. For a panel x and y are pixels of the game picture
+  and a panel that fits is kept wholly on it (see
+  [InGameOptions and InGameSurface](#ingameoptions-and-ingamesurface)). It holds for the life of the overlay and is not
   saved for the next game session.
 - `Dispose()` raises nothing: no `Closed`, `VisibilityChanged` or
   `InputChanged`, where a window overlay raises `Closed` and
@@ -2162,25 +2220,60 @@ page the input's `cancel` event, and no file dialog appeared.
 **Downloads.** The engine asks the game's browser to refuse every download. The
 browser's own download switch was not enough: with it alone, a link with a
 `download` attribute wrote a file into the Windows user's Downloads folder.
-With the additional order in the current engine, five tries in one session
-wrote no file: links with a `download` attribute to a `data:` address (from a
+With the additional order, five tries in one session with an earlier build of
+the engine wrote no file: links with a `download` attribute to a `data:` address (from a
 panel and from a HUD), to a `blob:` address and to the page's own local `https`
 address, and a frame sent to a `data:` address (that last one was never seen
-writing a file without the order). Not measured: a download started by a
-server's answer, whether the order also reaches the game's own shop pages while
-an in-game overlay lives (the shop opened and showed its content), and whether
-the browser drops it when another view closes (the library repeats it every two
-seconds). The library logs nothing when a download is refused. If the browser
-does not take the order at all, a warning says so.
+writing a file without the order). A download started by a server's answer was
+run with a local test server: after a click on a link to an attachment the
+server served it, no file was written and the page kept `window.overlay`; a
+`Navigate` straight to the attachment wrote no file either and ended as a load
+that did not start (see below). Both times the Downloads folder's modification
+time changed although no file remained, so the browser appears to create
+something there and remove it. Not measured: whether the order also reaches the
+game's own shop pages while an in-game overlay lives (the shop opened and
+showed its content), and whether the browser drops it when another view closes
+(the library repeats it, see the next paragraph). The library logs nothing when
+a download is refused. If the browser does not take the order at all, a warning
+says that downloads and permission requests are not refused by that overlay.
 
 **Permissions, passwords, autofill.** A window overlay denies permission
-requests and switches password saving and autofill off. The in-game engine sets
-none of these. One run saw this: on a local `https` page, geolocation, camera,
-microphone, notifications and clipboard reading read `prompt` and clipboard
-writing `granted`; a microphone request was refused, a geolocation request had
-neither succeeded nor failed after 13 s, and no prompt was on the screen. A page
-loaded with `LoadHtml` read `denied` for all six. Password saving and autofill
+requests and switches password saving and autofill off. The in-game engine
+tells the game's browser to refuse these permissions: geolocation,
+notifications, camera, microphone, clipboard reading, MIDI (with and without
+system-exclusive messages), display capture, accelerometer, gyroscope,
+magnetometer, ambient light sensor, idle detection, local fonts and window
+management. Writing to the clipboard is left alone, as a window overlay's page
+may do that too. It sends nothing for password saving and autofill, and those
 were not looked at.
+
+- The setting is browser-wide: while an in-game overlay exists it also applies
+  to the game's own browser pages, the shop.
+- The browser gives no answer to these orders, so a permission name it does not
+  know fails without the library being able to tell.
+- The browser drops such settings made through one view when that view closes,
+  also for the others. The engine sends its orders again every 2 seconds, and
+  every 250 ms for 3 seconds after it has disposed one of its views. A view the
+  game itself closes is not noticed; there the 2 second repeat applies.
+
+Measured on a page from `http://127.0.0.1`: every permission in the list read
+`denied`, except the ambient light sensor, which this browser could not be
+asked about. Clipboard writing read `granted` and persistent storage, which is
+not in the list, `prompt`. A notification request answered `denied` and a
+geolocation request ended with error code 1, each after 11 ms; reading the
+clipboard and a microphone request were rejected with `NotAllowedError`; a
+camera request ended with `NotFoundError`, because the machine has no camera,
+so it says nothing about the refusal. After the settings were reset by hand the
+page read `granted` for the accelerometer and `prompt` for ten others (camera,
+microphone, geolocation and notifications among them), and about 0.6 s later
+`denied` again. While a second panel
+was disposed, a page that read its states every 50 ms for 5 seconds saw nothing
+but `denied`. A page loaded with `LoadHtml` is not a secure context and read
+`denied` for every queried permission, also for clipboard writing and
+persistent storage, so it shows nothing about the orders. Writing to the
+clipboard from a real click in a panel succeeded; from a script without a
+click, while the page did not have focus, it was rejected, which is the
+browser's own rule.
 
 **Certificates.** SPT switches certificate checking off for the game's browser
 when the shop is first opened, for the whole browser and for the rest of the
@@ -2252,6 +2345,15 @@ that names the address, and loads your page again.
   so its top-level `let`, `const` and `class` do not become globals of the page
   (`var` and function declarations do). Where the policy refuses `eval`, the
   script runs unwrapped.
+- `UserScripts` find `window.overlay` when the page is from `LoadHtml`, from an
+  origin in `AllowedOrigins` at `Create`, or from a `Navigate` made right after
+  `Create`. When a later `Navigate` is the first to name an `http` or `https`
+  origin that is not listed, the user scripts run there before `window.overlay`
+  exists, and the library warns once per overlay if a user script can run on
+  that origin. So list in `AllowedOrigins` at `Create` every origin whose user
+  scripts need it. Seen: with such a late origin the user script found
+  `window.overlay` undefined, a script run later found it, and the warning was
+  logged; with the origin listed the user script found it, with no warning.
 - A frame of the page gets no `window.overlay`; in a window it gets its own,
   although what it sends does not arrive there either.
 - A hidden overlay's page reports `document.visibilityState` as `hidden` and
@@ -2270,14 +2372,22 @@ that names the address, and loads your page again.
   inside the document, without `PageLoaded`; the very same address again
   reloads it.
 - A load the browser never starts is reported after 10 seconds as a failed
-  load, with a warning.
+  load, with a warning. A `Navigate` to an address that answers with a download
+  ends like this, because downloads are refused: seen after 10.2 seconds, with
+  no file in the Downloads folder. In another run the next page load after it
+  worked at once.
 
 **Failures.** `Failure` is `EnvironmentFailed` (no browser, or the shop step
 above did not go through), `ViewFailed` (this overlay could not be built, or a refused
 first address), `VirtualHostFailed`, `AcceptCertificatesInvalid`,
 `RendererCrashed` or `Unknown` (the overlay's per-frame work kept failing). A
 page process that ends is answered by loading the page again, twice at most,
-then `RendererCrashed`; that was not run in the game. The library gives up on
+then `RendererCrashed`. A forced crash of a panel's page process was run: the
+library warned and loaded the page again; `RendererCrashed` was not reached in
+the game. An overlay with no page to load again (none was set, or the page had
+been given up) gets a warning that says so, and no attempt is counted; seen
+with an overlay that was never given a page, where a `Navigate` afterwards
+loaded its page. The library gives up on
 the browser for the session only when creating a browser view fails; a part
 missing in a later call costs that call, with one warning. `Transparency` is
 `Composition` for a `Transparent` overlay and `None` otherwise.
@@ -2293,30 +2403,41 @@ Frame times in a Factory raid, in windows of 5 s. Each row is one reading:
 | A later raid: no overlay visible | 5.5 ms (182 fps) |
 | The same raid: a full-screen HUD that is not fed | 5.5 ms (181.9 fps) |
 | The same raid: that HUD, one message per frame | 5.78 ms (172.9 fps) |
-| Last session: a fed HUD, a detached quad and a hidden panel | mean 4.9 ms (203 fps), 95th percentile 5.1 ms, slowest 5.6 ms; no reading without overlays |
+| Fifth session: a fed HUD, a detached quad and a hidden panel | mean 4.9 ms (203 fps), 95th percentile 5.1 ms, slowest 5.6 ms; no reading without overlays |
 
 In the first build of the engine, the first panel of a session was `Ready` 37
 frames after `Create` (about 0.35 s), later ones after 18 frames. What a panel
 or a detached overlay alone costs per frame, and what any of them costs in
 memory, was not measured.
 
+In exclusive fullscreen, in a Factory raid with a fed HUD, a detached quad and
+a hidden panel, one reading each: at 2560x1440, 5 s windows, 102.7 fps (mean
+9.7 ms, 95th percentile 9.9 ms) against 106.6 fps (mean 9.38 ms, 95th
+percentile 9.75 ms) without any overlay; in another session at 1920x1080, 10 s
+windows, 177.4 fps (mean 5.6 ms, 95th percentile 5.8 ms, slowest 8.8 ms)
+against 181.2 fps (mean 5.52 ms, 95th percentile 6.27 ms, slowest 19.8 ms).
+
 ### What was not tested
 
 The measurements in this chapter were made on one machine (SPT 5.0.0,
-borderless fullscreen at 1920x1080, display scaling 100 %, one monitor) with no
-other mod, most of them once. Some come from a probe that ran before the
-library's code was written; the others from five sessions in the game with the
-library and its test plugin, the first three with builds up to the engine as
-first committed, the last two with later builds (the download order only in the
-fifth). What carries no figure and no "seen" or "measured" may be stated from
-the code alone.
+Direct3D 11, one monitor of 1920x1080, display scaling 100 %) with no other
+in-game overlay mod, most of them once, in borderless fullscreen unless they
+say otherwise. Some come from a probe that ran before the library's code was
+written; the others from seven sessions in the game with the library and its
+test plugin, with builds of different stages of the engine. Exclusive
+fullscreen was run in two of them. What carries no figure and no "seen" or
+"measured" may be stated from the code alone.
 
-Not tested: exclusive fullscreen, recording or streaming, other resolutions and
-display scaling, more than one monitor, any other mod next to it, multiplayer
-setups, a renderer crash, AltGr with close keys, a failed input lock,
-`EventDispatch.Manual`, `TextureChanged` ever being raised, downloads started by
-a server's answer, camera and notification requests, whether the download order
-also reaches the game's own shop pages, whether the browser drops it when
-another view closes, and whether a browser process stays behind after the game
+Not tested: recording or streaming of the game's picture, more than one
+monitor, display scaling other than 100 %, HDR, a panel larger than the
+picture, `SetBounds` with negative values, a default-size panel when the picture
+grows, a detached overlay across a resolution change beyond the one to
+2560x1440 in exclusive fullscreen, a camera request on a machine with a camera,
+the ambient light sensor, whether the refused permissions and downloads matter
+for the game's own shop pages, the shop in exclusive fullscreen, other mods
+that draw their own interface, multiplayer setups, AltGr with close keys, a
+failed input lock, `TextureChanged` ever being raised, the exact moment at which
+the browser drops its settings when a view closes, whether it drops the
+download order then, and whether a browser process stays behind after the game
 quits (in the quits with in-game overlays alive the game itself was gone within
 5 s). The full record is in [INTERNALS.md](INTERNALS.md).

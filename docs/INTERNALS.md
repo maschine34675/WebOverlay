@@ -690,7 +690,8 @@ and [The in-game engine, in the running game](#the-in-game-engine-in-the-running
   it can be put on an object in the game world, and it is meant to go
   wherever the picture goes. It is also meant to be there in exclusive
   fullscreen, where the window engine refuses to show a window, and in
-  recordings of the game; neither was tested.
+  recordings of the game. Exclusive fullscreen was run (the sixth and seventh
+  session); recordings were not tested.
 - **It is an addition.** `WebOverlays.Create` and the window engine are as
   before. The two share the `IWebOverlay` contract, the options, the channel
   envelopes, the page shim (`ChannelProtocol`) and the log. No browser view,
@@ -786,12 +787,17 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   carry no id. The same target again is a reload and keeps buffered sends and
   retained values; another target drops both when its load starts, as in the
   window engine. A load the browser has not started after 10 s is reported as
-  failed.
+  failed, with a warning that says that an address answering with a download
+  ends like this.
 - **A view disposed while it is still starting** is closed when its start-up
   is over, after 120 s at the latest.
 - **A renderer that ends** is answered by loading the page again, twice in an
-  overlay's life; after that the overlay fails with `RendererCrashed`. Not
-  measured.
+  overlay's life; after that the overlay fails with `RendererCrashed`. The
+  first recovery attempt was run (sixth and seventh session, one run each); the
+  limit and the failure after it were not.
+  Where there is no page of the mod to load (none was set, or it had been
+  given up), no attempt is counted, and the warning says that none is loaded
+  and to call `Navigate` or `LoadHtml`.
 - **At the quit the library disposes no browser view itself.** The canvas and
   the input node are removed and the queue forgotten. The browser's canvas
   component disposes the view inside it when it is destroyed (read from the
@@ -817,6 +823,17 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   bridge and no `window.overlay`. When the mod navigates to a new origin, a
   new copy with the longer list is registered and the load waits two frames;
   older copies stay and do nothing there.
+- **For an origin first named after start-up, the user scripts run first.**
+  This concerns an `http` or `https` origin that is not in `AllowedOrigins`
+  and that `Navigate` names when the scripts are already registered. The new
+  copy of the page script is registered behind the user scripts, so in pages
+  there they run before `window.overlay` exists. Registrations cannot be taken
+  back, because the channel returns no ids, so the order cannot be repaired
+  that way. One warning per overlay says so where a registered user script can
+  run on that origin, and asks for the origin to be listed in
+  `AllowedOrigins` at creation. Origins listed there, pages from `LoadHtml`
+  and a `Navigate` made before the scripts are registered (right after
+  `Create`) are not affected.
 - **A token stands in for the sender.** A message of this browser names no
   sender. Each overlay has a random token of 32 hex digits, held in a closure
   of the core script, which puts it in front of every message; the host drops
@@ -845,13 +862,26 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   origin and frame rules, so a syntax error stops only its own script. One
   difference: a script without `Origins` is registered as it is, so it also
   runs in a foreign document for as long as that one is there.
-- **The library sets nothing for permission requests, password saving or
-  autofill** here, where the window engine denies the requests and switches the
-  other two off. One run saw, from a page at a local `https` address,
-  geolocation, camera, microphone, notifications and clipboard-read read as
-  `prompt` and clipboard-write as `granted`, a microphone request refused with
-  `NotAllowedError`, a geolocation request unanswered after 13 s and no prompt
-  on screen; from markup (a `data:` address) all six read `denied`.
+- **Permission requests are refused by an order to the browser.** The library
+  sends one `Browser.setPermission` message with the setting `denied` over the
+  DevTools channel for each of: geolocation, notifications, camera,
+  microphone, clipboard-read, midi (with and without sysex), display-capture,
+  accelerometer, gyroscope, magnetometer, ambient-light-sensor,
+  idle-detection, local-fonts and window-management. Writing to the clipboard
+  is left alone on purpose, as a window overlay's page may do that too. The
+  orders are sent when the page scripts are registered and again every 2
+  seconds, together with the download order. The setting is browser-wide: it
+  also applies to the game's own browser pages (the shop) while an in-game
+  overlay exists. The channel returns no answers, so a permission name that
+  the browser does not know fails without the library being able to tell.
+- **The repeat is faster after a view was closed.** The browser drops such
+  overrides when another view's channel closes (measured in the sixth
+  session). So for 3 seconds after the engine disposed one of its views, the
+  other views send their orders every 250 ms, and at once if the last send is
+  older than that. A view that the game itself closes (the shop) is not
+  noticed by the engine; there the 2 second repeat applies.
+- **The library sets nothing for password saving or autofill** here, where the
+  window engine switches both off.
 
 #### Navigation: there is no veto
 
@@ -898,11 +928,13 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
 - **So the browser is also told over the DevTools channel:**
   `Page.setDownloadBehavior` with `behavior: deny`. `registerBundle` sends it
   after `Page.enable` and before the page scripts, and `keepDownloadsDenied`
-  sends it again every two seconds while the view lives. The setting belongs to
-  the browser, not to the view; the repeat is there in case the browser drops
-  it when another view's channel closes, and that need is not shown. A send
-  that fails is warned about, and the repeat stops. `AllowDownloads = true` is
-  answered with a warning and changes nothing.
+  sends it again, with the permission orders, every two seconds while the view
+  lives (every 250 ms for 3 seconds after the engine closed a view). The
+  setting belongs to the browser, not to the view; the repeat is there in case
+  the browser drops it when another view's channel closes, which was measured
+  for permission overrides and not for this setting. A send that fails is
+  warned about, and the repeat stops. `AllowDownloads = true` is answered with
+  a warning and changes nothing.
 - **What was seen with it** (the fifth session): five tries wrote no file. A
   link to a `data:` address, the script that had written a file in the session
   before; a link to a `blob:` address; a frame pointed at a
@@ -911,9 +943,13 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   been created and disposed; and a `download` link to the own address of a page
   at a local `https` address. The block logs nothing when it refuses. The
   game's shop opened with its content with the block active.
-- **Not measured:** a download started by a server's answer, whether the block
-  also reaches the shop's own pages while an in-game overlay lives, and whether
-  the browser drops it when another view's channel closes.
+- **A download started by a server's answer** wrote no file, by a clicked link
+  or by `Navigate` (the sixth session, and `Navigate` again in the seventh).
+  The Downloads folder's modification time changed both times in the sixth,
+  so the browser appears to create something there and remove it.
+- **Not measured:** whether the block also reaches the shop's own pages while
+  an in-game overlay lives, and whether the browser drops it when another
+  view's channel closes.
 
 #### Input
 
@@ -950,7 +986,9 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
 - **Close keys are read from Unity by the library,** first thing in an
   overlay's frame. A key that types a character counts only with Ctrl or Alt
   held, not with AltGr; if none of the listed keys can close on its own, Escape
-  is added. A press does not count in the frame the overlay took input or
+  is added. An empty or null `CloseKeys` gets Escape too, with a warning of
+  its own, where a window overlay honours an empty list. A press does not count
+  in the frame the overlay took input or
   became the top, and `Show`, `Toggle` or `SetInput(true)` from the frame in
   which a close key closed the overlay is ignored, so that one key can be a
   mod's toggle and a close key.
@@ -990,6 +1028,19 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   page; the library looks ten frames after a change and resizes it itself
   where that has not happened. A HUD follows the size of the game's picture,
   looked at once a second.
+- **A panel's place is worked out from what the mod asked for**
+  (`settlePanel` and `settle` in `InGameScreen`), at creation, in `SetBounds`
+  and after every change of the picture's size. `SetBounds` x and y are pixels
+  of the game picture from its top left, not desktop coordinates. A panel that
+  fits the picture is kept wholly on it; one that is larger in a direction
+  covers the picture in that direction, and the rest is cut off. A place never
+  given stays centred. A width or height never given (neither in the options
+  nor through `SetBounds`) is 80 % of the picture's width and 85 % of its
+  height and follows the picture; a given size is in pixels and is not scaled.
+  The asked values are kept and the real place is not written back to them, so
+  that a panel that had to move for a smaller picture returns when the picture
+  grows. HUDs and detached overlays are not affected: a HUD covers the picture,
+  a detached overlay has no place.
 - **A detached overlay has no item.** The mod takes the texture or a material.
   A resize kept the texture object in the one run that looked, and
   `TextureChanged` was never seen raised.
@@ -1863,6 +1914,8 @@ and whether the mouse passes through the glass panel while the game holds it.
 #### What was not measured on SPT 5.0
 
 - Exclusive fullscreen and any display mode other than `FullScreenWindow`.
+  The sessions of the in-game engine ran exclusive fullscreen later; there the
+  window test consumer declined with its own message.
 - Display scaling other than 100 %, more than one monitor.
 - Image cursors: no cursor walk, no figures.
 - The mouse passing through an interactive overlay while the game holds it
@@ -1941,10 +1994,12 @@ One session each, unless said otherwise.
 
 #### The in-game engine, in the running game
 
-Five sessions on 2026-12-24 on one machine: SPT 5.0.0, borderless fullscreen
-at 1920 x 1080, display scaling 100 %, one monitor, with the library's own test
-plugin ([tools/GameTest](../tools/GameTest/README.md)) and no other mod. Each
-line below is one run unless said otherwise.
+Seven sessions on 2026-12-24 on one machine: SPT 5.0.0, display scaling
+100 %, one monitor, with the library's own test plugin
+([tools/GameTest](../tools/GameTest/README.md)) and no other in-game overlay
+mod. The first five ran in borderless fullscreen at 1920 x 1080; the sixth and
+seventh also in exclusive fullscreen. Each line below is one run unless said
+otherwise.
 
 Which build ran when:
 
@@ -1954,12 +2009,31 @@ Which build ran when:
 - The fourth added the reworked error path of the shop setup, the stacking by
   order of creation and comments.
 - The fifth added the download block.
-- The code of 1.16.0 differs from the fifth session's build in the wording of
-  two warnings (`AllowDownloads`, and the page script warning, which names
-  downloads only when the order to refuse them was not taken), in the shop
-  setup's error handling (the warning about a browser that runs without the
-  setup is left out once the library has called the setup itself; no run
-  reached that branch) and in comments.
+- The sixth ran the library as committed in 619f686, with the test plugin's
+  commands for that session. Against the fifth session's build it differs in
+  the wording of two warnings (`AllowDownloads`, and the page script warning),
+  in the shop setup's error handling (the warning about a browser that runs
+  without the setup is left out once the library has called the setup itself;
+  no run reached that branch) and in comments.
+- The seventh ran in two parts, on 619f686 with further changes that were not
+  committed: the panel placement rule, the permission orders and their faster
+  repeat, and several warnings in the first part; the warning for a renderer
+  that ends on an overlay without a page was run in the second.
+- The committed code of 1.16.0 differs from the build of the second part only
+  in the text of one XML documentation comment (`InGameApi.cs`). A library
+  hash depends on the commit it was built from, so the committed build has
+  another hash.
+
+The sessions with build hashes (SHA-256 of the files in the game folder, first
+20 hex digits). Sessions six and seven ran EFT 1.3.5.1 (build 48982), Unity
+6000.5.7f1, Direct3D 11, one 1920 x 1080 display at 60 Hz, with a test
+profile:
+
+| Session | `Anvil-WebOverlay.dll` | `Anvil-WebOverlayGameTest.dll` | Source state |
+|---|---|---|---|
+| sixth | `57e318ab271f070f947c` | `3f811d30d4b128654f74` | 619f686, test plugin with the sixth session's commands |
+| seventh, first part | `b772ee4dbd0c6a28e7a4` | `9ead59d94165cdee05fe` | 619f686 plus the first set of changes, uncommitted |
+| seventh, second part | `8597750451c769ae9318` | `5ad84c990c302cda9f6f` | 619f686 plus both sets of changes, uncommitted |
 
 **First session** (main menu and one Factory raid):
 
@@ -2092,9 +2166,13 @@ per second in the raid):
 
 - The self test passed 23 of 23 on a panel.
 - The download tries are listed under [Downloads](#downloads), the local
-  `https` page and the permission readings under
-  [Navigation](#navigation-there-is-no-veto) and
-  [The page side](#the-page-side).
+  `https` page under [Navigation](#navigation-there-is-no-veto).
+- That build sent no permission orders. From a page at a local `https`
+  address, geolocation, camera, microphone, notifications and clipboard-read
+  read as `prompt` and clipboard-write as `granted`, a microphone request was
+  refused with `NotAllowedError`, a geolocation request was unanswered after
+  13 s with no prompt on screen; from markup (a `data:` address) all six read
+  `denied`.
 - The shop opened with its content with the download block active.
 - A detached overlay of 1024 x 640, on a quad in front of the camera with the
   material from `CreateMaterial()`, showed its page upright and readable. The
@@ -2109,6 +2187,140 @@ per second in the raid):
   player teardown (`EFT.Player.OnDestroy`).
 - The library's log of the session had its ready line and the Info line about
   the shop step, and no warning.
+
+**Sixth session** (exclusive fullscreen; the library of 619f686, which sends no
+permission orders and lacks the placement rule described above; observations
+that the orders, the repeat or that rule address are marked):
+
+- The start state was borderless (Unity `FullScreenWindow`) at 1920 x 1080.
+- A switch to exclusive fullscreen through the game's settings screen with a HUD
+  alive: the game reported `ExclusiveFullScreen` at 1920 x 1080. The HUD stayed
+  visible and kept being fed (60 page frames a second, its corner markers in
+  all four corners), seen in screenshots of the desktop.
+- A panel in the main menu: the self test passed 23 of 23. A real click at
+  screen 864, 414 arrived at 354, 175 in the page, typed text reached the
+  field, two wheel notches arrived with `deltaY` 104 each and scrolled the list
+  by 208 pixels, Escape closed the panel (`InputChanged` false,
+  `VisibilityChanged` false, `Closed`). A frame read back from the game
+  contained panel and HUD.
+- Alt+Tab away and back: both overlays survived, the HUD kept being fed while
+  the game was minimised, the panel still had input, the textures were the same
+  objects. The page saw `keydown` for Control and Alt and no `keyup` for them.
+- A change to 2560 x 1440 through the game's settings: the HUD followed with no
+  `TextureChanged`. The 900 x 600 panel kept its place 510, 240 and was off
+  centre (addressed by the placement rule). A real click at screen
+  864, 415 arrived at 354, 176, and the wheel arrived too.
+- At 1280 x 720, set by the test command, the HUD followed. The panel at
+  510, 240 stuck out 130 pixels to the right and 120 at the bottom, so its
+  scrollbar and lower part could not be reached (addressed by the placement
+  rule).
+- The window test consumer declined with its own message and no window HUD
+  appeared.
+- A Factory raid at 2560 x 1440: the HUD was visible, the detached overlay
+  (1024 x 640, on a quad) visible and readable, softened in places by the
+  post-processing, and a real click on the quad arrived at the right page
+  coordinate. The panel with input got a click, Space arrived as `keydown` and
+  `keyup` and pressed the focused button, Escape closed it. Frame time, one
+  reading of 5 s each: with fed HUD, quad and hidden panel 102.7 frames per
+  second (mean 9.7 ms, p95 9.9), without any overlay 106.6 (mean 9.38, p95
+  9.75).
+- A renderer crash forced with `Page.crash` on a panel with a page: the warning
+  "loading the page again (attempt 1), because the page's process ended
+  (Crashed)", `PageLoaded` 58 ms later, then 23 of 23.
+- A loopback test server answered with an attachment. A clicked link: the
+  server served it, no file was written, the page kept `window.overlay`.
+  `Navigate` to the attachment: no file, after 10 s the load was reported as
+  failed with the warning about no start, and the next load worked at once.
+  Both times the Downloads folder's modification time changed although no file
+  remained.
+- A page at `http://127.0.0.1` (a secure context): geolocation read `prompt`, a
+  notification request was pending after 4 s, a camera request ended with
+  `NotFoundError` (no camera, so no verdict) (addressed by the permission
+  orders).
+- `Browser.setPermission` through a view's channel: after `denied` for
+  geolocation the page read `denied`. Set for notifications through a second
+  panel's channel, the first panel read `denied` too. After the second panel
+  was disposed both read `prompt` again, including the one set through the view
+  that lived on (addressed by the repeat).
+- `EventDispatch.Manual`: for 11 s no event was delivered while the overlay's
+  state already said the page was loaded; one `PumpEvents` call then delivered
+  `VisibilityChanged`, `Ready`, `PageLoaded` and the queued channel messages, in
+  that order, inside the call.
+- `TextureChanged` was not raised once in the session (HUD size changes,
+  renderer crash, raid).
+
+**Seventh session**, first part:
+
+- A panel without size and place at 1920 x 1080 borderless: a page of
+  1536 x 918, drawn from 192, 81 to 1728, 999. After a change to 1280 x 720: a
+  page of 1024 x 612, drawn centred from 128, 54 to 1152, 666, wholly on the
+  picture with its scrollbar reachable (seen in a frame read back).
+- A 900 x 600 panel with `SetBounds(2000, 100, 900, 600)` at 1280 x 720: drawn
+  at 380, 100, its right edge on the picture's. Back at 1920 x 1080 it was at
+  1020, 100, its right edge at 1920.
+- A page at `http://127.0.0.1` (secure context true): `permissions.query` read
+  `denied` for geolocation, notifications, camera, microphone, clipboard-read,
+  midi, display-capture, accelerometer, gyroscope, magnetometer,
+  idle-detection, local-fonts and window-management; clipboard-write read
+  `granted` and persistent-storage `prompt` (neither is in the list).
+  ambient-light-sensor could not be queried (`TypeError`), so nothing is known
+  about it. Real requests: `Notification.requestPermission` answered `denied`
+  after 11 ms, geolocation ended with error code 1 after 11 ms, clipboard
+  `readText` was rejected with `NotAllowedError`, a microphone request with
+  `NotAllowedError` after 56 ms, a camera request ended with `NotFoundError`
+  (no camera, no verdict). On a page from `LoadHtml` (a `data:` address, not a
+  secure context) every queried permission read `denied`, clipboard-write and
+  persistent-storage too, so such a page says nothing about the orders.
+- Comparison without the orders: after `Browser.resetPermissions` sent by hand
+  the page read accelerometer `granted` and camera, clipboard-read,
+  display-capture, geolocation, idle-detection, local-fonts, microphone, midi,
+  notifications and window-management `prompt`. About 0.6 s later (the next
+  repeat) all of them read `denied` (a sampler in the page read every 50 ms).
+- A second panel disposed while the first one's page sampled its states every
+  50 ms for 5 s: no state other than `denied` was seen.
+- An overlay with one user script, first page from `LoadHtml`: the script found
+  `window.overlay` (`object`). After `Navigate` to the test server's origin,
+  not in `AllowedOrigins`: the script found it undefined, a script run later
+  found it, and the warning about the late origin was logged. With the origin
+  listed at `Create`: the script found `window.overlay`, no warning.
+- Empty `CloseKeys`: the warning was logged when the overlay first took input,
+  and Escape closed the overlay.
+- `Navigate` to an address answering with a download: the warning about no
+  start after 10.2 s, no file in the Downloads folder (its modification time
+  changed again).
+- A renderer crash on a panel with a page: "loading the page again
+  (attempt 1), because the page's process ended (Crashed)", and the page loaded
+  again.
+
+**Seventh session**, second part:
+
+- A renderer crash on an overlay never given a page: the warning "... no page
+  is loaded again, because the mod has set none ...". A `Navigate` afterwards
+  loaded its page (`PageLoaded` after 2.3 s).
+- The self test passed 23 of 23 on a panel and 23 of 23 on a HUD, in
+  borderless 1920 x 1080.
+- `navigator.clipboard.writeText` from a real click in a panel's page at
+  `http://127.0.0.1` succeeded. From a script without a click, while the page
+  did not have focus, it was rejected with `NotAllowedError` (the browser's own
+  rule about focus, not the engine's order).
+- Before the first click in a panel `document.hasFocus()` was false, after a
+  click true. When the game window then lost focus (Alt+Tab, task switcher
+  open) the page got no `blur`, `hasFocus()` stayed true and `visibilityState`
+  "visible". So a page is not told that the game lost focus, and together with
+  the Alt+Tab of the sixth session a key that is down at that moment gets no
+  `keyup`.
+- Exclusive fullscreen, set by the test command: at 1920 x 1080 the game
+  reported `ExclusiveFullScreen` and the panel's self test passed 23 of 23. At
+  1280 x 720 the 900 x 600 panel was drawn centred at 190, 60, wholly on the
+  picture, and the HUD's corner markers were in all four corners (frame read
+  back).
+- A Factory raid in exclusive fullscreen at 1920 x 1080: HUD and detached quad
+  visible; on the panel with input a real click at screen 864, 414 arrived at
+  354, 175, and Escape closed it. Frame time, one reading of 10 s each: with
+  fed HUD, quad and hidden panel 177.4 frames per second (mean 5.6 ms, p95 5.8,
+  slowest 8.8), without any overlay 181.2 (mean 5.52, p95 6.27, slowest 19.8).
+- The library's warnings in both parts were the ones named above and no others.
+  No error was logged.
 
 **The error paths of the shop setup, in a console harness** against the library
 DLL, each case its own process, with a stand-in for SPT's type (the build of the
@@ -2134,17 +2346,25 @@ Frame times in the Factory raid, windows of 5 s:
 
 **Not measured:**
 
-- Exclusive fullscreen, recordings and streams, other resolutions than
-  1920 x 1080, display scaling other than 100 %, more than one monitor.
-- Any other mod next to it, and multiplayer setups of any kind.
-- A renderer crash and its recovery, a browser that reports no start of a load,
-  a lock on the game's controls that cannot be taken.
-- AltGr with close keys.
-- `EventDispatch.Manual`, and whether `TextureChanged` is ever raised.
-- Downloads started by a server's answer, whether the download block also
-  reaches the shop's own pages, and whether the browser drops it when another
-  view's channel closes.
-- Camera and notification requests.
+- Recordings and streams of the game picture (whether capture software picks up
+  in-game overlays).
+- More than one monitor, display scaling other than 100 %, HDR.
+- A panel larger than the picture, and `SetBounds` with negative values: the
+  rule is read from the code only. What was run is a panel pushed past the
+  right edge and the default panel after the picture shrank.
+- A default-size panel when the picture grows, and a detached overlay across a
+  resolution change beyond what the sixth session saw.
+- A camera request on a machine with a camera; ambient-light-sensor.
+- Whether the refused permissions and downloads matter for the game's own shop
+  pages, and the shop in exclusive fullscreen.
+- Other mods that draw their own interface, and multiplayer setups of any
+  kind.
+- A lock on the game's controls that cannot be taken, and AltGr with close
+  keys.
+- Whether the browser drops the download setting when another view's channel
+  closes, and the exact moment at which it drops permission overrides (that it
+  does was measured, and the repeat covered it in one run).
+- Exclusive fullscreen beyond one machine with Direct3D 11 in two sessions.
 - The error paths of the shop setup in the game.
 - Whether a browser process stays behind after the game has quit.
 

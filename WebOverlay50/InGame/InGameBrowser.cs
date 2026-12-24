@@ -794,6 +794,9 @@ namespace WebOverlay
                     }
 
                     view.Dispose();
+                    // Also from here: a view that was still starting is
+                    // closed later than its overlay asked for it.
+                    InGameHost.NoteBrowserClosed();
                 }
             }
             catch (Exception ex)

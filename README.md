@@ -25,9 +25,9 @@ overlays.
 |---|---|
 | Current version | see [Releases](https://github.com/maschine34675/WebOverlay/releases) - the changelog names what each one changed |
 | Tested with | SPT 4.1.x (BepInEx 5), in game. SPT 5.0.0 (BepInEx 6, IL2CPP): in game with the library's own demo and test plugin only - [`docs/INTERNALS.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/INTERNALS.md) says what was run |
-| Game coupling | window overlays: none at compile time - they use only BepInEx and Unity, and their one game integration (asking EFT for the cursor) is reflective and falls back harmlessly. The in-game overlays of the SPT 5.0 build use the game's input system and browser, and run SPT's one-time shop setup by reflection |
+| Game coupling | window overlays: none at compile time - they use only BepInEx and Unity, and their one game integration (asking the game for the cursor) is reflective and falls back harmlessly. The in-game overlays of the SPT 5.0 build use the game's input system and browser, and run SPT's one-time shop setup by reflection |
 | Needs | Windows. Window overlays need the WebView2 runtime (in-box on current Windows 10/11 - and any machine that has run the SPT 4.1 launcher has it, the launcher's own UI is WebView2); in-game overlays do not use it |
-| Window modes | borderless windowed or windowed; exclusive fullscreen is refused with a log line. An in-game overlay has no window; exclusive fullscreen was not tested with it |
+| Window modes | borderless windowed or windowed; exclusive fullscreen is refused with a log line. An in-game overlay has no window; it was seen working in exclusive fullscreen on one machine with Direct3D 11 |
 | Not for | untrusted or arbitrary remote content - the security defaults assume pages the mod itself provides |
 
 Links in this file point at the repository rather than at neighbouring files,

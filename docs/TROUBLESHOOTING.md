@@ -70,13 +70,16 @@ switch them on when a symptom has no other trace.
 Needs borderless windowed or windowed mode. In exclusive fullscreen a window
 over the game would minimise it, so `Show()` refuses and logs there - from
 1.11.0 on; before that the plugin's probe read the display mode off the main
-thread and the refusal never fired in the game. Current Escape From Tushonka
+thread and the refusal never fired in the game. On SPT 4.1 Escape From Tushonka
 appears to stay borderless even when set to fullscreen, so this is insurance
 rather than a case you are likely to meet;
 `WebOverlayPlugin.IsDisplayModeSupported` is still public for a mod that
 wants to explain the situation in its own interface, and a mod that asks
-`Show(cb)` hears `RefusedFullscreen`. On SPT 5.0 the game ran in
-`FullScreenWindow` in the test; exclusive fullscreen was not measured there.
+`Show(cb)` hears `RefusedFullscreen`. On SPT 5.0 the game did switch to
+exclusive fullscreen in the test; in one run there the window test plugin
+declined with its own message and no window HUD appeared. The in-game engine
+(`InGameOverlays`) was seen working in exclusive fullscreen on one machine with
+Direct3D 11.
 
 And the failure that arrives late rather than never:
 
@@ -577,9 +580,18 @@ Related lines:
 - "the page loaded another document by itself and the page script did not
   report in from it, so nothing is sent to that document and PageLoaded is not
   raised for it."
-- "the page did not load (...)" - with "the browser reported no start of it
-  within 10 seconds" when the load never began. Call `Navigate` or `LoadHtml`
-  again when the page can be loaded.
+- "the page did not load (...)" - call `Navigate` or `LoadHtml` again when the
+  page can be loaded. When the load never began, the line reads: "the page did
+  not load (<address>): the browser reported no start of it within 10 seconds.
+  An address that answers with a download ends like this, because downloads are
+  refused. If it is a page and this repeats, dispose the overlay, create it
+  again and report it with the log. Call Navigate or LoadHtml again when it can
+  be loaded."
+- "the page's process ended (Crashed); no page is loaded again, because the mod
+  has set none. Call Navigate or LoadHtml to load one." (or "... because the
+  mod's page had been given up before. ...") - the page's process ended and the
+  overlay had no page of the mod to load. With one, the line is "loading the
+  page again (attempt N), because ...".
 
 The "loading the mod's page again" line and the first two of these are written
 at most once a minute per overlay, so a later case can pass without a line.
@@ -615,6 +627,29 @@ null. Null without that line means: the script did not answer within 10 seconds,
 the document was replaced, the page is not your target, the call failed or was
 not accepted, or the overlay failed or was disposed.
 
+## In-game overlay: a user script does not find `window.overlay`
+
+> the origin <origin> was first named after the overlay had started, so in pages there the UserScripts run before window.overlay exists. List every origin whose user scripts need window.overlay in OverlayOptions.AllowedOrigins when the overlay is created.
+
+This concerns an `http` or `https` origin that `Navigate` named after the page
+scripts were registered and that was not in `AllowedOrigins`. A script that runs
+later in such a page finds `window.overlay`. Pages from `LoadHtml` and a
+`Navigate` made right after `Create` are not affected. The line is written once
+per overlay, when a registered user script can run on that origin.
+
+## In-game overlay: the panel is not where `SetBounds` put it
+
+For a panel, `SetBounds` x and y are pixels of the game's picture, counted from
+its top left, not desktop coordinates. A panel that fits the picture is kept
+wholly on it, so a place beyond an edge ends at that edge. One that is larger
+than the picture in one direction covers the picture in that direction, and the
+rest is cut off. When the picture grows again, a panel that had to move returns
+to the place the mod asked for.
+
+A place the mod never gave stays centred. A width or height the mod never gave
+is 80 % of the picture's width and 85 % of its height and follows the picture; a
+given size is in pixels and is not scaled with it.
+
 ## In-game overlay: the panel takes no input
 
 Clicks go through the panel to the game, or typing does nothing.
@@ -649,6 +684,11 @@ library does not know where your object is, so the mod calls `PointerMove`,
   With codes the game cannot read at all the line is "none of the CloseKeys can
   be read in the game, so Escape closes the overlay instead." Use a function
   key.
+- **`CloseKeys` is empty or null.** A window overlay honours an empty list; an
+  in-game overlay with input gets Escape, and the log says:
+
+  > CloseKeys is empty. An in-game overlay with input holds the game's controls, so Escape is added as the way out.
+
 - **Escape was not listed.** `CloseKeys` replaces the default; list `0x1B` with
   your own keys if Escape should close as well.
 - **The panel has no input**, or is not the top one of several. Close keys act
@@ -680,14 +720,19 @@ a picture that is no longer updated; hide the object yourself.
 
 An in-game overlay is meant to write no file: the library switches the browser's
 downloads off, orders it to refuse them, and repeats that order every two
-seconds while the overlay lives. A refused download logs nothing.
+seconds while the overlay lives (every 250 ms for 3 seconds after the engine
+disposed one of its browser views). A refused download logs nothing. `Navigate` to an address
+that answers with a download ends after 10 seconds with "the page did not load"
+and "no start of it", see
+[the page is loaded again by itself, or stays blank](#in-game-overlay-the-page-is-loaded-again-by-itself-or-stays-blank).
 
 What was seen: in one run with the switch alone, a link with a `download`
 attribute and a `data:` address wrote a file into the Windows user's Downloads
 folder. With the order added, five tries in one later run wrote no file, among
-them the same link and one with a `blob:` address. Not measured: a download
-started by a server's answer, and whether the order also reaches the game's own
-shop pages while an in-game overlay lives.
+them the same link and one with a `blob:` address. Downloads started by a
+server's answer, from a link and from `Navigate`, left no file; the Downloads
+folder's modification time changed all the same. Not measured: whether the
+order matters for the game's own shop pages while an in-game overlay lives.
 
 `AllowDownloads` has no effect here and gets one warning:
 
@@ -698,28 +743,32 @@ To offer a download, use a window overlay with `AllowDownloads = true`.
 If the browser does not take the order, the log says so, and a download may
 then be written:
 
-> overlay 'title' (owner): the game's browser took no order to refuse downloads, so a download that a page of this overlay starts may be written to the user's Downloads folder.
+> overlay 'title' (owner): the game's browser took no order to refuse downloads, so a download that a page of this overlay starts may be written to the user's Downloads folder, and this overlay does not refuse the permission requests of its pages.
 
 Where the browser takes no such message at all, the line is the one about page
 scripts instead, and it ends the same way:
 
-> overlay 'title' (owner): the game's browser took no page scripts, so window.overlay and the user scripts are missing in every page of this overlay, and a download that a page starts is not refused. Dispose the overlay and create it again; if it repeats, report it with the log.
+> overlay 'title' (owner): the game's browser took no page scripts, so window.overlay and the user scripts are missing in every page of this overlay, and neither a download that a page starts nor a permission request is refused by this overlay. Dispose the overlay and create it again; if it repeats, report it with the log.
 
 Neither line was seen in the game.
 
 ## In-game overlay: a page asks for microphone, camera or location
 
-The library sets nothing for a page's permission requests in the in-game engine
-(a window overlay denies them), and no prompt was seen. What one run saw:
+The in-game engine refuses a page's permission requests, as a window overlay
+does, and shows no prompt. It tells the browser to deny location, notifications,
+camera, microphone, reading the clipboard, MIDI, display capture, motion and
+light sensors, idle detection, local fonts and window management, and repeats
+that together with the order to refuse downloads. Writing to the clipboard is
+left alone. The setting is browser-wide, so it also applies to the game's own
+shop pages while an in-game overlay exists. The browser answers none of these
+orders, so the library cannot tell whether it knows a name.
 
-- From an `https` page on this machine, a microphone request was refused with
-  `NotAllowedError`. A location request had neither succeeded nor failed after
-  13 seconds. A camera request was not tried.
-- A page loaded with `LoadHtml` read every permission asked about, these three
-  among them, as `denied`.
-
-Do not build on these requests in an in-game page, and give any such call a
-time limit of its own.
+In one run a page from `http://127.0.0.1` read `denied` for each of them except
+the ambient light sensor, which this browser could not be asked about, and
+requests for notifications, location, microphone and reading the clipboard were
+refused. A camera request ended with `NotFoundError`, on a machine without a
+camera. Writing to the clipboard from a click succeeded; from a script without
+a click, in a page without focus, the browser rejected it.
 
 ## In-game overlay: my own interface cannot be clicked
 

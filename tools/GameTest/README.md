@@ -254,6 +254,7 @@ The overlays are named `panel`, `hud`, `detached`, `second`, `variant`,
 | `csp` | Loads a page that forbids `eval` and checks `ExecuteScript` on it. |
 | `page` | Loads the test page into the panel again. |
 | `navigate <url>` | `Navigate` on the panel. |
+| `navigate-on <overlay> <url>` | `Navigate` on a named overlay. |
 | `nav-foreign <url>` | The panel's page sends itself to the address by script. |
 | `forge-url <address>` | The panel's page forges the browser's report of a new address. |
 | `reload [overlay]` | Loads the overlay's last target again. |
@@ -266,9 +267,47 @@ The overlays are named `panel`, `hud`, `detached`, `second`, `variant`,
 | `script <javascript>` | `ExecuteScript` on the panel and logs the answer. |
 | `script-on <overlay> <javascript>` | The same on a named overlay. |
 | `sendkey <key> [overlay]` | `SendKey`, on `detached` unless an overlay is named. |
-| `variant <opacity\|theme\|vhost\|cert>` | A further panel with one option set: `Opacity` 0.5, `InjectTheme`, `VirtualHosts`, `AcceptCertificates` (the last two are expected to fail). |
+| `variant <kind>` | A further panel, replacing an earlier variant: 420 x 280 at 1440,60 with the test page unless the kind says otherwise. The kinds are listed [below](#variant-kinds). |
 | `variant-dispose` | Disposes it. |
+| `pump [on\|off]` | `PumpEvents` on the variant: once without an argument, every frame with `on`, until `off`. |
+| `screen` | Logs the screen mode, picture size, display size, graphics device, focus and dpi. |
+| `screenmode <w> <h> <exclusive\|borderless\|windowed>` | Calls Unity's `Screen.SetResolution`. It does not change the game's saved settings, so the game's settings screen then shows something else. |
+| `serve`, `serve-stop` | Starts and stops the [test server](#test-server). |
 | `devtools <overlay> <json>` | Sends one raw DevTools message to that overlay's browser view. It reaches into the library's private parts by reflection: a test tool only, which no mod may do. |
+
+### Variant kinds
+
+| Kind | What it is for |
+| --- | --- |
+| `opacity` | `Opacity` 0.5. |
+| `theme` | `InjectTheme`. |
+| `vhost` | `VirtualHosts`, expected to fail. |
+| `cert` | `AcceptCertificates`, expected to fail. |
+| `manual` | `EventDispatch.Manual`, to be delivered with `pump`. |
+| `default` | Neither a size nor a place: the library's default panel. |
+| `nokeys` | Empty `CloseKeys`. |
+| `empty` | No page is ever set. |
+| `userscript` | One user script that notes whether `window.overlay` exists when it runs (in `window.igtAtStart`, with the page's origin). |
+| `userscript-listed` | The same with the test server's origin in `AllowedOrigins`; needs `serve` first. |
+
+### Test server
+
+`serve` listens on the loopback address only, on a free port, on its own
+thread, and logs `STATE serve port=<port> ...` with both addresses. It has two
+answers: a path that starts with `/file` gets an attachment named
+`wo-served-test.txt`, every other path a small page that links to `/file`.
+
+Two checks need that page, so run `serve` first:
+
+- Permission states: `navigate-on panel http://127.0.0.1:<port>/` and read them
+  from that page. A page from `LoadHtml` is not a secure context and read
+  "denied" for every permission queried, so it says nothing about what the
+  library sets.
+- User scripts and an origin first named after start-up: `variant userscript`,
+  `navigate-on variant http://127.0.0.1:<port>/`, then
+  `script-on variant window.igtAtStart` and
+  `script-on variant typeof window.overlay`. Repeat with
+  `variant userscript-listed` for the listed origin.
 
 ### Log lines (Info)
 
@@ -280,6 +319,8 @@ The overlays are named `panel`, `hud`, `detached`, `second`, `variant`,
   (`ShowOutcome`, `HideOutcome`, `ScriptResult result=...`, `DevTools sent=...`). `KeyPressed`
   would be a finding, since the engine does not raise it.
 - `STATE ...` - what the plugin created, disposed and saw.
+- `EVENT Served page <path>`, `EVENT Served attachment <path>` or `EVENT Served error <type>`,
+  each with `frame=<n>`: what the test server did.
 - `CHECK <name> PASS <detail>` or `CHECK <name> FAIL <detail>`; a selftest or `csp` ends with
   `CHECK <command> SUMMARY passed=<n> failed=<n> overlay=<name>`.
 - `PAGE overlay=<name> frame=<n> <text>` - what a page sent on its `log` channel.
