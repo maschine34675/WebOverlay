@@ -119,9 +119,10 @@ double) stops compiling on every minor that adds a member to the interface.
     for 3 seconds after the engine has disposed one of its browser views. The
     setting belongs to the browser, not to one overlay. `AllowDownloads` has no
     effect.
-  - Permission requests of pages are refused: location, notifications, camera,
-    microphone, reading the clipboard, MIDI, display capture, motion and light
-    sensors, idle detection, local fonts and window management. Writing to the
+  - The library tells the game's browser to refuse the permission requests of
+    pages: location, notifications, camera, microphone, reading the clipboard,
+    MIDI, display capture, motion and light sensors, idle detection, local
+    fonts and window management. Writing to the
     clipboard is left alone. The orders are sent and repeated together with the
     download order. The setting is browser-wide, so it also applies to the
     game's own browser pages (the shop) while an in-game overlay exists. The
@@ -200,7 +201,7 @@ With earlier builds of this version:
 - With a panel, a second panel, a HUD and a `Detached` overlay alive, the game
   was gone within 5 s of the quit.
 
-With a build that did not yet send the order to deny downloads:
+With a build whose only download measure was the browser's own download switch:
 
 - `alert`, `confirm`, `prompt`, a file input, `beginMove` and `beginResize`
   behaved as described above.
@@ -215,7 +216,7 @@ With a build that did not yet send the order to deny downloads:
 - A window panel and a window HUD were on screen together with in-game
   overlays.
 
-With a build that sends that order:
+With a build that also sends the order to deny downloads:
 
 - The self test passed 23 of 23 checks on a panel.
 - Five tries to download wrote no file into the Downloads folder.
@@ -229,8 +230,8 @@ With a build that sends that order:
 - Quit inside the raid with three in-game overlays alive: the game was gone
   within 5 s.
 
-With a later build that did not yet have the panel place rule described above
-and did not refuse permission requests:
+With a build without the panel place rule described above and without the
+permission orders:
 
 - Exclusive fullscreen, switched on in the game's settings while a HUD existed:
   the HUD stayed visible and was fed at 60 page frames per second, its corner
@@ -264,8 +265,8 @@ and did not refuse permission requests:
   `VisibilityChanged`, `Ready`, `PageLoaded` and the queued channel messages in
   that order.
 
-With the last two builds of this version (this version differs from the last one
-only in the text of one documentation comment):
+With the last two builds before this version's code was final (the final code
+differs from the last one only in the text of one documentation comment):
 
 - A panel with no size and no place was 1536x918 at 192,81 on a 1920x1080
   picture and, after a change to 1280x720, 1024x612 at 128,54.
@@ -302,6 +303,17 @@ only in the text of one documentation comment):
   5.6 ms, 95th percentile 5.8 ms, slowest 8.8 ms), with no overlay 181.2
   (5.52 ms, 6.27 ms, slowest 19.8 ms).
 
+With this version's code (it differs from the build that was run only in the
+text of one more documentation comment):
+
+- The self test passed 23 of 23 checks on a panel, and on a HUD in exclusive
+  fullscreen.
+- With a HUD and a hidden panel alive, the game's shop opened and showed its
+  content, and a click on another category showed that category; the HUD was
+  drawn over the shop. With the shop open the game was switched to exclusive
+  fullscreen: the shop's page stayed and a click on a third category showed it.
+- The library logged no warning and no error in that session.
+
 ### Not tested
 
 Recordings and streams of the game picture, display scaling other than 100 %,
@@ -311,11 +323,12 @@ whether a browser process stays behind after the game quits, `TextureChanged`
 being raised, a panel larger than the picture and `SetBounds` with negative
 values, a default-size panel when the picture grows, a `Detached` overlay
 across a change of resolution beyond the one above, a camera request on a
-machine with a camera, the ambient light sensor, whether the refused
-permissions and downloads matter for the game's own shop pages, the shop in
-exclusive fullscreen, at which moment the browser drops the permission settings
-when a view closes, and whether it drops the download setting then. Exclusive
-fullscreen was run on one machine, with Direct3D 11, in two sessions.
+machine with a camera, the ambient light sensor, a purchase, a download or any
+page of the game's shop beyond its category lists while an in-game overlay
+lives, opening the shop while already in exclusive fullscreen, at which moment the browser drops the permission
+settings when a view closes, and whether it drops the download setting then.
+Exclusive fullscreen was run on one machine, with Direct3D 11, in three
+sessions.
 
 ## [1.15.0]
 

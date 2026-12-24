@@ -731,8 +731,9 @@ attribute and a `data:` address wrote a file into the Windows user's Downloads
 folder. With the order added, five tries in one later run wrote no file, among
 them the same link and one with a `blob:` address. Downloads started by a
 server's answer, from a link and from `Navigate`, left no file; the Downloads
-folder's modification time changed all the same. Not measured: whether the
-order matters for the game's own shop pages while an in-game overlay lives.
+folder's modification time changed all the same. The game's shop opened and
+its category lists worked in one run while the orders were in force; a purchase
+or a download there was not tried.
 
 `AllowDownloads` has no effect here and gets one warning:
 
@@ -754,8 +755,8 @@ Neither line was seen in the game.
 
 ## In-game overlay: a page asks for microphone, camera or location
 
-The in-game engine refuses a page's permission requests, as a window overlay
-does, and shows no prompt. It tells the browser to deny location, notifications,
+The in-game engine has a page's permission requests refused, as a window
+overlay does; no prompt was seen in the test. It tells the browser to deny location, notifications,
 camera, microphone, reading the clipboard, MIDI, display capture, motion and
 light sensors, idle detection, local fonts and window management, and repeats
 that together with the order to refuse downloads. Writing to the clipboard is

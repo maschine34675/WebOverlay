@@ -7,7 +7,8 @@ namespace WebOverlay
     /// is rendered by the browser the game ships and drawn by the game, on
     /// screen or on an object of the mod's own. There is no window: such an
     /// overlay is part of what the game draws. That is meant for exclusive
-    /// fullscreen and for recordings of the game; neither was tested.
+    /// fullscreen and for recordings of the game; it was run in exclusive
+    /// fullscreen on one machine, recordings were not tested.
     ///
     /// This is an addition, not a replacement: <see cref="WebOverlays"/>
     /// keeps creating windows, and nothing here is used unless a mod calls

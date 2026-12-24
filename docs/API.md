@@ -1762,7 +1762,7 @@ both kinds are up was not run.
 
 **Exclusive fullscreen.** A window overlay cannot be shown there, so for
 players who use that mode take the in-game engine. It was run there on one
-machine (Direct3D 11, one display of 1920x1080 at 60 Hz), in two sessions:
+machine (Direct3D 11, one display of 1920x1080 at 60 Hz), in three sessions:
 
 - A HUD that existed when the mode was switched on in the game's settings
   stayed visible and kept being fed.
@@ -1776,6 +1776,8 @@ machine (Direct3D 11, one display of 1920x1080 at 60 Hz), in two sessions:
 - In a Factory raid a HUD and a detached quad were visible (at 2560x1440 the
   quad was softened in places by the game's post-processing), and a shown
   panel took a real click and closed on Escape.
+- The game's shop, open when the mode was switched on by the test plugin,
+  stayed and took a click on a category, with a HUD drawn over it.
 
 ### Creating one
 
@@ -2231,8 +2233,9 @@ server served it, no file was written and the page kept `window.overlay`; a
 that did not start (see below). Both times the Downloads folder's modification
 time changed although no file remained, so the browser appears to create
 something there and remove it. Not measured: whether the order also reaches the
-game's own shop pages while an in-game overlay lives (the shop opened and
-showed its content), and whether the browser drops it when another view closes
+game's own shop pages while an in-game overlay lives (the shop opened and its
+category lists worked with the orders in force; no download was tried there),
+and whether the browser drops it when another view closes
 (the library repeats it, see the next paragraph). The library logs nothing when
 a download is refused. If the browser does not take the order at all, a warning
 says that downloads and permission requests are not refused by that overlay.
@@ -2382,7 +2385,8 @@ above did not go through), `ViewFailed` (this overlay could not be built, or a r
 first address), `VirtualHostFailed`, `AcceptCertificatesInvalid`,
 `RendererCrashed` or `Unknown` (the overlay's per-frame work kept failing). A
 page process that ends is answered by loading the page again, twice at most,
-then `RendererCrashed`. A forced crash of a panel's page process was run: the
+then `RendererCrashed`; one that ends before the overlay is `Ready` is not
+retried, the overlay fails with `RendererCrashed` at once. A forced crash of a panel's page process was run: the
 library warned and loaded the page again; `RendererCrashed` was not reached in
 the game. An overlay with no page to load again (none was set, or the page had
 been given up) gets a warning that says so, and no attempt is counted; seen
@@ -2423,9 +2427,9 @@ The measurements in this chapter were made on one machine (SPT 5.0.0,
 Direct3D 11, one monitor of 1920x1080, display scaling 100 %) with no other
 in-game overlay mod, most of them once, in borderless fullscreen unless they
 say otherwise. Some come from a probe that ran before the library's code was
-written; the others from seven sessions in the game with the library and its
+written; the others from eight sessions in the game with the library and its
 test plugin, with builds of different stages of the engine. Exclusive
-fullscreen was run in two of them. What carries no figure and no "seen" or
+fullscreen was run in three of them. What carries no figure and no "seen" or
 "measured" may be stated from the code alone.
 
 Not tested: recording or streaming of the game's picture, more than one
@@ -2433,8 +2437,10 @@ monitor, display scaling other than 100 %, HDR, a panel larger than the
 picture, `SetBounds` with negative values, a default-size panel when the picture
 grows, a detached overlay across a resolution change beyond the one to
 2560x1440 in exclusive fullscreen, a camera request on a machine with a camera,
-the ambient light sensor, whether the refused permissions and downloads matter
-for the game's own shop pages, the shop in exclusive fullscreen, other mods
+the ambient light sensor, a purchase, a download or any page of the game's
+shop beyond its category lists while an in-game overlay lives, opening the
+shop while already in exclusive fullscreen
+(it was opened in borderless and stayed usable after the switch), other mods
 that draw their own interface, multiplayer setups, AltGr with close keys, a
 failed input lock, `TextureChanged` ever being raised, the exact moment at which
 the browser drops its settings when a view closes, whether it drops the

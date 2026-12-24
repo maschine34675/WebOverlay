@@ -690,8 +690,8 @@ and [The in-game engine, in the running game](#the-in-game-engine-in-the-running
   it can be put on an object in the game world, and it is meant to go
   wherever the picture goes. It is also meant to be there in exclusive
   fullscreen, where the window engine refuses to show a window, and in
-  recordings of the game. Exclusive fullscreen was run (the sixth and seventh
-  session); recordings were not tested.
+  recordings of the game. Exclusive fullscreen was run (the sixth, seventh and
+  eighth session); recordings were not tested.
 - **It is an addition.** `WebOverlays.Create` and the window engine are as
   before. The two share the `IWebOverlay` contract, the options, the channel
   envelopes, the page shim (`ChannelProtocol`) and the log. No browser view,
@@ -794,7 +794,9 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
 - **A renderer that ends** is answered by loading the page again, twice in an
   overlay's life; after that the overlay fails with `RendererCrashed`. The
   first recovery attempt was run (sixth and seventh session, one run each); the
-  limit and the failure after it were not.
+  limit and the failure after it were not. A renderer that ends before the
+  overlay is ready is not answered by a reload: the overlay fails with
+  `RendererCrashed` at once (read from the code, not run).
   Where there is no page of the mod to load (none was set, or it had been
   given up), no attempt is counted, and the warning says that none is loaded
   and to call `Navigate` or `LoadHtml`.
@@ -948,7 +950,8 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   The Downloads folder's modification time changed both times in the sixth,
   so the browser appears to create something there and remove it.
 - **Not measured:** whether the block also reaches the shop's own pages while
-  an in-game overlay lives, and whether the browser drops it when another
+  an in-game overlay lives (no download was tried there; the shop's category
+  lists worked with it in force), and whether the browser drops it when another
   view's channel closes.
 
 #### Input
@@ -1994,12 +1997,12 @@ One session each, unless said otherwise.
 
 #### The in-game engine, in the running game
 
-Seven sessions on 2026-12-24 on one machine: SPT 5.0.0, display scaling
-100 %, one monitor, with the library's own test plugin
-([tools/GameTest](../tools/GameTest/README.md)) and no other in-game overlay
-mod. The first five ran in borderless fullscreen at 1920 x 1080; the sixth and
-seventh also in exclusive fullscreen. Each line below is one run unless said
-otherwise.
+Eight sessions on 2026-12-24 and in the first minutes of 2026-12-25 on one
+machine: SPT 5.0.0, display scaling 100 %, one monitor, with the library's own
+test plugin ([tools/GameTest](../tools/GameTest/README.md)) and no other
+in-game overlay mod. The first five ran in borderless fullscreen at
+1920 x 1080; the sixth, seventh and eighth also in exclusive fullscreen. Each
+line below is one run unless said otherwise.
 
 Which build ran when:
 
@@ -2019,13 +2022,16 @@ Which build ran when:
   committed: the panel placement rule, the permission orders and their faster
   repeat, and several warnings in the first part; the warning for a renderer
   that ends on an overlay without a page was run in the second.
-- The committed code of 1.16.0 differs from the build of the second part only
-  in the text of one XML documentation comment (`InGameApi.cs`). A library
-  hash depends on the commit it was built from, so the committed build has
-  another hash.
+- The eighth, a short one, ran the library and the test plugin as committed in
+  661949d. Against the build of the seventh session's second part the
+  library's code differs only in the text of one XML documentation comment
+  (`InGameApi.cs`). The code of 1.16.0 differs from 661949d only in the text of
+  one more XML documentation comment (`InGameOverlays.cs`).
+- A library hash depends on the commit it was built from, so a build from a
+  later commit that changes documents only has another hash for the same code.
 
 The sessions with build hashes (SHA-256 of the files in the game folder, first
-20 hex digits). Sessions six and seven ran EFT 1.3.5.1 (build 48982), Unity
+20 hex digits). Sessions six to eight ran EFT 1.3.5.1 (build 48982), Unity
 6000.5.7f1, Direct3D 11, one 1920 x 1080 display at 60 Hz, with a test
 profile:
 
@@ -2034,6 +2040,7 @@ profile:
 | sixth | `57e318ab271f070f947c` | `3f811d30d4b128654f74` | 619f686, test plugin with the sixth session's commands |
 | seventh, first part | `b772ee4dbd0c6a28e7a4` | `9ead59d94165cdee05fe` | 619f686 plus the first set of changes, uncommitted |
 | seventh, second part | `8597750451c769ae9318` | `5ad84c990c302cda9f6f` | 619f686 plus both sets of changes, uncommitted |
+| eighth | `1d6bdc9e900579ed01a7` | `e90aafdbdc706fb39715` | 661949d |
 
 **First session** (main menu and one Factory raid):
 
@@ -2322,6 +2329,23 @@ that the orders, the repeat or that rule address are marked):
 - The library's warnings in both parts were the ones named above and no others.
   No error was logged.
 
+**Eighth session** (main menu, the committed build):
+
+- The self test passed 23 of 23 on a panel in borderless 1920 x 1080 and 23 of
+  23 on a HUD in exclusive fullscreen.
+- The game's shop with a HUD and a hidden panel alive, so with the download and
+  permission orders in force and repeated: opened from the main menu in
+  borderless, it showed its content, and a click on another category showed
+  that category. The HUD was drawn over the shop and kept being fed (60 page
+  frames a second).
+- With the shop open, the test command switched to exclusive fullscreen (the
+  game reported `ExclusiveFullScreen` at 1920 x 1080). The shop's page stayed,
+  a click on a third category showed it, and the shop's exit button led back to
+  the main menu.
+- Not done: opening the shop while already in exclusive fullscreen, a purchase
+  and a download in the shop.
+- The library logged no warning and no error in the session.
+
 **The error paths of the shop setup, in a console harness** against the library
 DLL, each case its own process, with a stand-in for SPT's type (the build of the
 fourth session; this code was the same in the fifth). No shop assembly, or the
@@ -2355,8 +2379,11 @@ Frame times in the Factory raid, windows of 5 s:
 - A default-size panel when the picture grows, and a detached overlay across a
   resolution change beyond what the sixth session saw.
 - A camera request on a machine with a camera; ambient-light-sensor.
-- Whether the refused permissions and downloads matter for the game's own shop
-  pages, and the shop in exclusive fullscreen.
+- A purchase, a download or any page of the game's shop beyond its category
+  lists while the download and permission orders are in force (the category
+  lists worked, the eighth session), and opening the shop while already in
+  exclusive fullscreen (it was opened in borderless and the mode switched
+  then).
 - Other mods that draw their own interface, and multiplayer setups of any
   kind.
 - A lock on the game's controls that cannot be taken, and AltGr with close
@@ -2364,7 +2391,7 @@ Frame times in the Factory raid, windows of 5 s:
 - Whether the browser drops the download setting when another view's channel
   closes, and the exact moment at which it drops permission overrides (that it
   does was measured, and the repeat covered it in one run).
-- Exclusive fullscreen beyond one machine with Direct3D 11 in two sessions.
+- Exclusive fullscreen beyond one machine with Direct3D 11 in three sessions.
 - The error paths of the shop setup in the game.
 - Whether a browser process stays behind after the game has quit.
 
