@@ -12,10 +12,18 @@ build.
 
 ## Consumer
 
+One set of sources, two builds: the one for SPT 4.1
+(`Consumer/WebOverlay.GameTest.csproj`, net472) and the one for SPT 5.0
+(`Consumer50/WebOverlay.GameTest50.csproj`, net10.0, the same files with the
+symbol `SPT50`). What follows holds for both unless it says otherwise; see
+[The 5.0 build](#the-50-build).
+
 Plugin `com.anvil.weboverlay.gametest`, assembly `Anvil-WebOverlayGameTest`.
 It is compiled against the oldest library it has to run with (1.13.0) and
 reaches everything newer by reflection, so one DLL loads against 1.13.0 and
-against newer builds. Place the DLL in `BepInEx/plugins/` by hand.
+against newer builds. Place the DLL in `BepInEx/plugins/` by hand. (The 5.0
+build is compiled against the 5.0 library of this working copy and depends on
+`>=1.13.0`.)
 
 ### Config entries (section `Test`)
 
@@ -76,7 +84,9 @@ logged as `quit order: <name> [focus signal during the quit]`, followed by
 arrives nested inside a quit event (because something on the main thread let sent window
 messages through there) shows the quit handler below it.
 
-Stall: `stall: posted to the overlay thread (<ms> ms)`, `stall: the overlay thread sleeps now, ...`,
+Stall (the thread abort outcome is a Mono outcome: .NET 10 has no thread abort,
+and what a stalled thread does at the quit of the 5.0 game was not measured):
+`stall: posted to the overlay thread (<ms> ms)`, `stall: the overlay thread sleeps now, ...`,
 then either `stall: the sleep ran out after <ms> ms` or
 `stall: the sleep was ended by the runtime's thread abort after <ms> ms`.
 
@@ -113,6 +123,94 @@ dotnet build tools/GameTest/Consumer/WebOverlay.GameTest.csproj -c Release -p:De
 this working copy. For a plugin that must also run against 1.13.0, point it at
 the 1.13.0 DLL. To check that it also compiles against a newer build, build
 again with that DLL and `-p:OutputPath=bin/ReleaseNew/`.
+
+## The 5.0 build
+
+### Build and placement
+
+```
+dotnet build WebOverlay50/WebOverlay50.csproj -c Release -v q -nologo
+dotnet build tools/GameTest/Consumer50/WebOverlay.GameTest50.csproj -c Release -v q -nologo
+```
+
+The 5.0 projects take BepInEx and the game's interop assemblies from NuGet
+packages, so they need no game folder. The library comes first:
+`WebOverlayDll` defaults to `WebOverlay50/bin/Release/Anvil-WebOverlay.dll`.
+The result is `tools/GameTest/Consumer50/bin/Release/Anvil-WebOverlayGameTest.dll`.
+There is no deploy step; place the DLL in `BepInEx/plugins/` of the SPT 5.0
+folder by hand.
+
+The plugin class is a `BasePlugin`, which Unity sends no messages, so
+`Consumer50/GameTestMessages.cs` hands them on to it. A warning
+`The message component could not be added: ...` means that none arrives.
+
+### Subscribing to the game's events
+
+The 5.0 build subscribes differently, because of what the game offers there:
+`Application.quitting` and `Application.focusChanged` are subscribed with
+`add_quitting` and `add_focusChanged`, but the game has no add or remove method
+for `wantsToQuit` and `unloading`, so `+=` joins the delegate into the field
+itself. Each converted delegate is kept: it has to stay rooted while the game
+holds it, and removing only recognises the very same one. Every subscription is
+attempted on its own; a failed one logs `Subscribing to <event> failed: ...`
+and costs none of the others.
+
+### Extra log lines
+
+At start, after the two file lines:
+`runtime: <framework>; unity <version>; graphics <type>; fullscreen mode <mode>; main thread <id>; apartment <state>`.
+
+`Report` logs, after its `report:` line:
+`library state: game window <hex>; cursor bridge available <True|False|unknown>; display mode supported <True|False>; fullscreen mode <mode>; cursor visible <True|False> lock <mode>`.
+
+### Entries that exist only in the 5.0 build (section `Test`)
+
+Both are false at start and set themselves back to false. Both post to the
+library's own thread, which is not attached to IL2CPP, so the thread has to
+exist: create an overlay first.
+
+**`Probe unity from overlay thread`** calls into the game from the library's
+thread. **This may end the game process**; the entry exists to measure exactly
+that. Its lines, in order:
+
+1. `overlay thread probe: main thread for comparison: managed id <id>; il2cpp thread <0x...|none>` (plus
+   `; vm thread <bool>` when there is one), written on the main thread.
+2. `overlay thread probe: posted to the overlay thread`, or
+   `overlay thread probe: not posted (<reason>)`.
+3. Then on the library's thread, each step as
+   `overlay thread probe: step <name>: about to run` followed by
+   `...: read <value>` or `...: threw <type>: <message>`. The first step,
+   `il2cpp thread before the calls`, asks whether the game's runtime knows the
+   thread.
+4. `overlay thread probe: about to read Time.frameCount on thread <id>`, then
+   `overlay thread probe: read <n>` or `overlay thread probe: threw <type>: <message>`.
+5. The further steps, in the form of point 3: `Application.unityVersion`,
+   `Screen.fullScreenMode`, `Cursor.visible`, `Camera.main`, `GameObject.Find`,
+   `new GameObject` (created and destroyed), `20000 texts` (20000 reads of
+   `Application.productName`; a thread the game's collector does not know may
+   only fail when it collects) and `il2cpp thread after the calls`.
+6. `overlay thread probe: all steps done`.
+
+A process that ends inside a step leaves that step's "about to" line as the
+last one; a managed catch does not see a native crash. A probe that returns
+does not show that such a call is safe.
+
+**`Probe log from overlay thread`** writes one log line from the library's
+thread:
+
+1. `overlay thread log probe: posted to the overlay thread`, or
+   `overlay thread log probe: not posted (<reason>)`.
+2. `overlay thread log probe: line written on thread <id>`, from the library's
+   thread, followed by a flush of the log listeners.
+
+The two lines come from two threads, so their order in the log is not fixed.
+
+### The Driver on 5.0
+
+The Driver is a separate net472 program. No cursor walk was run on SPT 5.0, so
+`harvest` has not been run against the 5.0 build, and no other mode of the
+Driver is part of the 5.0 measurements. The measurements are in
+[docs/INTERNALS.md](../../docs/INTERNALS.md#spt-50).
 
 ## Running a test: what went wrong before
 

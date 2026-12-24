@@ -31,7 +31,9 @@ similar.
   browser profile, so per-origin storage does not carry across (measured,
   row 253).
 - **Its own thread.** WebView2 is COM and needs a thread that is STA and pumps
-  messages. The game's main thread is neither, so the library runs one.
+  messages. On SPT 4.1 the game's main thread is neither; on SPT 5.0 it is STA
+  (measured), and the library runs a thread of its own there all the same (see
+  [Two builds from one set of sources](#two-builds-from-one-set-of-sources)).
 - **One command queue, drained by that thread, for every overlay of every
   mod.** A handle's `Show`, `Post`, `LoadHtml` and the rest are closures
   queued for the overlay thread; creations sit in a second queue so that a
@@ -145,7 +147,10 @@ similar.
   So `stop()` ends with `OverlayHost.WaitForEndAtQuit()`, after
   `OverlayHost.Shutdown()` (which still does not wait). It waits for the
   overlay thread to end, in two stages and with a bound of 2000 ms in all:
-  stage 1 (250 ms) only waits with `Thread.Join`, because a healthy teardown
+  stage 1 (250 ms) only waits with `Thread.Join` (the 5.0 build looks at
+  `Thread.IsAlive` and sleeps instead, in this and in the next stage, see
+  [Two builds from one set of sources](#two-builds-from-one-set-of-sources)),
+  because a healthy teardown
   is over by then (5 to 18 ms in the 7 game sessions in which it was, 20 to
   55 ms at the desk, 104 ms cold) and in those 7 sessions no focus callback
   was logged during the quit, which is what a call into the game's window
@@ -604,10 +609,74 @@ One caution: WebView2 transparency has regressed before in runtime updates
 (opaque instead of transparent, runtime 145.x, fixed since). If a HUD suddenly
 shows a dark background after a Windows update, suspect the runtime first.
 
+### Two builds from one set of sources
+
+SPT 4.1.x runs a Mono build of the game on Unity 2022 with BepInEx 5, and its
+plugins target net472. SPT 5.0.0 runs an IL2CPP build on Unity 6 with BepInEx 6
+on .NET 10. The library has a build for each, from one repository. The
+descriptions elsewhere in this part that name Mono or the runtime's thread
+abort are about the 4.1 build.
+
+- **Shared sources, one symbol.** The 4.1 projects own the sources. The 5.0
+  projects (`WebOverlay50`, `WebOverlay.Demo50`,
+  `tools/GameTest/Consumer50`) compile the same files with the symbol `SPT50`
+  and take BepInEx and the game's interop assemblies from NuGet packages, so
+  they need no game folder to build. What differs sits behind `#if SPT50` in the
+  shared files, or in a small file that exists only in a 5.0 folder
+  (`Platform.cs`, `WebOverlayDriver.cs`, `DemoDriver.cs`,
+  `GameTestMessages.cs`). Assembly name, namespace, plugin GUID and public API
+  are the same in both builds.
+- **A component forwards Unity's messages.** Under BepInEx 6 on IL2CPP the
+  plugin class is a `BasePlugin`, a plain object that Unity sends no messages.
+  `Load` adds `WebOverlayDriver`, a `MonoBehaviour` that hands `Update`,
+  `LateUpdate` and `OnDestroy` to the plugin, which keeps all of the logic. The
+  plugin is held in a static, because the interop builds the managed object
+  through the pointer constructor, which can carry nothing else. Each forwarder
+  catches everything and warns once, since an exception that escapes `Update`
+  would be logged every frame. If the component cannot be added, one warning
+  says so, main-thread events are not delivered at all and the cursor handling
+  does not work. The events never fall back
+  to the library's thread: queued and never delivered is the safe failure.
+- **The quit signal is subscribed through `add_quitting`,** with a converted
+  delegate that is kept, so that `remove_quitting` is handed the very object
+  the game was given and nothing depends on what a second conversion of the
+  same method would return.
+- **The game window search is retried.** BepInEx may load plugins before the
+  game window is visible, so a search that failed in `Load` is repeated from the
+  driver's `Update`. It gives up with a warning once 10 s have passed and at
+  least 10 tries were made: time, because the frame rate during the game's start
+  varies widely, and a minimum of tries, so that one long hitch does not use up
+  the time.
+- **The cursor bridge resolves the game's event by reflection.** The game's
+  assemblies are loaded on first use, so one that nothing has touched yet is not
+  among the loaded ones. When the walk over those finds nothing, the type is
+  asked for by its assembly-qualified name, which loads it. With the diagnostics
+  setting on, one line says whether the event was resolved, because the fallback
+  (setting the cursor directly) works well enough to hide that it is in use.
+- **The log sinks are guarded.** Most lines are written on the library's thread,
+  and on .NET an exception that leaves a thread ends the process. A log listener
+  that throws must not be able to do that, so both sinks catch everything.
+- **The quit's wait does not call `Thread.Join`.** On .NET 10 `Thread.Join`
+  called from a single-threaded apartment lets Windows deliver the messages that
+  other threads sent to the caller. The game's main thread is such a thread on
+  5.0. The 5.0 build therefore looks at `Thread.IsAlive` and sleeps one
+  millisecond at a time (`OverlayHost.endedWithin`); the measurement behind that
+  is under [SPT 5.0](#spt-50). The 4.1 build keeps `Thread.Join`. .NET 10 also
+  has no thread abort.
+- **The library's thread is not attached to the game's runtime.** A handler
+  under `EventDispatch.OverlayThread`, which stays the default in both builds,
+  must not touch game or Unity objects; this is the rule the API has always
+  stated, and on 5.0 it is not a matter of style. Queue what you learn and act
+  in your own `Update`, or use `EventDispatch.MainThread` or
+  `EventDispatch.Manual`. After `Dispose`, the pending answers of a `Manual`
+  handle are delivered on the library's thread in both builds, which on 5.0 is
+  the unattached one.
+
 ## What was measured in the running game
 
-This is the full account of the one test of 1.14.0 in the running
-game. It was done on 2026-12-09 on a second machine: driven remotely, its
+There are two accounts here. The one for SPT 5.0 is [at the end of this
+section](#spt-50). Everything before it is the full account of the one test of
+1.14.0 in the running game on SPT 4.1. It was done on 2026-12-09 on a second machine: driven remotely, its
 display reached through a virtual display adapter, 1920 x 1080 at 60 Hz. The
 rows and the probe cited elsewhere in this document are desk measurements
 and are not part of it. Every statement below is about the sessions counted
@@ -1291,6 +1360,119 @@ of 17.2 s from the quit on).
   design for the cursors was not built or run; the newer builds' own code was
   measured. Switching the HUD to click-through and back while a cursor was
   stuck was not tested.
+
+### SPT 5.0
+
+This is the account of the test of the 5.0 build: seven sessions on 2026-12-24
+on one test machine, with the library sources of branch `spt50`, the library's
+own test plugin ([tools/GameTest](../tools/GameTest/README.md)) and its demo.
+No other mod's overlay was run. The builds tested logged 1.14.0; 1.15.0 is the
+first version number under which a 5.0 build is offered. Every statement below
+is about these sessions and about nothing beyond them.
+
+The game was client 1.3.5.1.48982, IL2CPP on Unity 6000.5.7f1, with BepInEx
+6.0.0-be.94 on .NET 10.0.16, Direct3D11, display mode `FullScreenWindow`,
+1920 x 1080, 120 frames per second in the menu, WebView2 runtime
+159.0.4402.78. The game's main thread was managed thread 2, apartment state
+STA.
+
+#### Loading, overlays, cursor, log
+
+- The library loaded, its driver component was registered with the game's
+  runtime, and it logged "ready". No session has a warning or an error from the
+  library. The game window was found during `Load` in every session, so the
+  retry from the driver's `Update` was never needed.
+- A framed panel and a transparent click-through HUD rendered in the main menu
+  and in a raid (screenshots were taken). With a transparent overlay open, a
+  windowed overlay needed a second browser, as on 4.1. The demo's page showed a
+  live frame rate of 120.
+- The test plugin's interactive cursor HUD was shown once in the menu, and its
+  page loaded with `RecoverStuckCursor` applied. No cursor walk was run, so the
+  [image cursor figures](#image-cursors-over-an-interactive-hud) of 4.1 are not
+  confirmed for 5.0.
+- The game's cursor event was resolved ("the game's cursor event was
+  resolved.") and the game accepted the request. In a raid (factory, as PMC)
+  the cursor was hidden and locked before the panel; with the panel shown the
+  log said "cursor capture settled on free"; with the panel hidden it said
+  "cursor capture settled on held by the game", and the cursor was hidden and
+  locked again. There was no warning about a cursor left hidden but not
+  captured.
+- A log line written from the overlay thread arrived in the log.
+
+#### The quit
+
+The signals came in this order, all in one frame on the main thread:
+`Application.wantsToQuit`, then `OnApplicationQuit` of components 3 to about
+40 ms later (3 to 20 ms for the first of them), then `Application.quitting`, then `OnDestroy` 140 ms to 1.3 s after
+that. The library reacts at `Application.quitting`, as on 4.1. The game process
+ended by itself in all seven sessions.
+
+In five sessions the consumer disposed nothing early, so the library closed the
+overlays:
+
+| where, what was open | overlay thread ended after the quit was announced |
+|---|---|
+| main menu, demo panel in front (earlier build, `Thread.Join` in the wait) | 22 ms |
+| raid, HUD and panel open | 12 ms |
+| main menu, HUD only | 4 ms |
+| main menu, HUD only | 4 ms |
+| one more quit, library diagnostics off | no figure |
+
+The 22 ms run used the build from before the change described below; the others
+used the changed build. No focus signal was logged during the wait in these
+runs.
+
+In the other two sessions the test plugin disposed its two overlays in its
+`OnApplicationQuit`, with the panel in front of the game.
+
+- *First run*, with a build that used `Thread.Join` in the wait. The log said
+  the thread had ended 28 ms after the quit was announced, in the quiet stage.
+  But the test plugin's stack trace showed `Application.focusChanged(True)`
+  raised from inside `System.Threading.Thread.Join(Int32)` called by
+  `OverlayHost.waitForEnd`. The reason: on .NET 10, `Thread.Join` on a thread in
+  a single-threaded apartment lets Windows deliver the messages other threads
+  sent to it, and the game's main thread is such a thread on 5.0. The quiet
+  stage exists to deliver nothing. The 4.1 build keeps `Thread.Join` there; in
+  the 4.1 tests no focus callback was logged during that stage.
+- *The change*, for the 5.0 build only (`WebOverlay/OverlayHost.cs`, helper
+  `endedWithin` under `#if SPT50`): the three places of the wait look at
+  `Thread.IsAlive` and sleep one millisecond instead of calling `Thread.Join`.
+- *The same run with the changed build.* The thread ended 283 ms after the quit
+  was announced, in the stage that lets sent messages through, after 12
+  wake-ups for a message. The focus signal now came from inside the
+  `PeekMessage` of that stage, which is where it is meant to be let through.
+  The process ended by itself. This was one run.
+
+#### The library's thread and the game's runtime
+
+Asked through `il2cpp_thread_current`, the main thread has a thread object of
+the game's runtime and the overlay thread has none. In the one run that asked
+both times, it had none before or after it called into the game. So the library's thread is not attached to the game's
+runtime, and calling into the game did not attach it.
+
+The test plugin called into the game from the overlay thread, and all of these
+calls returned: `Time.frameCount`, `Application.unityVersion`,
+`Screen.fullScreenMode`, `Cursor.visible`, `Camera.main` (null in the menu),
+`GameObject.Find`, `new GameObject` followed by `Object.Destroy`, and 20000
+reads of `Application.productName`. The game kept running and quit normally.
+The whole list was run in two sessions, the first call alone in one more.
+
+What that shows and what it does not: such a call did not end the process in
+these runs. It does not show that it is safe. The runtime's collector stops and
+scans only the threads it knows, so an object of the game that only this thread
+holds is not protected.
+
+#### What was not measured on SPT 5.0
+
+- Exclusive fullscreen and any display mode other than `FullScreenWindow`.
+- Display scaling other than 100 %, more than one monitor.
+- Image cursors: no cursor walk, no figures.
+- The fault tests of [FAULT-TESTS.md](FAULT-TESTS.md) (a stalled overlay
+  thread, a killed browser and so on). .NET 10 has no thread abort, so the 4.1
+  outcome in which the runtime's thread abort ends a stalled sleep is not
+  expected there; what happens instead was not measured.
+- Multiplayer setups of any kind.
+- Any consumer mod other than the library's own demo and test plugin.
 
 ## The proof behind it
 

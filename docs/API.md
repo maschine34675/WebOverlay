@@ -2,11 +2,51 @@
 
 Everything a consuming mod calls, and the rules that make calling it safe.
 The task-oriented walkthroughs are in [RECIPES.md](RECIPES.md); this file is
-the contract. Minor releases are additive, apart from deliberate exceptions that the
+the contract. It covers both builds of the library, for SPT 4.1 and for SPT
+5.0; what differs is in [On SPT 5.0](#on-spt-50). Minor releases are additive, apart from deliberate exceptions that the
 CHANGELOG entry marks as Changed (1.13.0 and 1.14.0 have some, see
 [the CHANGELOG](../CHANGELOG.md)) - the version each member arrived in
 is in [SOFT-DEPENDENCY.md](SOFT-DEPENDENCY.md), together with the pattern for
 using the library as an optional dependency.
+
+## On SPT 5.0
+
+The library has one build per SPT line, from the same sources: SPT 4.1
+(BepInEx 5, Mono, `net472`) and SPT 5.0 (BepInEx 6, IL2CPP, .NET 10). 1.15.0
+is the first version with a 5.0 build. Assembly name (`Anvil-WebOverlay`),
+namespace (`WebOverlay`), plugin GUID (`com.anvil.weboverlay`) and public API
+are the same, with these differences in types of BepInEx:
+
+- `WebOverlayPlugin.CloseKeysFor` takes
+  `BepInEx.Unity.IL2CPP.Configuration.KeyboardShortcut` on 5.0 and
+  `BepInEx.Configuration.KeyboardShortcut` on 4.1. `VirtualKey` takes
+  `UnityEngine.KeyCode` in both.
+- `WebOverlayPlugin` itself derives from `BasePlugin` (and so has a public
+  `Load()`) instead of `BaseUnityPlugin`. A mod has no reason to call it.
+
+What changes is your plugin around the calls:
+
+| | SPT 4.1 | SPT 5.0 |
+|---|---|---|
+| Target | `net472` | `net10.0` |
+| Plugin class | `BaseUnityPlugin`, `Awake()` | `BasePlugin`, `public override void Load()` |
+| Log | `Logger` | `Log` |
+| `Update`, `OnDestroy` | on the plugin class | on a `MonoBehaviour` of your own with the constructor `(IntPtr pointer) : base(pointer)`, added with `AddComponent<T>()` |
+| Minimum version | `[BepInDependency("com.anvil.weboverlay", "1.15.0")]` | `[BepInDependency("com.anvil.weboverlay", ">=1.15.0")]`; without `>=` it means exactly that version |
+
+[`WebOverlay.Demo50/DemoDriver.cs`](../WebOverlay.Demo50/DemoDriver.cs) is
+such a component. A plugin class on 5.0 has no `StartCoroutine`; the demo
+polls a list from its `Update` where the 4.1 build runs a coroutine. The
+library's own events are ordinary .NET events and are subscribed the same way
+in both builds. The one threading rule that matters more on 5.0 is in
+[The library's thread on SPT 5.0](#the-librarys-thread-on-spt-50).
+
+**Which measurements apply.** Figures and probe rows in this file come from
+the 4.1 build (the probe at the desk and the game test) unless they say SPT
+5.0. On SPT 5.0 only the library's own test plugin and demo were run, on one
+machine, in `FullScreenWindow` at 1920x1080 and 100% display scaling.
+Exclusive fullscreen, other scaling, more than one monitor, image cursors, the
+fault tests and multiplayer setups of any kind were not measured there.
 
 ## Lifecycle and threading
 
@@ -47,6 +87,30 @@ subscription included, which then also arrives from the next frame instead of
 inside the `+=` - and events still queued when you `Dispose` the handle are
 dropped.
 
+### The library's thread on SPT 5.0
+
+The default, `EventDispatch.OverlayThread`, is the same in both builds. On SPT
+5.0 the library's thread is **not attached to the game's IL2CPP runtime**: it
+has no thread object of that runtime, and in the one run that asked it had none
+before or after it called into the game. In the test, calls made from it returned (`Time.frameCount`,
+`Screen.fullScreenMode`, `Camera.main`, `GameObject.Find`, `new GameObject`
+with `Object.Destroy`, 20000 reads of `Application.productName` and a few
+more), the game kept running and quit normally. That shows that such a call
+did not end the process in those runs. It does not show that it is safe: the
+runtime's collector stops and scans only the threads it knows, so an object of
+the game that only this thread holds is not protected.
+
+So the rule is a hard one on 5.0: **a handler on the library's thread must not
+touch game or Unity objects.** Queue what you learn and act in your own
+`Update`, or use `EventDispatch.MainThread` or `EventDispatch.Manual`. A log
+line written from that thread arrived in the log.
+
+With `MainThread` on 5.0 the events are delivered from the `Update` of a
+component the library adds. If that component cannot be added, the library
+logs one warning, main-thread events are not delivered at all and the cursor
+handling does not work; the events never
+fall back to the library's thread.
+
 One thing to know before doing real work in a dispatched handler: it runs
 inside **this library's** `Update`, so a profiler bills the time to the library
 rather than to your mod, and where it lands in the frame depends on plugin load
@@ -54,7 +118,13 @@ order. Keep such handlers short - or take
 `Dispatch = EventDispatch.Manual` and call `PumpEvents()` from your own
 `Update`, which delivers the same events at the point you choose and on your
 own frame budget. Nothing arrives until you pump, so a mod that stops pumping
-stops hearing.
+stops hearing - with one exception: after `Dispose`, the pending answers of a
+`Manual` handle (script results, visibility answers) are not held for a pump
+that will not come. An answer that is still outstanding is delivered on the
+library's thread, in both builds; on SPT 5.0 that is the unattached thread
+described above, so such a callback must not touch game or Unity objects. An
+answer already waiting in the queue goes out inside `Dispose()`, on the thread
+that called it.
 
 ### One thread for every overlay
 
@@ -132,7 +202,7 @@ hold the shared thread while it runs.
 | `RememberBounds` | true | Reopen at the position and size the player left the window at, across sessions. |
 | `PersistenceKey` | assembly/title | Storage key for the remembered bounds. |
 | `DispatchOnMainThread` | false | Raise this overlay's events from the game's main thread (see above). |
-| `Dispatch` | OverlayThread | Where events arrive: `OverlayThread`, `MainThread`, or `Manual` with `PumpEvents()`. |
+| `Dispatch` | OverlayThread | Where events arrive: `OverlayThread`, `MainThread`, or `Manual` with `PumpEvents()`. On SPT 5.0 an `OverlayThread` handler must not touch game or Unity objects (see [The library's thread on SPT 5.0](#the-librarys-thread-on-spt-50)). |
 | `InjectTheme` | false | Put the library palette on the page as CSS variables (see [`docs/STYLE.md`](STYLE.md)). |
 | `FreeCursorWhileShown` | false | Hand the cursor back while this overlay is up and the game is unfocused. |
 | `ClickThroughWhenUnfocused` | false | Let the mouse reach the game while the game is in front - needed for a panel over the middle of the screen; a HUD uses `ClickThroughWhileGameHoldsMouse` instead (see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-mouse-stops-turning-the-player)). |
@@ -235,7 +305,13 @@ out. In the 19 main-menu sessions with a wait `OnDestroy` followed that line by
 `OnDestroy` as before and do not start anything from a quit handler of your own.
 In `OnApplicationQuit` the library is not stopping yet, so the silence does not
 cover that handler; what disposing there cost in the test is under "What to do"
-below. From the quit signal on, `WebOverlays.IsAvailable` is false and `Create`
+below. In the test on SPT 5.0 the order was `Application.wantsToQuit`, then
+`OnApplicationQuit` of components 3 to about 40 ms later (3 to 20 ms for the
+first of them), then
+`Application.quitting`, then `OnDestroy` 140 ms to 1.3 s after that, all in one
+frame on the main thread; `OnApplicationQuit` and `OnDestroy` are there those
+of your own component, and the library reacts at `Application.quitting` as on
+4.1. From the quit signal on, `WebOverlays.IsAvailable` is false and `Create`
 returns null, `Show`, `Hide` and `Toggle` do nothing, `IsVisible` keeps the
 value it had until `Dispose`, and no event, visibility answer or script result
 arrives. A null from `Create` or a missing answer at that point means the game
@@ -339,6 +415,25 @@ give-up" follows. 1.13.0 writes none of these lines, and without the
 setting only the Warning is written. The full account is in
 [INTERNALS.md](INTERNALS.md), section "What was measured in the running
 game".
+
+**The quit on SPT 5.0.** Seven sessions on one machine, with the library's
+test plugin and demo only; the game process ended by itself in all seven. Where
+the consumer disposed nothing early, the overlay thread ended 12, 4 and 4 ms
+after the quit was announced (one more such quit ran without diagnostics and
+has no figure). An earlier one, with a build that still called `Thread.Join` in
+the wait, took 22 ms. No focus signal was logged during the wait in these runs.
+The 5.0 build does not use `Thread.Join` for the wait: on
+.NET 10 a `Join` from a thread in a single-threaded apartment, which the game's
+main thread is there, lets Windows deliver messages sent to it, and in one run
+a focus signal was raised from inside it in the stage that is meant to deliver
+nothing. The build looks at `Thread.IsAlive` and sleeps a millisecond instead.
+With that, in one run with early disposal (the test plugin's
+`OnApplicationQuit`, panel in front of the game), the thread ended 283 ms after
+the announcement, in the stage that lets sent messages through, after 12
+wake-ups for a message, and the focus signal came from inside that stage. What
+the library does if the two seconds run out was not exercised on 5.0, and
+.NET 10 has no thread abort, so the 4.1 outcome with the sleeping thread is not
+expected there; what happens instead was not measured.
 
 **Visibility answers (1.11.0).** `Show(completed)` and `Hide(completed)` say
 how the request ended, exactly once - or, only once the game is shutting
@@ -841,6 +936,11 @@ measured it ran against certificates it made itself and kept in memory.
 
 ## The mouse cursor
 
+The measurements in this chapter are of the 4.1 build. On SPT 5.0 the test
+plugin's interactive HUD was shown once in the menu and its page loaded with
+`RecoverStuckCursor` applied; no cursor walk was run, so the image-cursor
+figures are not confirmed there.
+
 Which cursor the player sees over an overlay depends on how the browser is
 hosted:
 
@@ -1283,6 +1383,12 @@ call `reply` later, from wherever the answer arrives:
 ```csharp
 overlay.OnRequest("rescan", (payload, reply) => StartCoroutine(Rescan(reply)));
 ```
+
+(`StartCoroutine` is the SPT 4.1 form. A 5.0 plugin class has none, see
+[On SPT 5.0](#on-spt-50): queue the work together with its `reply` and finish it
+from your driver's `Update`, or call `reply` from a worker.
+Under the default dispatch this handler runs on the library's thread, so take
+`MainThread` if starting the work touches Unity.)
 
 The page can raise its own deadline with `overlay.request(channel, payload,
 timeoutMs)` when it expects to wait. A reply that arrives after the page gave

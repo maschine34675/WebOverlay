@@ -15,6 +15,74 @@ every entry below names the version a member arrived in - see
 covered by "additive": a class that implements `IWebOverlay` itself (a test
 double) stops compiling on every minor that adds a member to the interface.
 
+## [1.15.0]
+
+### Forge version notes
+
+- The first version with a build for SPT 5.0. There is one zip per SPT line:
+  take the one ending in `-SPT4.1` or `-SPT5.0` that matches your SPT. The two
+  are different builds, and the wrong one is not made to load. The demo is split the
+  same way.
+- A mod that uses the library has to be built for SPT 5.0 itself.
+- The SPT 5.0 build was run with the library's own demo and test plugin only,
+  on one machine, in borderless fullscreen at 1920x1080. No other mod was run.
+  Exclusive fullscreen, display scaling other than 100 %, more than one
+  monitor, image cursors and multiplayer setups of any kind were not tested there.
+- On SPT 4.1 the code is the same as in 1.14.0; only the version number and the
+  name of the zip changed.
+
+### Added
+
+- A build of the library for SPT 5.0 (BepInEx 6, IL2CPP, .NET 10), compiled
+  from the same sources as the 4.1 build, and a demo built for it. Assembly
+  name, namespace, plugin GUID and the public API are the same. The differences
+  a mod author meets:
+  - `WebOverlayPlugin.CloseKeysFor` takes
+    `BepInEx.Unity.IL2CPP.Configuration.KeyboardShortcut`, and
+    `WebOverlayPlugin` derives from `BasePlugin`.
+  - The consuming plugin itself is a BepInEx 6 plugin, and a minimum version is
+    written `[BepInDependency("com.anvil.weboverlay", ">=1.15.0")]`; without
+    `>=` it means exactly that version.
+  - **A handler on the library's thread must not touch game or Unity objects.**
+    That is the rule `EventDispatch.OverlayThread`, the default, has always
+    had. On 5.0 the thread is not attached to the game's runtime, so queue what
+    a handler learns and act in your own `Update`, or use
+    `EventDispatch.MainThread` or `EventDispatch.Manual`. After `Dispose`,
+    pending answers of a `Manual` handle still reach the library's thread.
+
+  See [`docs/API.md`](docs/API.md#on-spt-50) and, for an optional dependency,
+  [`docs/SOFT-DEPENDENCY.md`](docs/SOFT-DEPENDENCY.md#spt-50-bepinex-6-il2cpp-net-10).
+  Templates for 5.0 are in [`examples/spt50/`](examples/spt50).
+- Release zips carry the SPT line in their name, for 4.1 as well.
+
+### Internals
+
+- **The quit wait on SPT 5.0.** The 5.0 build does not call `Thread.Join` while
+  it waits for its thread at the quit; it looks at `Thread.IsAlive` and sleeps
+  one millisecond. On .NET 10 a `Join` from a thread in a single-threaded
+  apartment, which the game's main thread is there, lets Windows deliver the
+  messages sent to that thread, and the quiet stage of the wait is meant to
+  deliver none. In one run in which the test plugin disposed its overlays in
+  `OnApplicationQuit`, with a build that used `Thread.Join`, the thread had
+  ended 28 ms after the quit was announced, in the quiet stage, and a focus
+  signal had been raised from inside the `Join`. In one run of the same case
+  with the change, the thread ended after 283 ms, in the stage that lets sent
+  messages through, after 12 wake-ups for a message; the focus signal came from
+  inside that stage, and the game ended by itself.
+- In the 5.0 quits where the consumer disposed nothing early, the thread ended
+  12, 4 and 4 ms after the quit was announced (one more ran without
+  diagnostics and has no figure); an earlier one, with a build that still called
+  `Thread.Join`, took 22 ms. No focus signal was logged during the wait in these
+  runs. The game ended by itself in all seven sessions of the 5.0 test.
+- The 4.1 build is the code of 1.14.0 with a new version number. It keeps
+  `Thread.Join` in the wait.
+- Not measured on SPT 5.0: exclusive fullscreen or any display mode other than
+  `FullScreenWindow`, display scaling other than 100 %, more than one monitor,
+  image cursors, the fault tests of
+  [`docs/FAULT-TESTS.md`](docs/FAULT-TESTS.md), any multiplayer setup,
+  and any consumer other than the library's own demo and test plugin. The
+  account of what was run is in [`docs/INTERNALS.md`](docs/INTERNALS.md).
+
 ## [1.14.0]
 
 ### Forge version notes

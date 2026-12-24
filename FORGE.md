@@ -39,12 +39,15 @@ overlay.Post("live value");                    // mod -> page
 
 ## Requirements
 
+- SPT 4.1.x or SPT 5.0.0 (the version tested). There is one zip per SPT line, named `-SPT4.1` or `-SPT5.0`; take the one for yours, the other is not made to load. On SPT 5.0 the library has been run with its own demo and test plugin only, and a mod that uses it has to be built for SPT 5.0 itself.
 - Microsoft WebView2 runtime - current Windows 10/11 installations already include it.
 - Borderless windowed or windowed mode. Exclusive fullscreen cannot show a window over the game.
 
 ## Demo
 
-The optional demo plugin shows the modes in game: **F10** an interactive panel that reads a value back out of its page, **F11** a transparent click-through glass HUD with live values, **F8** an interactive glass panel whose buttons talk to the game over named channels and ask it for the current frame rate, **F7** a Three.js WebGL compass cube that follows the player camera, and **F9** forces that glass panel click-through and releases it again (the keys are configurable; another mod may use the same one). The glass panel shows what an interactive overlay does with the mouse: an image cursor on its buttons, the mouse passing through it while you look around in a raid, and clicks while the cursor is free. Source included - it is the reference for how to use the library.
+The optional demo plugin, a separate zip for each SPT line, shows the modes in game: **F10** an interactive panel that reads a value back out of its page, **F11** a transparent click-through glass HUD with live values, **F8** an interactive glass panel whose buttons talk to the game over named channels and ask it for the current frame rate, **F7** a Three.js WebGL compass cube that follows the player camera, and **F9** forces that glass panel click-through and releases it again (the keys are configurable; another mod may use the same one). The glass panel shows what an interactive overlay does with the mouse: an image cursor on its buttons, the mouse passing through it while you look around in a raid, and clicks while the cursor is free. Source included - it is the reference for how to use the library.
+
+**On SPT 5.0** the API is the same; the consuming plugin is a BepInEx 6 plugin, and a handler on the library's thread (the default) must not touch game or Unity objects.
 
 Full API documentation and the technical write-up (why raw COM vtables, why a composed visual instead of a child window) are in the README on GitHub.
 
@@ -60,4 +63,5 @@ MIT. `WebView2Loader.dll` is part of the Microsoft WebView2 SDK, redistributed u
 
 Version-specific text lives in `CHANGELOG.md`. Paste the `### Forge version
 notes` block of the version being uploaded; the entry for 1.6.0 covers 1.4.0
-to 1.6.0, because those were never uploaded separately.
+to 1.6.0, because those were never uploaded separately. 1.15.0 has one zip per
+SPT line (`-SPT4.1` and `-SPT5.0`); its notes block is written for both.

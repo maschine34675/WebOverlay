@@ -15,6 +15,12 @@ falls back to the external browser,
 [ModProfiler](https://github.com/maschine34675/ModProfiler) to its own IMGUI
 overlay.
 
+**Which SPT line.** The text up to [SPT 5.0](#spt-50-bepinex-6-il2cpp-net-10) is
+written for SPT 4.1 (Mono, BepInEx 5). The rules hold on SPT 5.0 as well; that
+part says what differs there: how to ask for the library, the dependency
+attribute, what a missing assembly does, and the template to copy
+([`examples/spt50/WebOverlayGate.cs`](../examples/spt50/WebOverlayGate.cs)).
+
 ## Put every reference in one class
 
 One `internal static class WebOverlayGate` is the only file in your plugin
@@ -161,6 +167,7 @@ Set `MinimumVersion` from the newest member you actually use:
 | 1.12.0 | `OverlayOptions.MinWidth` / `MinHeight`, the page's `overlay.beginMove()` / `beginResize(edge)`, and `SetBounds` applied when called before the window exists and kept across `Show` with `RememberBounds` off - present since 1.6.0, but before 1.12.0 such a call was dropped or undone |
 | 1.13.0 | `OverlayOptions.Interactive` leaving the keyboard with the game when the HUD is clicked - the option exists from 1.2.0, but before 1.13.0 a click into an interactive HUD took the keyboard and the foreground from the game, so the player stopped moving; no new member, so a mod that relies on it gates on 1.13.0 by version (the repository was built as 1.12.1 for a while and a copy may have been handed out privately; it has this keyboard guard and none of the other 1.13.0 members and was never published, so nothing should depend on it and the gate is 1.13.0); `OverlayOptions.Interactive` showing the cursor the page asks for, CSS image cursors included - the option exists from 1.2.0, but before 1.13.0 an interactive HUD showed the arrow for them. `cursor: none` is not honoured and still shows the arrow (measured with a real mouse: the browser does not report the way back, so a hide would stay), and a fully transparent image cursor is reported by the browser like `none` and shows the arrow as well: an interactive HUD cannot hide the cursor, see `docs/API.md`; do not promise a page that it can. No new member; gate on 1.13.0 only if a page depends on it; IPv6 origins in `UserScript.Origins`, `AcceptedCertificate.Authority` and the navigation filter compared in the URL Standard's spelling on every runtime (no new member); `OverlayOptions.StartHidden` (new member: build the window and load the page, show nothing until `Show`); and `SetShape` applied when called before the window exists - present since 1.6.0, but before 1.13.0 such a call was dropped, as `SetBounds` was before 1.12.0; `IWebOverlay.SetClickThrough(bool)` (new member: let the mouse through an overlay or take it back at run time, for an interactive HUD above all) and `OverlayOptions.ClickThroughWhileGameHoldsMouse` (new member: an interactive HUD that lets the mouse through while the game holds it); before 1.13.0 neither a HUD nor a mod could do this through the library; `OverlayOptions.UserScripts` with the `UserScript` type (new members: scripts of the mod that run in every document before the page's own, optionally top frame only or limited to origins; `OverlayOptions.MaxUserScripts` and `MaxUserScriptLength` are the limits); before 1.13.0 there was no way to run code ahead of the page's scripts; `OverlayOptions.AcceptCertificates` with the `AcceptedCertificate` type and `OverlayFailure.AcceptCertificatesInvalid` (new members: let one overlay load a server whose self-signed certificate the browser refuses, by `host:port` and a SHA-256 pin; an entry that cannot be applied fails the overlay at `Create`; the browser's memory of an accepted certificate is shared by every overlay of its session, see `docs/API.md`); before 1.13.0 a mod needed a proxy for this, and needs the runtime too (`ICoreWebView2_14`), so a page that cannot work without it checks that the overlay loaded rather than only the library version; a window that is hidden or disposed handing the front to the game only if it held it - no new member; before 1.13.0 a panel pulled the game to the front on every `Hide`, held or not, and a HUD gave nothing back; gate on 1.13.0 only if a mod relied on either; the page's `window.overlay` sending plain objects and arrays as JSON text (`send`, the payload of `request` and what a responder returns), rethrowing an error a handler or responder threw so DevTools and `window.onerror` see it, and delivering to every handler of a channel even when one removes itself - no new member; before 1.13.0 an object arrived as `[object Object]`, an array comma-joined and a handler error vanished, so a page that sends JSON needs 1.13.0 (see `docs/API.md`). **Changed, not only added:** an array now arrives as JSON instead of comma-joined, a plain object with its own `toString` or `toJSON` arrives as JSON instead of the result of that `toString`, and a handler's error now reaches `window.onerror`; a page that depended on the old forms has to change |
 | 1.14.0 | `OverlayOptions.RecoverStuckCursor` (new member, on by default: when the browser keeps naming a cursor image it has freed, an interactive HUD with image cursors gets the browser's pointer moved out of the page and back, so that the page's cursor shows again; a mod that wants to set it, to `false` for instance, does so from a straddle body nothing calls below 1.14.0, since the property does not exist earlier); the cursor changes of an interactive HUD - in the tests the arrow no longer stayed in place of an image cursor (with 1.13.0 it did, for seconds), the short readings without a pointer that 1.13.0 gave did not occur, and outside the game the cursor followed the page under a resting pointer; a wrong image can still show for a moment, or for seconds with the recovery switched off (see the CHANGELOG) - no new member, so a page that depends on them gates on 1.14.0. **Changed, not only added:** a mod built against an older library that only swaps the DLL gets the recovery as well, because it is on by default, and a page of its interactive HUD with image cursors can then see the pointer leave and come back: one `mouseleave` and one `mouseenter` (on the root element and on the element under the pointer), about a millisecond apart, and one `mousemove` at the same position, roughly 100 to 200 ms after a button release (where it was measured; it can also come while the pointer rests); a page that closes a menu on `mouseleave` has to tolerate that (wait a few tens of milliseconds and do nothing if a `mouseenter` came in the meantime) or the mod sets `RecoverStuckCursor = false` (see `docs/API.md`; a soft-dependent mod does that from a body that is only entered at 1.14.0 or later, as above) |
+| 1.15.0 | the first version with a build for SPT 5.0; no new members |
 
 1.12.1 was never released: the repository was built under that number for a
 while, with only the keyboard guard for interactive HUDs, and a copy may have
@@ -245,9 +252,16 @@ is not the gate.
 
 ```xml
 <Target Name="AuditSoftDependency" AfterTargets="Build">
-  <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(WebOverlayRepo)/tools/Audit-SoftDependency.ps1&quot; -AssemblyPath &quot;$(TargetPath)&quot; -GateType YourMod.UI.WebOverlayGate" />
+  <Exec Command="pwsh -NoProfile -ExecutionPolicy Bypass -File &quot;$(WebOverlayRepo)/tools/Audit-SoftDependency.ps1&quot; -AssemblyPath &quot;$(TargetPath)&quot; -GateType YourMod.UI.WebOverlayGate" />
 </Target>
 ```
+
+The command uses `pwsh` (PowerShell 7). Without `-CecilPath` the script looks
+for `BepInEx/core/Mono.Cecil.dll` in the folders above itself. A repository
+outside an SPT folder, and a 5.0 project built from packages alone, pass it:
+add `-CecilPath &quot;$(NuGetPackageRoot)mono.cecil/0.11.6/lib/netstandard2.0/Mono.Cecil.dll&quot;`
+inside the `Command` attribute (0.11.6 is the version a restore of this
+repository's 5.0 projects brings in).
 
 Every violation it finds is a real one; there are no acceptable exceptions,
 which is what makes it worth automating. It caught the typed parameter in the
@@ -266,3 +280,112 @@ it.
   subscribed - it has not been told yet.
 - A failed overlay must not swallow the hotkey for the rest of the session.
   Latch `Failed` into a flag your gate checks first, and fall back from then on.
+
+## SPT 5.0 (BepInEx 6, IL2CPP, .NET 10)
+
+Copy [`examples/spt50/WebOverlayGate.cs`](../examples/spt50/WebOverlayGate.cs)
+instead of the 4.1 template. One gate class, `NoInlining` bodies behind the
+check, no library type in a field, base type, interface or signature, a minimum
+version, the straddle body and the build check all apply as above. What follows
+is only what differs. The gate as a whole has not been run in the game on
+SPT 5.0; the template was compiled against the 5.0 build of the library.
+
+Call the gate's `Shutdown` from the `OnDestroy` of your driver component.
+Nothing in BepInEx 6.0.0-be.94 was found to call `BasePlugin.Unload` (read from
+the package, not tried in the game), so an override of it is not the place.
+
+### Asking whether the library is loaded
+
+The chainloader is `IL2CPPChainloader` in `BepInEx.Unity.IL2CPP`, and the
+version is a `SemanticVersioning.Version`, not a `System.Version`:
+
+```csharp
+if (IL2CPPChainloader.Instance.Plugins.TryGetValue(LibraryGuid, out BepInEx.PluginInfo info))
+{
+    var v = info.Metadata.Version;
+    foundVersion = new Version(v.Major, v.Minor, v.Patch);
+}
+```
+
+In the chainloader of BepInEx 6.0.0-be.94 (read from the package, not tried in
+the game) a plugin is entered in `Plugins` just before its `Load` runs, and is
+taken out again if that `Load` throws. So ask only after the library has had its
+turn: declare the soft dependency, or a cached "not loaded" may only mean "not
+loaded yet".
+
+### The dependency attribute
+
+`BepInDependency` has two constructors, `(guid, flags)` and `(guid, version)`:
+
+```csharp
+// Optional. What a gated mod declares.
+[BepInDependency(WebOverlayGate.LibraryGuid, BepInDependency.DependencyFlags.SoftDependency)]
+
+// Required, this version or newer. For a mod that does not work without it.
+[BepInDependency("com.anvil.weboverlay", ">=1.15.0")]
+
+// Exactly 1.15.0, nothing newer. Rarely what you mean.
+[BepInDependency("com.anvil.weboverlay", "1.15.0")]
+```
+
+The version is a range. A plain version means exactly that version, where
+BepInEx 5 read it as a minimum; write `">=1.15.0"` for a minimum. A dependency
+with a version is always a hard one: there is no constructor that takes both a
+version and the soft flag. An optional dependency therefore declares no version,
+and the gate compares it (rule 3). 1.15.0 is the first version of the library
+with a build for SPT 5.0.
+
+### What a missing assembly does on .NET 10
+
+Do not carry the Mono explanation over. This was measured at a desk, with a
+console program on .NET 10.0.14 and a second assembly deleted from its output
+folder, not in the game. It gave the same results with tiered compilation on and
+off.
+
+| The reference | What was seen |
+|---|---|
+| used in the method that has the `try`/`catch` | `FileNotFoundException` in the **caller**; the body was not entered, so its `catch` did not see it |
+| used in the same method behind an `if` that is false | the same: the `if` never ran |
+| used in a separate method | `FileNotFoundException`, caught by a `try`/`catch` in the method that called it |
+| field of a class or interface type | constructing the class and `Assembly.GetTypes()` worked; reading the field's type by reflection threw |
+| field of an enum or struct type | the class that declares it could not be constructed or loaded; `GetTypes()` threw `ReflectionTypeLoadException` |
+| base type or implemented interface | the same as an enum or struct field |
+| parameter in a signature | calling another method of the class worked; reading that method's parameters by reflection threw |
+
+What follows for a gate:
+
+- A `try`/`catch` around the library call in the same method does nothing, and
+  neither does a check in the same method. The check goes in one method and the
+  library types in another.
+- In this test the exception also arrived in the caller of the separate method
+  when that method had no attribute or `AggressiveInlining`. That is one
+  runtime's behaviour, not a promise: keep `NoInlining`, which the build check
+  asks for.
+- A field of a library enum (`OverlayFailure`, `EventDispatch`,
+  `VisibilityOutcome` and the like) or of `OverlayRegion` is worse than a field
+  holding a handle: it stops your own class from loading. Store an `int`, a
+  `string` or an `object`.
+- A method that is called without the check, such as your shutdown, must not
+  name a library type in its body. Test a field and call a second method, as
+  `Shutdown` in the template does.
+
+A library that is installed but older behaved the same way in the same test: a
+method that referred to a method, property or type the older assembly did not
+have threw `MissingMethodException` (method, property) or `TypeLoadException`
+(type) in its caller, without its body being entered, even with the reference
+behind a false `if`. The straddle body is what avoids that; an `if` around the
+assignment in the same method is not.
+
+### Also different on 5.0
+
+- Keep `DispatchOnMainThread = true` (or `Dispatch = EventDispatch.MainThread`
+  or `Manual`). With the default, events arrive on the library's thread, which
+  is not attached to the game's runtime: a handler there must not touch game or
+  Unity objects (see [API.md](API.md)).
+- `Log.LogWarning` replaces `Logger.LogWarning`; hand the gate
+  `line => Log.LogWarning(line)`.
+- Reference `Anvil-WebOverlay.dll` with `<Private>false</Private>`, so that your
+  build output, and your zip, carry no copy of the library.
+- The library is marked as Windows only, so a `net10.0` project gets CA1416
+  warnings for the gate. `[assembly: System.Runtime.Versioning.SupportedOSPlatform("windows")]`
+  in your plugin is one way to answer them.

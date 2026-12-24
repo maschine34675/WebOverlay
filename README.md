@@ -13,9 +13,9 @@ and it can talk to the game in both directions.
 | | |
 |---|---|
 | Current version | see [Releases](https://github.com/maschine34675/WebOverlay/releases) - the changelog names what each one changed |
-| Tested with | SPT 4.1.x, BepInEx 5, in game |
+| Tested with | SPT 4.1.x (BepInEx 5), in game. SPT 5.0.0 (BepInEx 6, IL2CPP): in game with the library's own demo and test plugin only - [`docs/INTERNALS.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/INTERNALS.md) says what was run |
 | Game coupling | none at compile time - the library references only BepInEx and Unity; its one game integration (asking EFT for the cursor) is reflective and falls back harmlessly |
-| Needs | Windows with the WebView2 runtime (in-box on current Windows 10/11 - and any machine that has run the SPT launcher has it, the launcher's own UI is WebView2) |
+| Needs | Windows with the WebView2 runtime (in-box on current Windows 10/11 - and any machine that has run the SPT 4.1 launcher has it, the launcher's own UI is WebView2) |
 | Window modes | borderless windowed or windowed; exclusive fullscreen is refused with a log line |
 | Not for | untrusted or arbitrary remote content - the security defaults assume pages the mod itself provides |
 
@@ -24,15 +24,26 @@ because this README also ships inside the release zip, where nothing else does.
 
 ## Installation
 
-Grab `Anvil-WebOverlay-v<version>.zip` from the
-[latest release](https://github.com/maschine34675/WebOverlay/releases/latest)
-and extract it over the SPT folder; it places
+There are two zips on the
+[latest release](https://github.com/maschine34675/WebOverlay/releases/latest),
+one per SPT line. Take the one for yours:
+
+| Your SPT | Library | Demo |
+|---|---|---|
+| 4.1.x | `Anvil-WebOverlay-v<version>-SPT4.1.zip` | `Anvil-WebOverlayDemo-v<version>-SPT4.1.zip` |
+| 5.0.0 (tested) | `Anvil-WebOverlay-v<version>-SPT5.0.zip` | `Anvil-WebOverlayDemo-v<version>-SPT5.0.zip` |
+
+The two are different builds (BepInEx 5 and BepInEx 6), and the wrong one is
+not made to load. Extract it over the SPT folder; it places
 `BepInEx/plugins/Anvil-WebOverlay/` with the library, `WebView2Loader.dll` and
 the license texts. One installation serves every mod that uses the library.
 Players only need it when a mod lists it as a dependency. The demo plugin is a
 separate zip and purely optional.
 
 ## Quickstart
+
+The API is the same on both SPT lines; the project file and the plugin class
+are not. This one is for SPT 4.1, [SPT 5.0](#quickstart-for-spt-50) follows.
 
 A complete plugin - reference block, hotkey, failure handling, shutdown. It
 compiles and runs as pasted (a build check in this repository holds it to
@@ -157,6 +168,148 @@ public class YourPlugin : BaseUnityPlugin
 ```
 <!-- quickstart-plugin:end -->
 
+### Quickstart for SPT 5.0
+
+The same plugin for BepInEx 6. It compiles as pasted (the same check, run with
+`-Spt50`); this example itself was not run in the game.
+
+The project targets `net10.0`. The two packages bring BepInEx and the game's
+reference assemblies; they come from the `SP-Tushonka` feed, so copy
+[`nuget.config`](https://github.com/maschine34675/WebOverlay/blob/main/nuget.config)
+next to your project. The library itself is referenced from your SPT folder
+(`$(SptRoot)`):
+
+<!-- quickstart50-csproj:begin -->
+```xml
+<ItemGroup>
+  <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.94" IncludeAssets="compile" PrivateAssets="all" />
+  <PackageReference Include="EscapeFromTushonka.GameLibs" Version="1.3.5.1-48982.8" PrivateAssets="all" />
+  <Reference Include="Anvil-WebOverlay">
+    <HintPath>$(SptRoot)\BepInEx\plugins\Anvil-WebOverlay\Anvil-WebOverlay.dll</HintPath>
+    <Private>false</Private>
+  </Reference>
+</ItemGroup>
+```
+<!-- quickstart50-csproj:end -->
+
+The compiler warns CA1416 on calls into the library, because the 5.0 build is
+marked Windows-only and `net10.0` is not. `<NoWarn>$(NoWarn);CA1416</NoWarn>`
+in your project silences it.
+
+The plugin - F10 again:
+
+<!-- quickstart50-plugin:begin -->
+```csharp
+using System;
+using BepInEx;
+using BepInEx.Unity.IL2CPP;
+using UnityEngine;
+using WebOverlay;
+
+[BepInPlugin("com.you.yourmod", "You-YourMod", "1.0.0")]
+// ">=" is needed: BepInEx 6 reads a bare version as exactly that one.
+[BepInDependency("com.anvil.weboverlay", ">=1.15.0")]
+public class YourPlugin : BasePlugin
+{
+    private IWebOverlay overlay;
+
+    // The plugin class is a plain object here: Unity sends it no messages, so
+    // a component of its own (below) hands them on.
+    public override void Load()
+    {
+        YourDriver.Owner = this;
+        AddComponent<YourDriver>();
+    }
+
+    internal void DriverUpdate()
+    {
+        // Hardcoded for brevity. For a configurable hotkey, poll the key
+        // yourself as the demo plugin does.
+        if (Input.GetKeyDown(KeyCode.F10))
+            Toggle();
+    }
+
+    private void Toggle()
+    {
+        if (overlay != null)
+        {
+            overlay.Toggle();
+            return;
+        }
+
+        // Asynchronous and non-blocking: null means overlays are already known
+        // to be unusable, anything later arrives through Failed.
+        overlay = WebOverlays.Create("My panel", new OverlayOptions
+        {
+            // A size of your own, always: the default is 80% of the picture,
+            // centred - exactly where the game reads the mouse while the
+            // player turns.
+            Width = 720,
+            Height = 460,
+            // A framed window takes the foreground while the game keeps the
+            // mouse captured; these two hand the cursor back and forth so
+            // both sides stay usable.
+            FreeCursorWhileShown = true,
+            ClickThroughWhenUnfocused = true,
+            // Events arrive on the game's main thread, so a handler may touch
+            // game and Unity objects. Leave this off and they arrive on the
+            // library's own thread, where a handler must not.
+            DispatchOnMainThread = true,
+            // While the window has the keyboard the game never sees F10, so
+            // the key that opened it must be a close key too. Escape stays.
+            // A plain letter or digit would type into the page instead.
+            CloseKeys = new[] { 0x1B, WebOverlayPlugin.VirtualKey(KeyCode.F10) },
+        });
+        if (overlay == null)
+        {
+            Log.LogWarning("overlays are unavailable (is the WebView2 runtime installed?)");
+            return;
+        }
+
+        var created = overlay;
+        created.Failed += () =>
+        {
+            Log.LogWarning("overlay failed (" + created.Failure + "): " + created.FailureMessage);
+            created.Dispose();
+            if (ReferenceEquals(overlay, created))
+                overlay = null;
+        };
+        created.MessageReceived += text => Log.LogInfo("the page says: " + text);
+
+        created.LoadHtml("<!doctype html><h1>Hello</h1>"
+            + "<button onclick=\"window.chrome.webview.postMessage('clicked')\">Click me</button>");
+        created.Post("hello page");
+    }
+
+    internal void DriverDestroy()
+    {
+        overlay?.Dispose();
+    }
+}
+
+internal sealed class YourDriver : MonoBehaviour
+{
+    internal static YourPlugin Owner;
+
+    public YourDriver(IntPtr pointer) : base(pointer)
+    {
+    }
+
+    private void Update()
+    {
+        Owner?.DriverUpdate();
+    }
+
+    private void OnDestroy()
+    {
+        Owner?.DriverDestroy();
+    }
+}
+```
+<!-- quickstart50-plugin:end -->
+
+## Talking to the page, and what to know next
+
 From the page, the other direction:
 
 ```js
@@ -164,15 +317,23 @@ window.chrome.webview.postMessage('button pressed');
 window.chrome.webview.addEventListener('message', e => console.log(e.data));
 ```
 
+On SPT 5.0 the rule for handlers is not a matter of style: the library's thread
+is not attached to the game's runtime. A handler on that thread must not touch
+game or Unity objects; to touch them, use `DispatchOnMainThread` (or
+`Dispatch = EventDispatch.MainThread`), or `EventDispatch.Manual` with
+`PumpEvents()` from your own `Update`. After `Dispose`, pending answers of a
+`Manual` handle arrive on the library's thread. See
+[`docs/API.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/API.md).
+
 Four things to know before going further:
 
 - Events arrive on the overlay's own thread by default. Queue what a handler
   learns, or set `DispatchOnMainThread = true` and touch Unity directly - the
   threading rules are at the top of
   [`docs/API.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/API.md).
-- The example above makes the library a **hard** dependency, which is the
+- The examples above make the library a **hard** dependency, which is the
   simple and usually right choice. If your mod should also work when the
-  library is *not* installed, that takes more than a `try`/`catch` on Mono -
+  library is *not* installed, that takes more than a `try`/`catch` -
   and getting it slightly wrong breaks other people's mods rather than yours.
   The rules, the shipping gates that follow them, and the build-time check for
   both are in
@@ -202,7 +363,9 @@ mouse (`ClickThroughWhileGameHoldsMouse`), and **F9**, which forces that
 click-through with `SetClickThrough` and releases it again. Its
 source, [`WebOverlay.Demo/DemoPlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo/DemoPlugin.cs),
 is the reference consumer - every pattern in it is there because something
-needed it.
+needed it. The SPT 5.0 demo is built from the same source, plus
+[`WebOverlay.Demo50/DemoDriver.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo50/DemoDriver.cs);
+not every part of it was run on 5.0.
 
 ## Templates
 
@@ -216,6 +379,10 @@ same check that holds the quickstart:
 [`WebOverlayGate.cs`](https://github.com/maschine34675/WebOverlay/blob/main/examples/WebOverlayGate.cs)
 (the complete soft-dependency gate - copy it rather than inventing the
 pattern).
+
+[`examples/spt50/`](https://github.com/maschine34675/WebOverlay/tree/main/examples/spt50)
+holds the same templates for SPT 5.0, compiled by
+`tools/Check-Quickstart.ps1 -Spt50`.
 
 ## Used by
 
@@ -253,7 +420,7 @@ Shipping mods built on this library, each a worked answer to "how do I":
   the game would minimise it, so `Show()` refuses and logs.
 - The library runs a browser of its own, with its own user data folder, so it
   neither disturbs nor is disturbed by any other application's WebView2 - the
-  SPT launcher included.
+  SPT 4.1 launcher included.
 - Driver-level frame generation (AMD Fluid Motion Frames, Lossless Scaling,
   NVIDIA Smooth Motion) can stutter while any overlay window is up, at an
   unchanged frame rate: a window over the game changes how Windows presents
@@ -271,7 +438,8 @@ is in
 Say the library version (the `Anvil-WebOverlay <version> ready.` line in
 `BepInEx/LogOutput.log`), the SPT version and window mode, and attach that log
 from a session where it happened. For mouse or focus problems, switch on
-**Diagnostics / Log cursor state** first (F12 menu, behind Advanced); for a
+**Diagnostics / Log cursor state** first (F12 menu, behind Advanced, or in
+`BepInEx/config/com.anvil.weboverlay.cfg`); for a
 page that looks wrong, **Diagnostics / Log page problems**. The full checklist
 is at the end of
 [`docs/TROUBLESHOOTING.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/TROUBLESHOOTING.md#reporting-a-problem).
@@ -282,8 +450,10 @@ on the repository's Security tab instead of a public issue.
 
 ## Building
 
-Classic net472 projects referencing BepInEx and Unity assemblies from an SPT
-installation:
+The sources are shared; each SPT line has its own projects.
+
+For SPT 4.1 these are classic net472 projects referencing BepInEx and Unity
+assemblies from an SPT installation:
 
 ```bash
 dotnet build WebOverlay/WebOverlay.csproj -c Release -p:SptRoot=<your SPT folder>
@@ -293,10 +463,28 @@ dotnet build WebOverlay/WebOverlay.csproj -c Release -p:SptRoot=<your SPT folder
 `<SPT>/Development/WebOverlay` needs no argument. **A successful build deploys
 the DLL into that SPT installation** - only into a folder that really is one,
 and `-p:DeployToSpt=false` makes a build that touches nothing.
+
+For SPT 5.0 three net10.0 projects compile the same sources with the symbol
+`SPT50`: the library, the demo and the test plugin. They need no game folder:
+BepInEx and the game's reference assemblies come from NuGet packages, through
+the feed in `nuget.config`.
+
+```bash
+dotnet build WebOverlay50/WebOverlay50.csproj -c Release
+dotnet build WebOverlay.Demo50/WebOverlay.Demo50.csproj -c Release
+dotnet build tools/GameTest/Consumer50/WebOverlay.GameTest50.csproj -c Release
+```
+
+The test plugin compiles against the library built by the first line. These
+builds deploy nothing unless asked: for the library and the demo,
+`-p:Deploy50=true` copies the plugin into the SPT 5.0 folder named by
+`-p:SPT50Path=<your SPT 5.0 folder>`; the test plugin has no deploy step.
+
 [`scripts/New-ReleasePackage.ps1`](https://github.com/maschine34675/WebOverlay/blob/main/scripts/New-ReleasePackage.ps1)
-produces the release zips including the license files, verified against a
-manifest allowlist; it also compiles the README's quickstart exactly as a
-reader would paste it, and refuses to package if it does not build.
+produces the release zips, for both SPT lines, including the license files,
+verified against a manifest allowlist; it also compiles the README's
+quickstarts exactly as a reader would paste them, and refuses to package if one
+does not build.
 [`tools/Probe`](https://github.com/maschine34675/WebOverlay/blob/main/tools/Probe)
 is the test host behind
 [`docs/FAULT-TESTS.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/FAULT-TESTS.md);

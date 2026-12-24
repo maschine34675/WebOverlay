@@ -4,6 +4,38 @@ By symptom. Almost everything here has the same shape: nothing reports an
 error, because nothing is in error - an overlay is an operating-system window
 over a game that was not expecting one, and the surprises live in the seams.
 
+The entries hold for SPT 4.1 and SPT 5.0 unless they name one. Measurements
+quoted here are of the 4.1 build unless they say SPT 5.0, where only the
+library's own test plugin and demo were run.
+
+## On SPT 5.0: the library or a mod does not load
+
+- **The zip of the other SPT line.** Release zips carry the line in their name,
+  `Anvil-WebOverlay-v<version>-SPT4.1.zip` and
+  `Anvil-WebOverlay-v<version>-SPT5.0.zip`. Both place files of the same names
+  under `BepInEx/plugins/`, and the build of one line is not made to load in
+  the other. What the log shows then was not measured, so look for what is
+  missing: the line `Anvil-WebOverlay <version> ready.` in
+  `BepInEx/LogOutput.log` in the SPT folder, and whatever BepInEx says about
+  `Anvil-WebOverlay` higher up. Then check the name of the zip you installed
+  and extract the right one over the SPT folder. The same applies to the mod
+  that uses the library.
+- **A mod written for a minimum version without `>=`.** On SPT 5.0 (BepInEx 6)
+  `[BepInDependency("com.anvil.weboverlay", "1.15.0")]` means exactly 1.15.0,
+  so the mod is not loaded next to a newer library. A mod author writes
+  `">=1.15.0"`. On SPT 4.1 the plain version is already a minimum.
+
+## On SPT 5.0: a mod's handler touches game objects
+
+A handler on the default dispatch runs on the library's thread, which on SPT
+5.0 is not attached to the game's IL2CPP runtime. A handler there must not
+touch game or Unity objects, also not if it seems to work: calls from that
+thread returned in the test, which does not show that they are safe. The mod
+takes `Dispatch = EventDispatch.MainThread` or `Manual`, or queues and acts in
+its own `Update`. The same goes for an answer a `Manual` handle still owes when
+it is disposed, which arrives on that thread: see
+[API.md](API.md#the-librarys-thread-on-spt-50).
+
 ## The two diagnostic switches
 
 **Diagnostics / Log cursor state** is the mouse-and-focus instrument - the
@@ -22,7 +54,9 @@ windows opened afterwards - not one already on screen, and not merely the
 next page in it.
 
 Both sit in the F12 configuration menu under **Diagnostics**, behind its
-Advanced toggle, so players never meet them. Everything below assumes you can
+Advanced toggle, so players never meet them. Without such a menu, set them in
+the `[Diagnostics]` section of `BepInEx/config/com.anvil.weboverlay.cfg` while
+the game is closed. Everything below assumes you can
 switch them on when a symptom has no other trace.
 
 ## The window never appears
@@ -35,13 +69,14 @@ appears to stay borderless even when set to fullscreen, so this is insurance
 rather than a case you are likely to meet;
 `WebOverlayPlugin.IsDisplayModeSupported` is still public for a mod that
 wants to explain the situation in its own interface, and a mod that asks
-`Show(cb)` hears `RefusedFullscreen`.
+`Show(cb)` hears `RefusedFullscreen`. On SPT 5.0 the game ran in
+`FullScreenWindow` in the test; exclusive fullscreen was not measured there.
 
 And the failure that arrives late rather than never:
 
 Needs the Microsoft WebView2 runtime, which current Windows 10 and 11
 installations already include - and which any machine that has started the
-SPT launcher demonstrably has, since the launcher's own interface is a web UI
+SPT 4.1 launcher demonstrably has, since the launcher's own interface is a web UI
 hosted in WebView2. Without it the failure surfaces asynchronously: the first
 `WebOverlays.Create` still returns a handle whose `Failed` event fires
 shortly after; later calls return null.
@@ -121,6 +156,9 @@ and the two alternate. That happens in a vanilla installation with no overlay
 anywhere - close the menu and it stops.
 
 ## The pointer over a HUD shows the arrow instead of the page's image cursor, or is gone for a moment
+
+No cursor walk was run on SPT 5.0, so none of the figures below is confirmed
+there.
 
 This is about an interactive HUD, where the library sets the cursor for the
 browser (see [API.md](API.md#the-mouse-cursor)); a window's cursor is the
@@ -350,6 +388,14 @@ from a real server, is not ruled out: put the version in the asset URL
 The window closes, the game is gone from the screen, and the process keeps
 running until it is ended by hand.
 
+The history and figures in this entry are SPT 4.1. On SPT 5.0 the game ended
+by itself in all seven test sessions; the overlay thread ended 4 to 12 ms after
+the quit was announced where nothing was disposed early (22 ms in an earlier
+run with a build that still called `Thread.Join` in the wait), and after 283 ms
+in the one run with early disposal of the current build (details in
+[API.md](API.md#the-types)). The diagnostics advice and the lines below apply
+there too; the steps of a stuck quit were not exercised on 5.0.
+
 In versions before the fix named in the changelog this happened in testing
 when an overlay window (a framed panel) had been shown in front of the game
 and other overlays existed. The mechanism that fits is this: the library's
@@ -420,7 +466,8 @@ The full account of the test in the game, with its limits, is in
 A report that can be acted on has:
 
 - the library version (the log line `Anvil-WebOverlay <version> ready.` in
-  `BepInEx/LogOutput.log`), the mod's version, and the SPT version;
+  `BepInEx/LogOutput.log` in the SPT folder, on both SPT lines), the mod's
+  version, and the SPT version;
 - the window mode (borderless windowed, windowed, fullscreen);
 - `BepInEx/LogOutput.log` from a session where the problem happened -
   ideally with the matching **Diagnostics** switch on: *Log cursor state* for

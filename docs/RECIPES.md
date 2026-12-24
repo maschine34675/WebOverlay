@@ -4,6 +4,14 @@ How to build the things the library is for, one task per section. The member
 tables and the threading rules live in [API.md](API.md); everything here
 assumes them.
 
+**On SPT 5.0** the library calls in these recipes are the same. What changes is
+the plugin around them: `BasePlugin` with `Load()` instead of
+`BaseUnityPlugin` with `Awake()`, `Log` instead of `Logger`, `Update` and
+`OnDestroy` on a `MonoBehaviour` of your own, `">=1.15.0"` in
+`BepInDependency`, and no handler on the default dispatch may touch game or
+Unity objects - see [On SPT 5.0](API.md#on-spt-50). The measurements quoted in
+the recipes are of the 4.1 build; the recipes themselves were not run on 5.0.
+
 ## Translucency and HUDs
 
 Two options in `OverlayOptions` control how much of the game shows through:
@@ -69,7 +77,10 @@ reports it.
   event, with `Hide()` when it no longer holds.
 - **The hideout looks exactly like a raid** to every obvious test: it registers
   a `GameWorld`, the game reaches `GameStatus.Started`, and there is a player
-  flagged `IsYourPlayer`. Exclude it by world type (`HideoutGameWorld`) or your
+  flagged `IsYourPlayer`. Exclude it by world type (`HideoutGameWorld`; on SPT
+  5.0 the template tests with `TryCast<HideoutGameWorld>()`, which asks the
+  game's runtime for the type of the object itself; that test was not run
+  there) or your
   HUD will greet the player over their workbench.
 - **Pick one mechanism for showing and hiding the page.** A page that toggles a
   CSS class *and* writes `style.opacity` will find the inline value wins every
@@ -226,7 +237,8 @@ library does for a panel (`GameCursorBridge.cs` is the reference): raise the
 game's `ToggleShowInGameCursorEvent` with `true` through
 `GlobalEventsController.Instance.CreateCommonEvent<ToggleShowInGameCursorEvent>()`
 and the one-argument `Invoke(bool)` (the parameterless `Invoke` raises the event
-without setting the flag, and the cursor stays locked), and with `false` to give
+without setting the flag, and the cursor stays locked; these type and member
+names are also in the 5.0 game assemblies), and with `false` to give
 it back. The request is one shared flag, not a count: when the library frees the
 cursor for a `FreeCursorWhileShown` panel, and that panel goes away, it sends
 `false` and clears the mod's request too. Do not run such a panel next to the
@@ -532,7 +544,9 @@ thread and under `MainThread` on the game's frame.
 
 Building a HUD by launching a raid to look at it gets old fast. The repository
 carries the host this library was tested with, and one of its modes shows your
-page in a real overlay - same window, same transparency, same message bridge:
+page in a real overlay - same window, same transparency, same message bridge.
+It runs the 4.1 build, so it needs an SPT 4.1 installation also when your mod
+is for 5.0 (the page and the sources behind the bridge are shared):
 
 ```bash
 dotnet build WebOverlay/WebOverlay.csproj -c Release -p:SptRoot=<your SPT folder> -p:DeployToSpt=false

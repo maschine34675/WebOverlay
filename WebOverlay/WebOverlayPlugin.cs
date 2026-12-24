@@ -180,9 +180,9 @@ namespace WebOverlay
             // stay stopped for the rest of the session, which is worse than
             // the case it would cover.
 #if SPT50
-            // Converted once and kept: "-=" on the event would convert the
-            // method again, and the game would not recognise the second
-            // wrapper as the one it was given.
+            // Converted once and kept, so that the removal hands the game the
+            // very object it was given and nothing depends on what a second
+            // conversion of the same method would return.
             quittingHandler = onQuitting;
             quittingNative = quittingHandler;
             Application.add_quitting(quittingNative);

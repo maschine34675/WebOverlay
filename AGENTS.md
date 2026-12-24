@@ -4,11 +4,18 @@ You are probably not working in this repository - you are in a mod's
 repository, and this library is a reference. This file is your contract.
 Read it, copy a template, stop reading documentation.
 
+The library has one build per SPT line: SPT 4.1 (BepInEx 5, Mono, `net472`)
+and SPT 5.0 (BepInEx 6, IL2CPP, .NET 10). The library calls are the same; the
+plugin around them is not. Find out which line the mod targets first. The list
+below is written for 4.1; for 5.0 apply [If the mod is for SPT 5.0](#if-the-mod-is-for-spt-50)
+on top.
+
 ## Do this
 
 - Copy a file from `examples/` as your starting point: `PanelPlugin.cs` for a
   window, `HudPlugin.cs` for a transparent HUD, `WebOverlayGate.cs` when the
-  library must be optional. They compile verbatim on every release.
+  library must be optional. They are SPT 4.1 code and compile verbatim on
+  every release.
 - Declare a hard minimum version:
   `[BepInDependency("com.anvil.weboverlay", "<version you built against>")]`.
   A bare GUID dependency is satisfied by a library too old for your code.
@@ -18,7 +25,7 @@ Read it, copy a template, stop reading documentation.
   back. In `OnDestroy`: `Dispose()`.
 - If a handler touches Unity objects, create the overlay with
   `DispatchOnMainThread = true`. Default events arrive on the library's own
-  thread, where touching Unity crashes.
+  thread, where Unity must not be touched.
 - For a window: set `Width`/`Height`, `FreeCursorWhileShown = true`, and -
   if it can sit over the middle of the screen in a raid -
   `ClickThroughWhenUnfocused = true`. The default size is 80% of the picture,
@@ -85,6 +92,42 @@ Read it, copy a template, stop reading documentation.
   request and `VisibilityChanged` as the feed for transitions you did not
   ask for; the two carry no order promise relative to each other.
 
+## If the mod is for SPT 5.0
+
+- Target `net10.0`. BepInEx and the game's assemblies come from NuGet:
+  `BepInEx.Unity.IL2CPP` `6.0.0-be.94` and `EscapeFromTushonka.GameLibs`
+  `1.3.5.1-48982.8` (the version for SPT 5.0.0), from the feed set up in this
+  repository's [`nuget.config`](nuget.config); copy that file. Reference the
+  installed library as above, with `<Private>false</Private>`.
+  The files to copy are in [`examples/spt50/`](examples/spt50), not in
+  `examples/`. [`WebOverlay.Demo50`](WebOverlay.Demo50) is the larger worked
+  example (its code is in `WebOverlay.Demo/DemoPlugin.cs` plus
+  `DemoDriver.cs`).
+- Base class `BasePlugin` with `public override void Load()`, not
+  `BaseUnityPlugin` with `Awake()`. `Log`, not `Logger`.
+- `Load()` adds a driver with `AddComponent<YourDriver>()`: a `MonoBehaviour`
+  with the constructor `(IntPtr pointer) : base(pointer)` that hands `Update`
+  and `OnDestroy` to the plugin, because Unity sends the plugin class no
+  messages. See [`DemoDriver.cs`](WebOverlay.Demo50/DemoDriver.cs).
+- The dependency is `[BepInDependency("com.anvil.weboverlay", ">=1.15.0")]`.
+  Without `>=` it means exactly that version. Do not use the `>=` form in the
+  4.1 build.
+- Never touch game or Unity objects from a handler on `OverlayThread`, the
+  default: that thread is not attached to the game's runtime. Set
+  `Dispatch = EventDispatch.MainThread` (or `Manual`), or queue and act in your
+  driver's `Update`. An answer a `Manual` handle still owes when disposed
+  arrives on that thread as well.
+- `CloseKeysFor` takes
+  `BepInEx.Unity.IL2CPP.Configuration.KeyboardShortcut`.
+- A plugin class has no `StartCoroutine`.
+- Optional library: the version check is
+  `BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins` (not
+  `Chainloader.PluginInfos`), and `Metadata.Version` is a
+  `SemanticVersioning.Version`. Copy
+  [`examples/spt50/WebOverlayGate.cs`](examples/spt50/WebOverlayGate.cs); the
+  rules are in `docs/SOFT-DEPENDENCY.md`.
+- More in [On SPT 5.0](docs/API.md#on-spt-50).
+
 ## Never do this
 
 - Never do file I/O, wait on a lock or the network, or do any heavy work in a
@@ -149,3 +192,27 @@ it is trusted, minors are additive (apart from deliberate exceptions that the
 CHANGELOG entry marks as Changed), and `docs/FAULT-TESTS.md` is the ledger.
 Start with `docs/INTERNALS.md` and the probe's README - and nothing in the
 consumer contract above overrides them.
+
+### Two builds, one set of sources
+
+The 4.1 projects own the sources: `WebOverlay`, `WebOverlay.Demo` and
+`tools/GameTest/Consumer`. `WebOverlay50`, `WebOverlay.Demo50` and
+`tools/GameTest/Consumer50` compile the same files with the symbol `SPT50`.
+Differences go behind `#if SPT50` in the shared file, or into a file that only
+the 5.0 folder has. A change to a shared source has to build in both.
+
+**Never deploy from a build.** The 4.1 library and demo projects deploy into
+the SPT folder by default, so always pass `-p:DeployToSpt=false`. The 5.0
+projects deploy only with `-p:Deploy50=true`; do not pass it.
+
+```bash
+# SPT 4.1: needs an SPT 4.1 folder for its assemblies
+dotnet build WebOverlay/WebOverlay.csproj -c Release -p:SptRoot=<SPT 4.1 folder> -p:DeployToSpt=false
+dotnet build WebOverlay.Demo/WebOverlay.Demo.csproj -c Release -p:SptRoot=<SPT 4.1 folder> -p:DeployToSpt=false
+dotnet build tools/GameTest/Consumer/WebOverlay.GameTest.csproj -c Release -p:SptRoot=<SPT 4.1 folder> -p:DeployToSpt=false
+
+# SPT 5.0: no game folder needed, packages come from NuGet
+dotnet build WebOverlay50/WebOverlay50.csproj -c Release
+dotnet build WebOverlay.Demo50/WebOverlay.Demo50.csproj -c Release
+dotnet build tools/GameTest/Consumer50/WebOverlay.GameTest50.csproj -c Release
+```

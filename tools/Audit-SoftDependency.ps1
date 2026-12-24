@@ -19,7 +19,12 @@
   caller outside the gate takes its library references with it, which is the
   same failure by another route.
 
-  Uses BepInEx's own Mono.Cecil, which is always beside the game.
+  Covers both lines, SPT 4.1 (net472) and SPT 5.0 (net10.0): it reads the
+  compiled assembly's metadata, and the library has the same assembly name in
+  both builds.
+
+  Reads the assembly with Mono.Cecil. Without -CecilPath it looks for
+  BepInEx/core/Mono.Cecil.dll in the folders above the script.
 
 .EXAMPLE
   ./Audit-SoftDependency.ps1 -AssemblyPath bin/Release/maschine-YourMod.dll `
