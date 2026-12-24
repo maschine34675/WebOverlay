@@ -978,6 +978,29 @@ namespace WebOverlay
             return result;
         }
 
+#if SPT50
+        // On this runtime Thread.Join does not only wait when the calling
+        // thread is in a single-threaded apartment, which the game's main
+        // thread is: it lets Windows deliver the messages other threads sent
+        // to it. Measured in the game: the game's window procedure raised a
+        // focus signal from inside the Join of the quiet stage. The quiet
+        // stage exists to keep exactly that out of a healthy quit, so this
+        // build looks at the thread and sleeps instead; Thread.Sleep delivers
+        // nothing. A healthy teardown takes some tens of milliseconds, so the
+        // step of one millisecond costs nothing that matters.
+        private static bool endedWithin(Thread overlayThread, int milliseconds)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (overlayThread.IsAlive)
+            {
+                if (clock.ElapsedMilliseconds >= milliseconds)
+                    return false;
+                Thread.Sleep(1);
+            }
+            return true;
+        }
+
+#endif
         private static EndWait waitForEnd(int quietMs, int boundMs, out int waitedMs)
         {
             waitedMs = 0;
@@ -1000,7 +1023,11 @@ namespace WebOverlay
             try
             {
                 int quiet = Math.Min(quietMs, boundMs);
+#if SPT50
+                if (endedWithin(overlayThread, quiet))
+#else
                 if (overlayThread.Join(quiet))
+#endif
                     return EndWait.EndedQuietly;
 
                 // A wake-up the thread missed while it was starting would
@@ -1016,7 +1043,11 @@ namespace WebOverlay
                     {
                         // Delivers every pending sent message, removes none.
                         PeekMessage(out MSG ignored, IntPtr.Zero, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+#if SPT50
+                        if (!overlayThread.IsAlive)
+#else
                         if (overlayThread.Join(0))
+#endif
                             return EndWait.EndedWhileDelivering;
 
                         long remaining = boundMs - clock.ElapsedMilliseconds;
@@ -1035,7 +1066,11 @@ namespace WebOverlay
                         {
                             // The call returned at once; wait on the thread
                             // instead of spinning until the bound.
+#if SPT50
+                            if (endedWithin(overlayThread, (int)Math.Min(5L, Math.Max(1L, boundMs - clock.ElapsedMilliseconds))))
+#else
                             if (overlayThread.Join((int)Math.Min(5L, Math.Max(1L, boundMs - clock.ElapsedMilliseconds))))
+#endif
                                 return EndWait.EndedWhileDelivering;
                         }
                     }
