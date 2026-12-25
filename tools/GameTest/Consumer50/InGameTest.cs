@@ -106,6 +106,7 @@ namespace WebOverlay.GameTest
         private ConfigEntry<bool> panelSwitch;
         private ConfigEntry<bool> hudSwitch;
         private ConfigEntry<bool> hudFeed;
+        private ConfigEntry<bool> hudInLoad;
         private ConfigEntry<bool> detachedSwitch;
         private ConfigEntry<bool> detachedInputSwitch;
         private ConfigEntry<bool> takeInputOption;
@@ -158,6 +159,9 @@ namespace WebOverlay.GameTest
             hudFeed = Config.Bind("InGame", "Hud feed", true,
                 "True posts the frame number to the HUD on every frame. False stops that and the HUD page's own frame"
                 + " counter, so that the page stands still and the cost of an idle HUD can be measured.");
+            hudInLoad = Config.Bind("InGame", "Create HUD in Load", false,
+                "True creates the HUD inside this plugin's Load, before the first frame, to see what an overlay created"
+                + " that early does. The one entry that acts at start; set it in the .cfg before the game starts.");
             detachedSwitch = Config.Bind("InGame", "Detached", false,
                 "True creates a Detached overlay of 1024 x 640 on a quad in front of the camera; false disposes it.");
             detachedInputSwitch = Config.Bind("InGame", "Detached input", false,
@@ -201,6 +205,13 @@ namespace WebOverlay.GameTest
             }
 
             Log.LogInfo("STATE plugin loaded; InGameOverlays.IsAvailable=" + available());
+
+            if (hudInLoad.Value)
+            {
+                Log.LogInfo("STATE creating the HUD inside Load");
+                hudSwitch.Value = lastHud = true;
+                guard("hud in Load", createHud);
+            }
         }
 
         // ---- the frame ---------------------------------------------------------

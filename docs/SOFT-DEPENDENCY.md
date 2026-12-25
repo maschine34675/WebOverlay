@@ -377,6 +377,26 @@ have threw `MissingMethodException` (method, property) or `TypeLoadException`
 behind a false `if`. The straddle body is what avoids that; an `if` around the
 assignment in the same method is not.
 
+### In-game overlays behind the gate
+
+`InGameOverlays`, `InGameOptions`, `InGameSurface` and `IInGameOverlay` arrived
+in 1.16.0, in the 5.0 build only. An older library has none of them, so what is
+said above about a missing type holds for all four at once:
+
+- Every line that names one of them goes into a body of its own, marked
+  `NoInlining`, that the caller reaches only after
+  `FoundVersion >= new Version(1, 16, 0)`. An `if` inside the same body is not
+  enough.
+- That body hands the overlay back as `object`, like the gate's other bodies;
+  an `IInGameOverlay` is an `IWebOverlay`, so the rest of the gate works with
+  it as it is.
+- No field, parameter or return type of yours is one of the four types.
+- With an older library, fall back to a window overlay or do without.
+
+With a hard dependency none of this is needed:
+`[BepInDependency("com.anvil.weboverlay", ">=1.16.0")]`. The gate with in-game
+overlays was not run in the game; the rules follow from the test above.
+
 ### Also different on 5.0
 
 - Keep `DispatchOnMainThread = true` (or `Dispatch = EventDispatch.MainThread`

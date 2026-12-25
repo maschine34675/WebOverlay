@@ -466,7 +466,16 @@ namespace WebOverlay
                 if (patch == null)
                 {
                     if (!shopLoaded)
+                    {
+                        // Not refused: without SPT's shop there is nothing to
+                        // protect. With a renamed one the shop is at risk,
+                        // and this line is all that says so.
+                        warnOnce("no shop assembly", "SPT's shop setup was not found (no assembly named "
+                            + shopAssemblyName + " is loaded), so it was not run before the first in-game overlay"
+                            + " started the game's browser. If the in-game shop does not open in this session, look"
+                            + " for a newer version of this library.");
                         return true;
+                    }
                     refusal = refusalText("the setup was not found");
                     return false;
                 }

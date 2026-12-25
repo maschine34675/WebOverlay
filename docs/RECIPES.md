@@ -12,6 +12,11 @@ the plugin around them: `BasePlugin` with `Load()` instead of
 Unity objects - see [On SPT 5.0](API.md#on-spt-50). The measurements quoted in
 the recipes are of the 4.1 build; the recipes themselves were not run on 5.0.
 
+The recipes are about window overlays. In-game overlays (SPT 5.0) have their
+own chapter, with samples for a panel, a HUD and a `Detached` overlay with
+forwarded input:
+[In-game overlays on SPT 5.0](API.md#in-game-overlays-on-spt-50).
+
 ## Translucency and HUDs
 
 Two options in `OverlayOptions` control how much of the game shows through:
@@ -381,6 +386,10 @@ anything for a mod that does not use it.
   responder's answer follow the same rule.
 
 ## Pages with real files
+
+Not for in-game overlays: `VirtualHosts` makes one fail. What to do there is
+under "A page with files of its own" in
+[Differences to a window overlay](API.md#differences-to-a-window-overlay).
 
 `LoadHtml` takes one self-contained string, which is enough for a panel but
 awkward once a UI has scripts, fonts or images - and the document itself is

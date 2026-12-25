@@ -159,7 +159,9 @@ namespace YourMod.UI
         /// a body of its own that nothing calls below the version it needs, so
         /// an older library loses one feature rather than the window. An "if"
         /// inside the same method is not enough. The parameter is object for
-        /// the same signature reason as above.
+        /// the same signature reason as above. A type newer than your floor,
+        /// such as InGameOverlays (1.16.0), takes the same shape: name it only
+        /// in a body like this one, see docs/SOFT-DEPENDENCY.md.
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void setNewerOption(object options)

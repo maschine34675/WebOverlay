@@ -53,8 +53,9 @@ separate zip and purely optional.
 
 ## Quickstart
 
-The API is the same on both SPT lines; the project file and the plugin class
-are not. This one is for SPT 4.1, [SPT 5.0](#quickstart-for-spt-50) follows.
+The window overlay API is the same on both SPT lines; the project file and the
+plugin class are not. In-game overlays (`InGameOverlays`) exist in the SPT 5.0
+build only. This one is for SPT 4.1, [SPT 5.0](#quickstart-for-spt-50) follows.
 
 A complete plugin - reference block, hotkey, failure handling, shutdown. It
 compiles and runs as pasted (a build check in this repository holds it to
@@ -365,7 +366,7 @@ Four things to know before going further:
 
 ## The demo
 
-Install the demo zip to see all of it working: **F10** toggles the HTML panel
+Install the demo zip to see the window overlays working: **F10** toggles the HTML panel
 above, **F11** a click-through transparent HUD, **F8** an interactive glass
 panel, and **F7** a Three.js WebGL cube that follows the player camera. The
 glass panel also shows what an interactive HUD can do: an image
@@ -397,7 +398,8 @@ pattern).
 holds the same templates for SPT 5.0 and, for that line only,
 [`InGamePlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/examples/spt50/InGamePlugin.cs)
 (a panel the game draws itself, with a window as the fallback), all compiled by
-`tools/Check-Quickstart.ps1 -Spt50`.
+`tools/Check-Quickstart.ps1 -Spt50`. The demo shows no in-game overlay; that
+template is where to start for one.
 
 ## Used by
 

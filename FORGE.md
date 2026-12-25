@@ -46,9 +46,9 @@ overlay.Post("live value");                    // mod -> page
 
 ## Demo
 
-The optional demo plugin, a separate zip for each SPT line, shows the modes in game: **F10** an interactive panel that reads a value back out of its page, **F11** a transparent click-through glass HUD with live values, **F8** an interactive glass panel whose buttons talk to the game over named channels and ask it for the current frame rate, **F7** a Three.js WebGL compass cube that follows the player camera, and **F9** forces that glass panel click-through and releases it again (the keys are configurable; another mod may use the same one). The glass panel shows what an interactive overlay does with the mouse: an image cursor on its buttons, the mouse passing through it while you look around in a raid, and clicks while the cursor is free. On SPT 5.0 one session showed three of the demo's four overlays in the main menu and all four in a raid; the image cursor and the mouse passing through were not checked there. Source included - it is the reference for how to use the library.
+The optional demo plugin, a separate zip for each SPT line, shows the window overlay modes in game: **F10** an interactive panel that reads a value back out of its page, **F11** a transparent click-through glass HUD with live values, **F8** an interactive glass panel whose buttons talk to the game over named channels and ask it for the current frame rate, **F7** a Three.js WebGL compass cube that follows the player camera, and **F9** forces that glass panel click-through and releases it again (the keys are configurable; another mod may use the same one). The glass panel shows what an interactive overlay does with the mouse: an image cursor on its buttons, the mouse passing through it while you look around in a raid, and clicks while the cursor is free. On SPT 5.0 one session showed three of the demo's four overlays in the main menu and all four in a raid; the image cursor and the mouse passing through were not checked there. Source included - it is the reference for how to use the library.
 
-**On SPT 5.0** the API is the same; the consuming plugin is a BepInEx 6 plugin, and a handler on the library's thread (the default) must not touch game or Unity objects.
+**On SPT 5.0** the window overlay API is the same, and the demo shows no in-game overlay; the consuming plugin is a BepInEx 6 plugin, and a handler on the library's thread (the default) must not touch game or Unity objects.
 
 Full API documentation and the technical write-up (why raw COM vtables, why a composed visual instead of a child window) are in the README on GitHub.
 
@@ -58,11 +58,12 @@ Anvil is the library branding of **maschine** (the author of CraftQueue and othe
 
 ## License
 
-MIT. `WebView2Loader.dll` is part of the Microsoft WebView2 SDK, redistributed under BSD 3-Clause; the WebView2 runtime itself is not redistributed.
+MIT. `WebView2Loader.dll` is part of the Microsoft WebView2 SDK, redistributed under BSD 3-Clause; the WebView2 runtime itself is not redistributed. In-game overlays use the browser the game ships. The library ships no part of it, and whether a mod may use it this way is a matter of that component's licence terms, which the mod author has to judge.
 
 ## Changelog (for the Forge version field)
 
 Version-specific text lives in `CHANGELOG.md`. Paste the `### Forge version
 notes` block of the version being uploaded; the entry for 1.6.0 covers 1.4.0
-to 1.6.0, because those were never uploaded separately. 1.15.0 has one zip per
-SPT line (`-SPT4.1` and `-SPT5.0`); its notes block is written for both.
+to 1.6.0, because those were never uploaded separately. Since 1.15.0 there is
+one zip per SPT line (`-SPT4.1` and `-SPT5.0`); each notes block is written for
+both.

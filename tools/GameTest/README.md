@@ -235,6 +235,7 @@ values.
 | `Detached` | false | true creates a detached overlay of 1024 x 640 on a quad in front of the main camera; false disposes it. |
 | `Detached input` | false | Calls `SetInput` on the detached overlay; while it has input the plugin feeds it the mouse (move, the three buttons, wheel). |
 | `Take input when shown` | true | `InGameOptions.TakeInputWhenShown`, read when an overlay is created. |
+| `Create HUD in Load` | false | true creates the HUD inside the plugin's `Load`, before the first frame. The one entry that acts at start: set it in the `.cfg` before the game starts. |
 | `Close keys include F7` | false | Adds F7 to the close keys (Escape), read when an overlay is created. |
 | `Order` | 0 | `InGameOptions.Order`, read when an overlay is created. |
 | `Command` | empty | One command, run when the value changes; the entry then empties itself. |

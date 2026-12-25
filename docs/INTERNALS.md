@@ -1061,7 +1061,9 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   writes one Info line. Certificate checking is then off for the game's
   browser for the rest of the session, as SPT does it when the shop is opened.
 - **Nothing to run** when no SPT shop assembly is loaded or SPT's mark, the
-  field `_applied`, is already true.
+  field `_applied`, is already true. The first case writes one warning: with
+  SPT's shop under another name the shop is at risk, and that line is all that
+  says so.
 - **A browser process that already runs** lets the overlay go on without the
   setup. If SPT's mark is false then, one warning per game session says that
   the library did not start that browser and that the shop may not open.
@@ -2323,7 +2325,9 @@ that the orders, the repeat or that rule address are marked):
   back).
 - A Factory raid in exclusive fullscreen at 1920 x 1080: HUD and detached quad
   visible; on the panel with input a real click at screen 864, 414 arrived at
-  354, 175, and Escape closed it. Frame time, one reading of 10 s each: with
+  354, 175, and Escape closed it. HUD and panel were the ones created in the
+  main menu: the log has one creation of each, before the raid, and none
+  after. Frame time, one reading of 10 s each: with
   fed HUD, quad and hidden panel 177.4 frames per second (mean 5.6 ms, p95 5.8,
   slowest 8.8), without any overlay 181.2 (mean 5.52, p95 6.27, slowest 19.8).
 - The library's warnings in both parts were the ones named above and no others.
@@ -2373,6 +2377,14 @@ Frame times in the Factory raid, windows of 5 s:
 - Recordings and streams of the game picture (whether capture software picks up
   in-game overlays).
 - More than one monitor, display scaling other than 100 %, HDR.
+- A picture larger than 2560 x 1440. Page sizes are clamped to 4096 pixels a
+  side, so a HUD on a wider picture is asked for at 4096.
+- A game process without graphics (a headless client). `IsAvailable` asks only
+  whether the browser's assembly loads.
+- Another mod that starts the game's browser before the library ran the shop
+  setup; the warning for it was not seen in the game.
+- `InGameOverlays.Create` from a plugin's `Load` and during a raid load. The
+  call only queues; the view is built on a later frame.
 - A panel larger than the picture, and `SetBounds` with negative values: the
   rule is read from the code only. What was run is a panel pushed past the
   right edge and the default panel after the picture shrank.

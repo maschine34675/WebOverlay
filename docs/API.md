@@ -1746,7 +1746,7 @@ makes no statement about it.
 |---|---|
 | The page to be part of the game's picture | An in-game overlay. It needs no window over the game and was run in exclusive fullscreen (below). By the way it is drawn, recordings or streams of the game are what it is for too; that was not tried. |
 | The page on an object in the game world, or inside an interface of your own | An in-game overlay with `InGameSurface.Detached`. |
-| The same mod for SPT 4.1 and 5.0 | A window overlay. |
+| The same mod for SPT 4.1 and 5.0 | A window overlay. The 4.1 build has none of the in-game types, so code that names them does not compile there: keep it in a file only your 5.0 project compiles, or inside `#if` with a symbol your 5.0 project defines. |
 | `VirtualHosts`, `AcceptCertificates`, DevTools, downloads, or a browser profile apart from the game's | A window overlay. |
 | A window the player moves and resizes, or a see-through HUD that takes clicks | A window overlay. |
 | A navigation you did not allow to be stopped before it happens | A window overlay. |
@@ -1795,7 +1795,11 @@ session, it returns a handle that raises `Failed` with `EnvironmentFailed` and
 a message that says the game has to be restarted. So on `Failed`, log
 `Failure` and `FailureMessage`, `Dispose()`, and fall back; and dispose in
 your driver's `OnDestroy`. Require the version with
-`[BepInDependency("com.anvil.weboverlay", ">=1.16.0")]`.
+`[BepInDependency("com.anvil.weboverlay", ">=1.16.0")]`; a mod with a soft
+dependency reads
+[In-game overlays behind the gate](SOFT-DEPENDENCY.md#in-game-overlays-behind-the-gate)
+first. The project is set up as for any 5.0 mod, see
+[Quickstart for SPT 5.0](../README.md#quickstart-for-spt-50).
 
 The samples show only the calls. A 5.0 plugin gets no Unity messages itself,
 so call them from a driver component of your own, as
@@ -1868,6 +1872,15 @@ private void OpenHud()
 }
 ```
 
+An overlay on the screen belongs to no scene. In one run a HUD and a panel that
+were created in the main menu were used in a Factory raid without being created
+again, and in another a panel that was open when the raid ended stayed on the
+raid end screen. So one `Create` is enough for a session, and a HUD is then
+over everything the game shows, its menus included: show and hide it yourself.
+[What a HUD has to decide for itself](RECIPES.md#what-a-hud-has-to-decide-for-itself)
+is written for window HUDs; what it says about when a HUD should be seen holds
+here too, what it says about the window does not.
+
 **A detached overlay on an object of your own.** The library draws nothing.
 You put the picture on the object, tell the page where the pointer is, and say
 when the overlay has input.
@@ -1932,7 +1945,22 @@ private void Dress()
 private void UpdatePage()
 {
     Camera camera = Camera.main;
-    if (page == null || quad == null || camera == null)
+    if (page == null)
+        return;
+    if (quad == null)
+    {
+        // A scene change took the object: release the button and give the
+        // game its controls back. Build the object again when it is needed.
+        if (pressed)
+        {
+            pressed = false;
+            page.PointerUp(lastX, lastY, 0);
+        }
+        if (page.HasInput)
+            page.SetInput(false);
+        return;
+    }
+    if (camera == null)
         return;
     if (Input.GetKeyDown(KeyCode.F10))
         page.SetInput(!page.HasInput);
@@ -2022,7 +2050,10 @@ was seen with a quad in the world in a raid:
   tried.
 
 A scene change takes your object with it (and whatever hangs under the camera);
-a mod that keeps the overlay across one builds the object again.
+a mod that keeps the overlay across one builds the object again. The overlay
+itself lives on, and if it had input at that moment it still has it (read from
+the code, not run): give the input back as the sample does, or dispose the
+overlay.
 
 ### InGameOptions and InGameSurface
 
@@ -2053,7 +2084,11 @@ off. A panel that had to move returns towards the asked place when the picture
 grows, as far as it fits. A place you never gave stays centred. A width or
 height you never gave (neither in `OverlayOptions` nor with `SetBounds`) is 80%
 of the picture's width or 85% of its height and follows the picture; a size you
-gave is in pixels and is not scaled with the picture.
+gave is in pixels and is not scaled with the picture. A page pixel is a picture
+pixel: the game's interface scale is not applied (read from the code), so what
+reads well at 1920x1080 is small at 4K. The largest picture that was run is
+2560x1440; the library asks for a page of at most 4096 pixels a side, and a HUD
+on a wider picture was not run.
 
 Seen in the game: a panel with no size and no place was 1536x918, centred, at
 1920x1080, and 1024x612, centred, after the picture changed to 1280x720. A
@@ -2079,7 +2114,9 @@ It is an `IWebOverlay` and adds these, all since 1.16.0:
 | `SendKey(key)` | One key press: a single character, or a name as `KeyboardEvent.key` has it (`Enter`, `Backspace`, `Tab`, `ArrowLeft`). For keys the mod makes up itself; typed keys arrive without it. In one run `"a"` typed `a`, `"B"` typed a capital `B` while the page's key event reported `b`, and `"Backspace"` removed a character. |
 
 The pointer members and `SendKey` are meant for detached overlays. On the
-screen the library feeds mouse and keyboard itself.
+screen the library feeds mouse and keyboard itself. They do not ask whether the
+overlay has input: a pointer call reaches the page of any overlay that is
+`Ready` (read from the code).
 
 ### Threading and events
 
@@ -2183,6 +2220,15 @@ never takes input, so use a panel for a page the player clicks).
 `VirtualHostFailed`; serve the files from a local server, use `LoadHtml`, or
 use a window overlay) and `AcceptCertificates` (`Failed` with
 `AcceptCertificatesInvalid`). Both failures were seen in the game.
+
+**A page with files of its own.** Without `VirtualHosts` there are two ways.
+Put everything into the one string for `LoadHtml`: styles and scripts inline,
+images as `data:` addresses, at most 1,400,000 characters in all; such a page
+is not a secure context. Or serve the folder yourself from `http://127.0.0.1`
+on a port of your own and `Navigate` there; the library's test plugin serves
+its test page that way, two fixed answers from a small listener on its own
+thread, not a folder. `Navigate` takes only `http` and `https` addresses, so a
+`file:` address is refused with a warning.
 
 **Options that work:** `Width`, `Height`, `Transparent`, `Opacity` (0.15 to 1,
 for overlays on the screen; 0.5 on a panel was seen half see-through, and on a
@@ -2433,7 +2479,11 @@ fullscreen was run in three of them. What carries no figure and no "seen" or
 "measured" may be stated from the code alone.
 
 Not tested: recording or streaming of the game's picture, more than one
-monitor, display scaling other than 100 %, HDR, a panel larger than the
+monitor, display scaling other than 100 %, HDR, a picture larger than
+2560x1440, a game process without graphics (a headless client), another mod
+that starts the game's browser before the library does, `Create` from a
+plugin's `Load` or during a raid load, the error paths of the shop step in the
+game, a panel larger than the
 picture, `SetBounds` with negative values, a default-size panel when the picture
 grows, a detached overlay across a resolution change beyond the one to
 2560x1440 in exclusive fullscreen, a camera request on a machine with a camera,

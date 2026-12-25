@@ -26,8 +26,10 @@ double) stops compiling on every minor that adds a member to the interface.
   it in a window over the game. That is meant for exclusive fullscreen and for
   recordings of the game; it was run in exclusive fullscreen on one machine,
   recordings were not tested.
-- SPT 4.1 gets the same code as 1.15.0 with a new version number. There is one
-  zip per SPT line, as before.
+- SPT 4.1 gets the same code as 1.15.0 with a new version number; on that line
+  the update is only needed when a mod asks for 1.16.0. There is one zip per
+  SPT line, as before: take the one ending in `-SPT4.1` or `-SPT5.0` that
+  matches your SPT.
 - The new part was run on one machine with SPT 5.0.0, in borderless and in
   exclusive fullscreen, mostly at 1920x1080, with display scaling at 100 % and
   one monitor, with the library's own test plugins and no other overlay mod. Not
@@ -167,6 +169,12 @@ double) stops compiling on every minor that adds a member to the interface.
     animation frames. A plain `overlay.on` handler keeps getting messages; one
     registered with `{ latest: true }` gets none until the overlay is shown.
     `Dispose` raises no event.
+- A template for a mod, `examples/spt50/InGamePlugin.cs`: a panel the game
+  draws itself, opened on a hotkey, with a window as the fallback, and outlines
+  for a HUD and a `Detached` overlay. A mod that uses in-game overlays declares
+  `[BepInDependency("com.anvil.weboverlay", ">=1.16.0")]`; one with a soft
+  dependency checks for 1.16.0 before it touches the new types, see
+  [docs/SOFT-DEPENDENCY.md](docs/SOFT-DEPENDENCY.md).
 - The test plugin of the 5.0 build holds a second plugin that runs the in-game
   engine on command and writes what it sees to the log. It is in no release.
 
@@ -317,8 +325,12 @@ text of one more documentation comment):
 ### Not tested
 
 Recordings and streams of the game picture, display scaling other than 100 %,
-more than one monitor, HDR, other mods that draw their own interface,
-multiplayer setups, AltGr with close keys, an input lock that cannot be taken,
+more than one monitor, HDR, a picture larger than 2560x1440, other mods that
+draw their own interface, another mod that starts the game's browser before the
+library does, multiplayer setups, a game process without graphics (a headless
+client), `InGameOverlays.Create` from a plugin's `Load` or during a raid load,
+the error paths of the shop setup in the game, AltGr with close keys, an input
+lock that cannot be taken,
 whether a browser process stays behind after the game quits, `TextureChanged`
 being raised, a panel larger than the picture and `SetBounds` with negative
 values, a default-size panel when the picture grows, a `Detached` overlay

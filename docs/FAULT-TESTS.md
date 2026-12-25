@@ -3,7 +3,9 @@
 The tests in this file were run on SPT 4.1 and were not repeated on SPT 5.0.
 One difference is known: .NET 10, which the 5.0 build runs on, has no thread
 abort, so an outcome in which the runtime's thread abort ends a stalled sleep
-is not expected there; what happens instead was not measured.
+is not expected there; what happens instead was not measured. The in-game
+engine of the 5.0 build is not part of this matrix; its runs are recorded in
+[INTERNALS.md](INTERNALS.md#the-in-game-engine-in-the-running-game).
 
 Executed against the built `Anvil-WebOverlay.dll`, driven by a standalone host
 outside the game. Every scenario runs the real library code path; the probe

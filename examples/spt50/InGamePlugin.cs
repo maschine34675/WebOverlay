@@ -78,8 +78,9 @@ public class InGamePlugin : BasePlugin
         // library closes the panel and ignores a Toggle made in that same
         // frame, so one press closes and the next opens. The window needs it
         // anyway: a focused window holds the keyboard and Update sees nothing.
-        // A letter or digit would be a poor choice: as a close key it works
-        // only with Ctrl or Alt held.
+        // Do not take a letter or digit as the hotkey: Update sees it while
+        // the player types into the page and would close the panel, and as a
+        // close key it works only with Ctrl or Alt held.
         CloseKeys = new[] { 0x1B, WebOverlayPlugin.VirtualKey(Hotkey) },
 
         // Handlers may touch Unity objects. In-game events arrive on the main
@@ -140,6 +141,8 @@ public class InGamePlugin : BasePlugin
 
     private void OpenWindow()
     {
+        // A window is not shown in exclusive fullscreen: the library logs
+        // that and the overlay stays hidden.
         // The title shows in the window's title bar.
         var window = WebOverlays.Create("My panel - F7 or Escape closes", PanelOptions());
         if (window == null)
@@ -212,9 +215,22 @@ internal sealed class InGameShapes
     // Show and hide it yourself; HudPlugin.cs says where a HUD should not be.
     public void OpenHud()
     {
-        hud = InGameOverlays.Create("My HUD", new OverlayOptions { Transparent = true });
+        if (hud != null)
+            return;
+        var created = InGameOverlays.Create("My HUD", new OverlayOptions { Transparent = true });
+        if (created == null)
+            return;
+        // A failed overlay stays failed: dispose it, and create a new one
+        // when you want to try again.
+        created.Failed += () =>
+        {
+            created.Dispose();
+            if (ReferenceEquals(hud, created))
+                hud = null;
+        };
         // The page leaves its background unpainted, as in a window HUD.
-        hud?.LoadHtml("<body style='margin:0;background:transparent;color:#fff'>my HUD</body>");
+        created.LoadHtml("<body style='margin:0;background:transparent;color:#fff'>my HUD</body>");
+        hud = created;
     }
 
     // Detached: the library draws nothing. You put the picture on an object of
@@ -222,6 +238,8 @@ internal sealed class InGameShapes
     // here, so there is no fallback; dispose on Failed.
     public void OpenOnObject(Renderer target)
     {
+        if (page != null)
+            return;
         page = InGameOverlays.Create("My screen",
             new OverlayOptions { Width = 1280, Height = 720 },
             new InGameOptions { Surface = InGameSurface.Detached });

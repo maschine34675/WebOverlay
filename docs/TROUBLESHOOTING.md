@@ -530,7 +530,13 @@ created for the rest of the session:
 Opening the shop is a way through one session, not a repair. Look for a newer
 version of the library and report the line. Use a window overlay meanwhile.
 
-A related warning does not refuse anything. It is written once per game session
+Two related warnings do not refuse anything. One is written when no SPT shop
+assembly is loaded at all, which is not expected on SPT 5.0.0 and was not seen
+in the game:
+
+> SPT's shop setup was not found (no assembly named SPTushonka.Custom is loaded), so it was not run before the first in-game overlay started the game's browser. If the in-game shop does not open in this session, look for a newer version of this library.
+
+The other is written once per game session
 when a browser process was already running and SPT's setup had not run:
 
 > The game's browser was already running when an in-game overlay was created, although SPT's one-time shop setup had not run. This library did not start it. If the in-game shop does not open in this session, look for a mod that shows a web page before the shop is first opened.
