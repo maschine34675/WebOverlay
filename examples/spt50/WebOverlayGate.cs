@@ -116,6 +116,11 @@ namespace YourMod.UI
                 return true;
             }
 
+            // The two "overlay-create" comments, and "more-members" further
+            // down, mark where tools/Check-Quickstart.ps1 puts the in-game
+            // samples of docs/SOFT-DEPENDENCY.md to compile them. Delete them
+            // in your copy.
+            // overlay-create:begin
             handle = WebOverlay.WebOverlays.Create("Your panel", new WebOverlay.OverlayOptions
             {
                 Width = 720,
@@ -130,6 +135,7 @@ namespace YourMod.UI
                 // holds the keyboard, so the game never sees the second press.
                 CloseKeys = new[] { 0x1B, WebOverlay.WebOverlayPlugin.VirtualKey(UnityEngine.KeyCode.F9) },
             });
+            // overlay-create:end
             if (handle == null)
             {
                 logWarning("overlays are unavailable (is the WebView2 runtime installed?); using the fallback.");
@@ -170,6 +176,8 @@ namespace YourMod.UI
             //   if (FoundVersion >= new Version(x, y, z)) setNewerOption(options);
             ((WebOverlay.OverlayOptions)options).AllowDownloads = false;
         }
+
+        // more-members
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void shutdownCore()

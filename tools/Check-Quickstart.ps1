@@ -26,6 +26,13 @@
   into a temporary SPT-shaped folder and points SptRoot there. -SptRoot is not
   used in this mode.
 
+  -Spt50 also compiles code from the documents: the quickstart50-ingame block of
+  README.md, the api50-* and migration50-factory blocks of docs/API.md, and the
+  gate additions of docs/SOFT-DEPENDENCY.md (migration50-gate-*), put into a
+  copy of examples/spt50/WebOverlayGate.cs at its splice markers. That spliced
+  gate is built on its own and checked with tools/Audit-SoftDependency.ps1,
+  with the Mono.Cecil that the restore brought in.
+
 .EXAMPLE
   ./tools/Check-Quickstart.ps1              # SptRoot inferred like the csproj
   ./tools/Check-Quickstart.ps1 -SptRoot D:\SPT41
@@ -58,10 +65,10 @@ if ($Spt50) {
 
 $readme = Get-Content -Raw (Join-Path $repo 'README.md')
 
-function Extract([string]$name) {
+function Extract([string]$name, [string]$text = $readme, [string]$source = 'README') {
     $pattern = "(?s)<!-- $name`:begin -->.*?``````\w*\r?\n(.*?)``````"
-    $m = [regex]::Match($readme, $pattern)
-    if (-not $m.Success) { throw "README marker '$name' not found - the quickstart moved without its check." }
+    $m = [regex]::Match($text, $pattern)
+    if (-not $m.Success) { throw "$source marker '$name' not found - the quickstart moved without its check." }
     return $m.Groups[1].Value
 }
 
@@ -97,6 +104,46 @@ if ($Spt50) {
     $xml = [IO.Path]::ChangeExtension($LibraryDll, '.xml')
     if (Test-Path -LiteralPath $xml) { Copy-Item -LiteralPath $xml (Join-Path $pluginFolder 'Anvil-WebOverlay.xml') }
     Copy-Item (Join-Path $repo 'nuget.config') (Join-Path $work 'nuget.config')
+
+    # Code that only the documents hold.
+    $api = Get-Content -Raw (Join-Path $repo 'docs/API.md')
+    $soft = Get-Content -Raw (Join-Path $repo 'docs/SOFT-DEPENDENCY.md')
+    Set-Content (Join-Path $work 'InGameQuickstart.cs') (Extract 'quickstart50-ingame') -Encoding UTF8
+    Set-Content (Join-Path $work 'PanelFactory.cs') (Extract 'migration50-factory' $api 'docs/API.md') -Encoding UTF8
+    # The other in-game samples are members without a class: give each one,
+    # with the log field they use.
+    foreach ($sample in 'panel', 'hud', 'detached') {
+        $body = Extract "api50-$sample" $api 'docs/API.md'
+        $wrapped = @"
+using System;
+using BepInEx.Logging;
+using UnityEngine;
+using WebOverlay;
+
+internal sealed class ApiSample_$sample
+{
+    private ManualLogSource Log;
+
+$body
+}
+"@
+        Set-Content (Join-Path $work "ApiSample_$sample.cs") $wrapped -Encoding UTF8
+    }
+
+    # The gate additions go into a copy of the template, which has the same
+    # class name as the template itself: it is built in a folder of its own.
+    $members = Extract 'migration50-gate-members' $soft 'docs/SOFT-DEPENDENCY.md'
+    $create = Extract 'migration50-gate-create' $soft 'docs/SOFT-DEPENDENCY.md'
+    $gate = Get-Content -Raw (Join-Path $repo 'examples/spt50/WebOverlayGate.cs')
+    $createPattern = '(?s)// overlay-create:begin.*?// overlay-create:end'
+    if ($gate -notmatch $createPattern -or -not $gate.Contains('// more-members')) {
+        throw 'examples/spt50/WebOverlayGate.cs lost its splice markers.'
+    }
+    $gate = [regex]::Replace($gate, $createPattern, { $create })
+    $gate = $gate.Replace('// more-members', $members)
+    $gated = Join-Path $work 'gated'
+    New-Item -ItemType Directory -Path $gated | Out-Null
+    Set-Content (Join-Path $gated 'WebOverlayGate.cs') $gate -Encoding UTF8
 }
 
 $csproj = @"
@@ -123,6 +170,26 @@ if ($LASTEXITCODE -ne 0) {
     $output | ForEach-Object { Write-Host "  $_" }
     exit 1
 }
+if ($Spt50) {
+    Set-Content -Path (Join-Path $gated 'Quickstart.csproj') -Value $csproj -Encoding UTF8
+    $output = & dotnet build (Join-Path $gated 'Quickstart.csproj') -c Release --nologo -v quiet 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Quickstart check FAILED - the gate with the additions of docs/SOFT-DEPENDENCY.md does not compile:" -ForegroundColor Red
+        $output | ForEach-Object { Write-Host "  $_" }
+        exit 1
+    }
+    $assets = Get-Content -Raw (Join-Path $gated 'obj/project.assets.json')
+    $cecil = [regex]::Match($assets, '"Mono\.Cecil/([0-9.]+)"')
+    if (-not $cecil.Success) { throw 'The restore brought no Mono.Cecil, so the gate cannot be audited.' }
+    $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
+    $cecilPath = Join-Path $packages "mono.cecil/$($cecil.Groups[1].Value)/lib/netstandard2.0/Mono.Cecil.dll"
+    & (Join-Path $repo 'tools/Audit-SoftDependency.ps1') -AssemblyPath (Join-Path $gated 'bin/Release/Quickstart.dll') `
+        -GateType 'YourMod.UI.WebOverlayGate' -CecilPath $cecilPath
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+}
 $line = if ($Spt50) { 'SPT 5.0' } else { 'SPT 4.1' }
 Write-Host "Quickstart check passed ($line): the README example and $($examples.Count) template(s) under $exampleFolder/ compile exactly as a reader would paste them."
+if ($Spt50) {
+    Write-Host 'Also compiled: the in-game samples of README.md and docs/API.md, and the gate additions of docs/SOFT-DEPENDENCY.md, which passed the soft-dependency audit.'
+}
 exit 0

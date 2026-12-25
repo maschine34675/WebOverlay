@@ -29,6 +29,8 @@ namespace WebOverlay.Interop
         public static readonly Guid IID_AddScriptCompleted = new Guid("b99369f3-9b11-47b5-bc6f-8e7895fcea17");
         public static readonly Guid IID_NavigationStarting = new Guid("9adbe429-f36d-432b-9ddc-f8881fbd76e3");
         public static readonly Guid IID_NavigationCompleted = new Guid("d33a35bf-1c49-4f98-93ab-006e0533fe1c");
+        public static readonly Guid IID_ContentLoading = new Guid("364471e7-f2be-4910-bdba-d72077d51c4b");
+        public static readonly Guid IID_SourceChanged = new Guid("3c067f9f-5388-4772-8b48-79f7ef1ab37c");
         public static readonly Guid IID_NewWindowRequested = new Guid("d4c185fe-c81c-4989-97af-2d3fa7ab5651");
         public static readonly Guid IID_PermissionRequested = new Guid("15e1c6a3-c72a-4df3-91d7-d097fbec6bfd");
         public static readonly Guid IID_ProcessFailed = new Guid("79e0aea4-990b-42d9-aa1d-0fcc2e5bc7f1");
@@ -91,6 +93,11 @@ namespace WebOverlay.Interop
         public const int WebView_Navigate = 5;
         public const int WebView_NavigateToString = 6;
         public const int WebView_AddNavigationStarting = 7;
+        // add_ContentLoading and add_SourceChanged follow the
+        // NavigationStarting pair (7/8) in WebView2.idl and precede
+        // HistoryChanged (13/14) and the verified NavigationCompleted (15).
+        public const int WebView_AddContentLoading = 9;
+        public const int WebView_AddSourceChanged = 11;
         public const int WebView_AddNavigationCompleted = 15;
         // Anchored between the verified NavigationCompleted pair (15/16) and
         // ScriptDialogOpening (21); same handler and args as NavigationStarting.
@@ -170,10 +177,22 @@ namespace WebOverlay.Interop
         // ICoreWebView2NavigationCompletedEventArgs
         public const int NavCompletedArgs_GetIsSuccess = 3;
         public const int NavCompletedArgs_GetWebErrorStatus = 4;
+        // COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED: what the browser
+        // reports for a navigation it ended without a document (measured: an
+        // answer without content, a download that was not taken, a navigation
+        // the page stopped, one the next call replaced).
+        public const int WebErrorStatus_ConnectionAborted = 9;
         // IsSuccess, WebErrorStatus, NavigationId -> 3, 4, 5. Slot 5 was
         // first hand-measured during v1.8.1 (sequential ids; FAULT-TESTS
         // row 43) and is now exercised every run by the nav-id rows.
         public const int NavCompletedArgs_GetNavigationId = 5;
+
+        // ICoreWebView2ContentLoadingEventArgs: IsErrorPage, NavigationId.
+        public const int ContentLoadingArgs_GetIsErrorPage = 3;
+        public const int ContentLoadingArgs_GetNavigationId = 4;
+
+        // ICoreWebView2SourceChangedEventArgs: IsNewDocument.
+        public const int SourceChangedArgs_GetIsNewDocument = 3;
 
         // ICoreWebView2_4 - only after QueryInterface(IID_WebView2_4).
         // ICoreWebView2 fills 3-60, _2 61-67, _3 68-72 (anchored by the proven

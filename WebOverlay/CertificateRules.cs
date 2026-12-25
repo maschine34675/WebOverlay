@@ -59,7 +59,10 @@ namespace WebOverlay
                 }
                 if (!TryParseAuthority(entry.Authority, out string key, out string origin, out string why))
                 {
-                    error = label + " (" + (entry.Authority ?? "null") + "): " + why;
+                    // Without the entry itself: what failed to parse can be
+                    // a whole address with a password or a token in it, and
+                    // this text goes into FailureMessage and the log.
+                    error = label + ": " + why;
                     return false;
                 }
                 if (!allowedOrigins.Contains(origin))

@@ -24,6 +24,13 @@ double) stops compiling on every minor that adds a member to the interface.
   page; open requests and scripts are answered when an overlay fails; channel
   names such as `toString` work; log lines shorten some addresses. The
   SPT 4.1 build is therefore an update in its own right.
+- For mod authors, also on both: of several `Navigate` or `LoadHtml` calls made
+  right after one another, a window overlay now loads the last one; a `Navigate`
+  that only changes the `#` part of the page shown no longer leaves it reporting
+  "not loaded", and neither does a navigation the page starts itself that brings
+  no new page, such as one to a file the overlay does not download; and a page
+  on another origin that the mod allowed now gets the answers of the mod's
+  request handlers.
 - On SPT 5.0 a mod can now choose to have the game itself draw its page - as a
   panel, a transparent HUD or a surface of the mod's own - instead of showing
   it in a window over the game. That is meant for exclusive fullscreen and for
@@ -188,7 +195,9 @@ double) stops compiling on every minor that adds a member to the interface.
     document it ran in was replaced, it was not answered within 10 seconds of
     being handed to the page, or the overlay failed or was disposed.
   - `Navigate` or `LoadHtml` to another page drops, at the call, what was sent
-    and retained before it; what is sent after the call is for the new page. A
+    and retained before it; what is sent after the call is for the new page.
+    What was sent before any page was named stays until a page of the mod has
+    started to load. A
     request that the page had received and not answered gets null when its
     document is replaced. One not yet handed to a page waits for the mod's page,
     so a request made right after a reload goes to the new document. A waiting
@@ -239,9 +248,11 @@ double) stops compiling on every minor that adds a member to the interface.
 
 ### Fixed
 
-Changes to the window overlays against 1.15.0, in both builds. "The probe" is the
-repository's test program, which runs the built library outside the game; the
-names and row labels below are its modes and rows.
+Changes to the window overlays against 1.15.0, in both builds. Where an entry
+also says what an in-game overlay does, or what changed during the work on
+1.16.0, it says so. "The probe" is the repository's test program, which runs the
+built library outside the game; the names and row labels below are its modes and
+rows.
 
 - Sends, scripts and requests issued right after `Navigate` or `LoadHtml` of
   another page. 1.15.0 dropped everything still waiting when the new page's
@@ -261,6 +272,36 @@ names and row labels below are its modes and rows.
   since then included; 1.15.0 left it waiting (`retarget` T12 and T13). A
   top-level `about:srcdoc` is the exception, since the browser replaces the page
   there.
+- A refused call while the page on screen finishes loading (window overlays).
+  A load that completes while such a call is pending is not taken at that
+  moment, and no other completion comes for it; by its code, 1.15.0 then went on
+  reporting that page as not loaded. The refusal now reports it: `PageLoaded`
+  once, and retained values and what waits are delivered. This applies only to
+  the document whose completion was seen during that call. After a page of the
+  mod that did not load, a refused call does not report the earlier document
+  that is still showing as loaded. With two refused calls in a row during that
+  load, the second queued behind the first, the page is reported loaded as well
+  (`quick-targets`, the two calls in Q373 to Q378). A `Navigate` that the filter
+  refuses while a navigation the page itself started is under way makes the
+  browser end that navigation, and the page stays loaded (Q351 to Q360).
+- A navigation that the page starts itself from a loaded page and that ends
+  without a new document (window overlays; this changes for existing mods): an
+  answer without content, a navigation that becomes a download the overlay does
+  not take, a navigation the page stops. Up to 1.15.0, by its code, and in one
+  run with the library built from `bdce308`, the overlay wrote "the page did not
+  load" with the mod's address and stayed not loaded with its page on screen,
+  and what was sent did not arrive, until the next navigation. Now
+  `IsPageLoaded` is true again when that navigation has ended, no `PageLoaded`
+  is raised, no such line is written, and what was sent and retained while it
+  was pending is delivered. A question the page asked before that navigation is
+  answered, also when the mod's `Navigate` to a fragment of the page is what
+  ended it. After a refused call of the mod, a value retained between the start
+  of the page's navigation and that call is posted to the page that stays as
+  well (`quick-targets` Q357a).
+  Values retained while a navigation of the page's own was pending, whose
+  redirect the filter then refused, are now posted to the page as well (read
+  from the code, as is that 1.14.0 only remembered them). Run with
+  `quick-targets` Q304 to Q378.
 - An answer completes a request only when it names the channel that was asked;
   otherwise the request stays open for the right answer or its deadline. 1.15.0
   took any answer with the request's number (`answer-channel` A2 and A3).
@@ -307,8 +348,95 @@ names and row labels below are its modes and rows.
   (`log-format` LF4, which calls the formatter directly).
 - The null answer to a page's question on a reserved `__wo.` channel and the
   answer to a page's drag request (`beginMove`, `beginResize`) now go only to
-  the document that asked, like the mod's own reply. In 1.15.0 both went to
-  whatever document was showing. Not run.
+  the document that asked, like the mod's own reply. In 1.15.0, by its code,
+  both went to whatever document was showing. Not run.
+- A page's request from a document that is not the mod's target, such as one on
+  another origin from `AllowedOrigins` that a redirect or a link led to. The
+  handler ran and 1.15.0 dropped the answer, so the page got null at its own
+  deadline for an action that had been carried out (by its code). The answer now goes to the
+  document that asked, in both engines (`redirect-answer` RA2 to RA5, RA11 and
+  RA13 to RA18), and so does the refusal of a move or resize (read from the
+  code, not run). That document still gets no
+  `Post`, no retained value, no `ExecuteScript` and no `PageLoaded`. For a mod
+  author this means that a document on any origin the mod allowed can call the
+  mod's request handlers and read what they return. What waits in the outbox
+  when a load ends on such a document, or when such a document stays after a
+  refused call or a refused redirect, is dropped with the warning
+  `dropped N buffered send(s); the page ended up somewhere else than the mod's
+  target.`, and waiting script callers and requests of the mod are answered
+  null. A request the mod makes while such a document is already showing ends at
+  its deadline with null (not a probe row).
+- What was sent for a page that the mod replaced before that page could load.
+  This changes for existing mods: read from its code, 1.15.0 dropped nothing
+  while the page named first had not been handed to the browser, so
+  `LoadHtml(A)`, a send for `A`, `LoadHtml(B)` gave `B` what was meant for `A`.
+  It is now forgotten with that page, whether the browser was up at the time or
+  not, and a dropped script or request is answered null. What the mod sends
+  before it has named any page still goes to the first page that starts to load,
+  as before. Naming the page that is already the target again is not a
+  replacement. The in-game overlay does the same; it changed during the work on
+  1.16.0 (probe mode `retarget-cold` for the window, the in-game test plugin's
+  `retarget-cold` step for in-game).
+- The order of what is set for a new page while the old one is still showing
+  (window overlays; a change during the work on 1.16.0). With the drop tied to
+  the call, a `Retain` value or a `LatestOnly` send for the new page took the
+  place of the old page's entry on the same channel, so the new page received
+  its values in the old page's order. What was sent before the call now goes
+  with the old page, and what is sent after it reaches the new page in the order
+  it was sent, retained values first as before. After a refused call one send
+  per `LatestOnly` channel is left waiting, the newest (`retarget-order`).
+- Several `Navigate` or `LoadHtml` calls made before the browser has reported
+  the start of the first (window overlays; this changes for existing mods).
+  1.15.0 handed each to the browser at once. Read from its code, with two
+  `LoadHtml` calls, or `LoadHtml` and then `Navigate`, the second page was
+  refused by the filter and the overlay could end with no page loaded; this was
+  not run against 1.15.0. Now only the page named last becomes a document: the
+  library hands it to the browser from inside the start event of the first and
+  cancels that start, and `PageLoaded` is raised once, for the last page. When
+  the last call names the page of the navigation already under way, that
+  navigation goes on. When the browser reports no start within 5 s, the page
+  named last is handed over without it, with one warning. If the filter refuses
+  the page named last, the earlier navigation is started again (`quick-targets`).
+- `Navigate` to the page shown with another `#` part (window overlays; this
+  changes for existing mods). By its code, 1.15.0 and before left the overlay
+  reporting "not loaded" after such a call until its next real navigation. Now
+  an `http` or `https` address that only adds or changes the fragment of the
+  document showing moves inside that document, without a new document and
+  without waiting for the start of a navigation. While the overlay reports the
+  page loaded, nothing else changes. While the page named before is still
+  loading, `PageLoaded` follows when it has finished. The call names a new page
+  when the overlay is not reporting the page loaded and the document is not
+  simply the page named before still loading: after a page that did not load,
+  on another origin than the page named before, or when a start is overdue.
+  What was sent and retained before the call is then dropped, and `PageLoaded`
+  is raised once the document has finished loading, from inside the call when
+  it already has. A navigation of the page's own that ended without a document
+  is no such reason, since the page is reported loaded again after it (see the
+  entry about a navigation that the page starts itself). While another
+  navigation that has started can still
+  replace the document, the address goes to the browser like any other and the
+  overlay goes by the browser's reports; an address other than the one named
+  before counts as a new page there as well. The full rule is in
+  [`docs/API.md`](docs/API.md).
+  A different case: the mod names another page and then, before the browser has
+  reported the start of that navigation, an address inside the document still
+  showing. That document stays and is the target again, what was sent before the
+  last call is dropped, what was sent since is delivered, and `PageLoaded` is
+  raised once, because the first call had set `IsPageLoaded` to false; a
+  document that was still loading raises it when it has finished. The in-game
+  engine's code for moves to a fragment was not changed with this
+  (`quick-targets`).
+- Log lines about rejected option entries (this changes for existing mods).
+  By its code, 1.15.0 printed the rejected text, which can be a whole address
+  with a password or a token. A warning now names a user script origin as
+  `user script N: the origin at position P`, a virtual host entry as
+  `VirtualHosts entry P`, without its folder, and a certificate entry that does
+  not parse by the rule's label and the reason, also in `FailureMessage`. An
+  authority that passed validation is still printed. A malformed shape, move or
+  resize request from a page is quoted when it is at most 20 characters of `a`
+  to `z` and `-`, and otherwise reported by its length (`log-options`). The
+  in-game engine names a rejected user script origin the same way
+  (`variant badorigin` of the in-game test plugin).
 
 ### Measured
 
@@ -503,7 +631,9 @@ changed):
   the overview; in first person F3 removed it and the next F3 placed a new one.
   The window demo panel (F10) was shown in front of it.
 
-With the code as committed except for the address formatter, in the main menu,
+With the code as it was before the regression review of `bdce308` (the
+changes it led to are in the last three groups of this section), except for the
+address formatter, in the main menu,
 in one game start in borderless fullscreen with the same plugins loaded, each
 once:
 
@@ -515,8 +645,8 @@ once:
   mod, and F10 closed it.
 - The library, its test plugins and its demo logged no warning and no error.
 
-With the code as committed, on 2026-12-25, in one game start in the SPT 5.0 game,
-main menu, borderless fullscreen:
+With the code as it was before that review, on 2026-12-25, in one game start in
+the SPT 5.0 game, main menu, borderless fullscreen:
 
 - The self test passed 38 of 38 checks on a panel, 33 of 33 on a HUD and 33 of
   33 on a `Detached` overlay.
@@ -530,9 +660,9 @@ main menu, borderless fullscreen:
 - No line of level Warning, Error or Fatal that names the library, and no line of
   level Error or Fatal from any source.
 
-With the code as committed, built from its commit, on 2026-12-25, in one more
-game start in the SPT 5.0 game, in a Factory raid with the AI amount set to
-none, borderless fullscreen:
+With the code of commit `dd06935`, built from that commit, on 2026-12-25, in
+one more game start in the SPT 5.0 game, in a Factory raid with the AI amount set
+to none, borderless fullscreen:
 
 - The self test, run in the raid, passed 38 of 38 checks on a panel, 33 of 33 on
   a HUD and 33 of 33 on a `Detached` overlay.
@@ -571,8 +701,8 @@ With the probe, which runs the built library outside the game, on the
 development machine with WebView2 runtime 159.0.4402.78, one mode at a time:
 
 - Five full passes on 2026-12-25, none with a FAIL or a SKIP. In the fifth, with
-  this version's code: 44 modes, each with exit code 0, 453 PASS lines, no FAIL
-  and no SKIP. Eight of the modes, with 50 rows, are new: `retarget`,
+  the code as it was before the regression review: 44 modes, each with exit
+  code 0, 453 PASS lines, no FAIL and no SKIP. Eight of the modes, with 50 rows, are new: `retarget`,
   `answer-channel`, `failed-settle`, `dispose-quiet`, `shutdown-queued`,
   `channel-names`, `log-addresses` and `log-format`.
 - The first seven new modes against the library built from the code before these
@@ -582,10 +712,128 @@ development machine with WebView2 runtime 159.0.4402.78, one mode at a time:
 - `log-format` (7 rows, LF0 to LF6) calls the formatter of the 4.1 library
   directly. It ran with the final formatter, once alone and once in the fifth
   full pass, and passed both times.
-- A script called the formatter of the final 5.0 library directly, on .NET
-  10.0.15, with 105 inputs, once. Four outputs held a marker, each a user name
+- A script called the formatter of the 5.0 library of that time directly, on
+  .NET 10.0.15, with 105 inputs, once. Four outputs held a marker, each a user name
   or a password of digits in a place the browser reads as a host or a path (see
   `docs/API.md`); no other output held one.
+
+With the probe after the regression review of `bdce308`, on 2026-12-25, on the
+same machine with WebView2 runtime 159.0.4402.78:
+
+- Five new modes, for what the review led to: `redirect-answer`, `log-options`,
+  `retarget-cold`, `retarget-order` and `quick-targets`. In five runs of
+  `quick-targets`, with 500 PASS lines each, and three of each of the others
+  (`redirect-answer` 21, `log-options` 16, `retarget-cold` 136,
+  `retarget-order` 22) none had a FAIL or a SKIP. The other 47 modes, the 44 of
+  the earlier passes and three more, ran once each, also without a FAIL or a
+  SKIP.
+- Four of the new modes against the library built from `bdce308`, at the rows
+  they had at first: `redirect-answer` passed 5 of 12 rows, `log-options` 5 of
+  16, `retarget-cold` 86 of 136 and `retarget-order` 11 of 22. `quick-targets`
+  was not run against that library at the rows it had then; its rows Q304 to
+  Q378 were, once (below).
+
+What the probe saw the browser do, with the same runtime:
+
+- A `Navigate` that only added or changed the `#` part of the page shown raised
+  no start of a navigation (`quick-targets`, five runs).
+- With a navigation to another page started and its response held back (the
+  mod's own on the same origin or on a second one, or one the page started), a
+  `Navigate` to a fragment of the document showing made the browser end that
+  navigation 1 to 6 ms after the call, as not successful with web error status
+  9. It raised no start and moved inside the document 4 to 15 ms after the call.
+  For the very address already showing it ended the navigation and reported
+  nothing else (five runs).
+- With such a navigation under way, a `Navigate` that the filter refuses made
+  the browser end it, with status 9, before it reported the refused start.
+  Three seconds later the overlay, as its code then was, reported the page on
+  screen as not loaded, and the only warning was the one for the blocked
+  navigation (the mod's own navigation and one of the page, five runs each).
+  With a navigation of the page's own the current code reports the page loaded
+  again (below).
+- A failed load can be logged twice: "the page did not load" with web error
+  status 0, and about a second later with status 9, because the browser tries
+  its error page for that address once more. The library built from `bdce308`
+  wrote both lines too (`failed-nav`, one run).
+- A navigation handed to the browser from inside the start event of one that was
+  then cancelled was accepted: with `LoadHtml(A)` and `LoadHtml(B)` in a row,
+  `B` alone became a document (five runs).
+- With an earlier build of this change, which handed the address of the
+  navigation under way to the browser again from inside its own start event
+  (`Navigate` to `A`, `B`, `A`), no page loaded, in the five runs of that build.
+  The code now lets the first navigation go on.
+
+With the probe after the changes for a navigation of the page's own that ends
+without a document, on 2026-12-25, same machine and runtime:
+
+- `quick-targets` with the rows Q304 to Q378, two complete runs, no FAIL. The
+  library of these runs did not yet have the last two changes to this part (the
+  test for web error status 9, and which navigation is gone by after a fragment
+  call has settled).
+- For a navigation the page starts from the loaded page with `location.href`,
+  an answer 204, an answer that is an attachment (a download the overlay
+  blocks, with its warning "blocked a download") and a held address the page
+  then stops with `window.stop()` each gave a start, no document and a failed
+  completion with web error status 9. The page stayed the same document and
+  alive, and the overlay reported it loaded again, without `PageLoaded` and
+  without a "the page did not load" warning. A closed port gave the browser's
+  error page,
+  and the overlay stayed not loaded.
+- One run of the same rows against the library built from `bdce308`: there rows
+  of these cases fail, with the page reported not loaded and the sends not
+  arriving.
+- Two further complete runs, with the rows Q304 to Q392 and the library that
+  has those two changes, had no FAIL. In both, a page that started a second
+  navigation 300 ms after a held first one got the failed completion of the
+  first before the start of the second (Q379 to Q383); the other new rows are
+  for a navigation of the page's own after a page of the mod that did not load
+  and a `Navigate` to a fragment of the page showing (Q384 to Q392). The new
+  rows were not run against a library without the changes.
+- The last full pass, in the night from 2026-12-25 to 2026-12-26 with the final
+  code: all 52 modes once each, every one with exit code 0, 1275 PASS lines, no
+  FAIL and no SKIP, 606 of the lines in `quick-targets`, which then ran once
+  more alone with the same result. One of its rows is new, Q357a: a value
+  retained after the page's navigation started and before a refused call of the
+  mod reached the page that stays once, in both runs. In the four runs before
+  it, with the libraries that did not have the last change, it arrived 0 times.
+
+In the game, one start of SPT 5.0.0 on 2026-12-25, main menu, borderless
+fullscreen at 1920x1080, one run of each step of the in-game test plugin:
+
+- `retarget-cold` 8 rows, `retarget-order` 3, `quick-targets` 20,
+  `redirect-answer` 10 and the rejected user script origin 3, none with a FAIL;
+  the self test passed 38 of 38 checks on a panel, 33 of 33 on a HUD and 33 of
+  33 on a `Detached` overlay.
+- The library's warnings in that log were those the steps expect, and the marker
+  texts of the rejected origin occur nowhere in it.
+- The library file of this session is older than the last change to the window
+  engine.
+
+Three later starts of SPT 5.0.0 on 2026-12-25, one run of each step. With the
+library after the fourth round of changes that followed the regression review,
+in the main menu: the window test plugin's HUD and panel, `selftest panel` 38
+of 38 and `quick-targets` 20, 58 CHECK lines with PASS and none with FAIL, no
+warning or error line of the library. With the library after the fifth round,
+in the main menu and in a Factory raid without bots: in the raid the self test
+passed 38 of 38 on a panel, 33 of 33 on a HUD and 33 of 33 on a `Detached`
+overlay, with `quick-targets` 20, `retarget-cold` 8, `retarget-order` 3,
+`redirect-answer` 10 and the rejected origin 3; 181 CHECK lines with PASS in the
+log, none with FAIL, and three warnings of the library, all expected by the
+steps. With the library after the first part of the sixth round, main menu
+only: the self test 38 of 38 on a panel and `quick-targets` 20, 58 CHECK lines
+with PASS and none with FAIL, no warning or error line of the library.
+
+With the final code of this version, two more starts on 2026-12-25, one run of
+each step. SPT 5.0.0, main menu and a Factory raid without bots: the steps of the
+raid session above with the same counts, 181 CHECK lines with PASS in the log
+and none with FAIL, three warnings of the library, all expected by the steps;
+the window test plugin's HUD and panel reported their pages loaded in the main
+menu and in the raid; a quit in the main menu with four overlays alive ended
+the game. SPT 4.1.7 with the build for SPT 4.1, main menu only, about one
+minute: the window test plugin's HUD and panel reported their pages loaded,
+were hidden and shown again and reported the same; the `Format check` gave the
+summary line it gave before; no line of level Warning, Error or Fatal named the
+library; a quit with both shown ended the game.
 
 ### Not tested
 
@@ -606,7 +854,8 @@ at which moment the browser drops the permission settings when a view closes,
 and whether it drops the download setting then. Exclusive fullscreen was run on
 one machine, with Direct3D 11, in three sessions.
 
-Not run in the game with the code as committed: a raid in the SPT 4.1 game; in
+Not run in the game with the code as it was before the regression review of
+`bdce308`: a raid in the SPT 4.1 game; in
 the SPT 5.0 game the hideout, exclusive fullscreen and, of what the earlier
 groups list, anything beyond the self test in the main menu and in one raid,
 the two demo panels in the main menu, the demo's in-game overlays in that raid
@@ -614,8 +863,9 @@ and the format check; in the SPT 4.1 game
 anything beyond the short main menu session above, so among others the demo's
 cube, the forced click-through key, the cursor HUD, the test plugin's disposal
 and stall entries, exclusive fullscreen and the fault cases. The changes to the
-window engine were otherwise run by the probe outside the game, and in the SPT
-5.0 game by the 5.0 build. Not run in the game with any build:
+window engine made before that review were otherwise run by the probe outside the
+game, and in the SPT 5.0 game by the 5.0 build; those made after it were run by
+the probe, and in the game as far as the sessions above say. Not run in the game with any build:
 the demo's in-game overlays in exclusive fullscreen. Not run in the game at all: a real
 click or wheel over a panel that covers a `Detached` overlay's object,
 `PanelCovers` with a picture size that differs from the window's, a reload after
@@ -633,6 +883,62 @@ Not run anywhere: an answer to a drag request or on a reserved channel that is
 held back on the direct path because the document that asked is no longer
 showing. On the game's Mono the address formatter was run on the inputs of the
 format check only.
+
+Limits of what the regression review changed:
+
+- With three calls in a row whose newest the filter refuses, the page of the
+  navigation under way is the target again and also receives what was sent for
+  the page named in between, which was not loaded.
+- A channel that was set before any page was named and set again after one was
+  named counts as that page's: naming another page before the first has started
+  drops it, and the earlier value does not come back.
+- A request the mod makes while a document that is not its target is showing
+  ends at its deadline.
+- A refused call made while a navigation of the mod's has started and not yet
+  shown its document: the browser ends that navigation, the page named before
+  the refused call is then reported not loaded, and only the line for the
+  blocked navigation is written. The mod names the page again. One run with the
+  library built from `bdce308` showed the same (`quick-targets` Q361 to Q363).
+- A navigation of the page's own that ends without a document is still reported
+  as a page that did not load when the page started it while it was itself still
+  loading, when the browser reported its start before the end of an earlier one
+  of the page's that was pending (not seen), or when it ends with another web
+  error status than 9 (none was seen). A question the page asked before such a
+  navigation gets no answer, only null at its deadline, and a `Navigate` to a
+  fragment of the page then names a new page (read from the code, not run).
+- A page that starts a second navigation while its first is pending: in the four
+  runs made of this, the browser reported the end of the first before the start
+  of the second, and a plain send made meanwhile went to the page still showing
+  and not to the one the second brought, which got the retained value
+  (`quick-targets` Q379 to Q383, a held first address and a second one set
+  300 ms later by the page's script).
+- With a start of a navigation that the browser never reports, which only the
+  library's test tool constructs, and a refused later call, a page kept after a
+  navigation of its own also gets a value the mod retained for the page whose
+  start never came (read from the code).
+- A renderer that ends during a navigation of the page's own was not measured.
+- A document whose load failed after it was shown, the browser's error page and
+  the page of a renderer that ended are not known to the overlay as documents to
+  move inside. A `Navigate` to a fragment there goes to the browser as a
+  navigation and the overlay waits for its start.
+- A send made just before a `Navigate` to another fragment, while another
+  navigation is under way, is dropped. The same call on a loaded page with nothing under
+  way drops nothing.
+- A browser that lets a started navigation go on and show its document although
+  the mod has since named a fragment of the old one was not seen in any run, and
+  is not handled: by its code the overlay would go on waiting for a start. A
+  response that is already arriving at the moment of the call was not measured.
+- A navigation that the page starts itself in the same moment as the mod's call
+  can be taken for the mod's own.
+- A start that is more than 5 s overdue no longer holds a newer page back, so two
+  navigations can then be in the browser at once, as up to 1.15.0.
+- A start that the browser does not report was only constructed in the probe, by
+  reflection on the window's own fields and methods. With the current code it was
+  not seen from the browser itself. That includes the timer that ends the wait
+  after a `Navigate` to a fragment: in every run where the browser was asked, its
+  reports came first.
+- A document that the browser restores from its back and forward cache:
+  `history.back()` produced a new document in the runs.
 
 ## [1.15.0]
 

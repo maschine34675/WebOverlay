@@ -427,12 +427,13 @@ namespace WebOverlay
             if (script.Origins != null)
             {
                 var accepted = new List<string>();
-                foreach (string entry in script.Origins)
+                for (int position = 0; position < script.Origins.Length; position++)
                 {
-                    string origin = userScriptOrigin(entry);
+                    string origin = userScriptOrigin(script.Origins[position]);
                     if (origin == null)
                     {
-                        warn?.Invoke(label + ": the origin " + (entry == null ? "<null>" : "\"" + entry + "\"")
+                        // By position and without the entry itself, as the window engine says it.
+                        warn?.Invoke(label + ": the origin at position " + (position + 1)
                             + " is not scheme://host[:port] with http or https (or \"null\") and is ignored.");
                         continue;
                     }

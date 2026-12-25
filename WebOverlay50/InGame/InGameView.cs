@@ -42,6 +42,8 @@ namespace WebOverlay
             // 0: not bound to a document.
             public int Generation;
             public string LatestChannel;
+            // Sent before any page was named, see keepForFirstPage.
+            public bool Unaimed;
         }
 
         private sealed class PendingRequest
@@ -149,7 +151,12 @@ namespace WebOverlay
         private string targetUrl;
         private string targetOrigin;
         private string targetHtml;
-        private bool targetHandedOver;
+        // Whether a load of this view has started a document yet. Until then
+        // what the mod sent before it named any page stays for the first page,
+        // also when the mod names another one first (see keepForFirstPage).
+        private bool pageStartedOnce;
+        // The retained channels whose value was set before any page was named.
+        private readonly HashSet<string> unaimedChannels = new HashSet<string>(StringComparer.Ordinal);
         private bool loadPending;
         private int loadNotBefore;
         private bool awaitingStart;
@@ -502,8 +509,14 @@ namespace WebOverlay
             }
             if (refuseUnsafeHttps(url, origin))
                 return;
-            bool retargeting = targetHandedOver
+            // Counted from the first page the mod names, whether the overlay
+            // could load it yet or not: what the mod sent for a page it then
+            // replaced is not for the page that loads.
+            bool named = targetUrl != null || targetHtml != null;
+            bool retargeting = named
                 && !(targetHtml == null && string.Equals(targetUrl, url, StringComparison.Ordinal));
+            if (!named)
+                keepForFirstPage();
             string previousOrigin = targetOrigin;
             targetUrl = url;
             targetOrigin = origin;
@@ -512,7 +525,11 @@ namespace WebOverlay
             allowOrigin(origin);
             // Before Ready the target is only recorded.
             if (state != State.Ready)
+            {
+                if (retargeting)
+                    forgetForRetarget();
                 return;
+            }
             if (changesFragmentOnly(url))
             {
                 // The document stays, so no load events come to wait for.
@@ -530,7 +547,7 @@ namespace WebOverlay
             // Forgotten at the call and not when the load starts, so that what
             // the mod sends after this call stays for the new target.
             if (retargeting)
-                forgetPageState();
+                forgetForRetarget();
             loadTarget();
         }
 
@@ -546,18 +563,25 @@ namespace WebOverlay
                     + " and use Navigate.");
                 return;
             }
-            bool retargeting = targetHandedOver
+            bool named = targetUrl != null || targetHtml != null;
+            bool retargeting = named
                 && !(targetUrl == null && string.Equals(targetHtml, html, StringComparison.Ordinal));
+            if (!named)
+                keepForFirstPage();
             targetHtml = html;
             targetUrl = null;
             targetOrigin = null;
             returns.Clear();
             if (state != State.Ready)
+            {
+                if (retargeting)
+                    forgetForRetarget();
                 return;
+            }
             // Forgotten at the call and not when the load starts, so that what
             // the mod sends after this call stays for the new target.
             if (retargeting)
-                forgetPageState();
+                forgetForRetarget();
             loadTarget();
         }
 
@@ -1549,7 +1573,6 @@ namespace WebOverlay
             startOverdueUntil = 0;
             resetDocument();
             awaitingStart = true;
-            targetHandedOver = true;
             loadPending = true;
             handOverWhenDue();
         }
@@ -1592,7 +1615,13 @@ namespace WebOverlay
             awaitingStart = false;
             startOverdueUntil = 0;
             if (own)
+            {
                 recovering = false;
+                // A page of the mod is on its way: what was sent before any
+                // page was named goes to it and counts as its own from here.
+                pageStartedOnce = true;
+                unaimedChannels.Clear();
+            }
             generation++;
             resetDocument();
             startedByView = own;
@@ -1693,6 +1722,10 @@ namespace WebOverlay
                         + " this document. Load the page again; if it repeats, report it with the log.");
             }
             pageReady = true;
+            // Also for a start that was reported too late to count as the
+            // view's own: a page of the mod is live from here.
+            pageStartedOnce = true;
+            unaimedChannels.Clear();
             reportedFailure = null;
             replayRetained();
             flushOutbox();
@@ -1753,12 +1786,34 @@ namespace WebOverlay
         private void leaveForElsewhere()
         {
             documentElsewhere = true;
+            // An answer this document still waits for is its own, see
+            // deliverReply.
+            answerAsker();
             if (outbox.Count == 0)
                 return;
             if (OverlayHost.ShouldWarnAgain(ref elsewhereWarnedAt))
                 warn("dropped " + outbox.Count + " buffered send(s); the page ended up somewhere else than the"
                     + " mod's target.");
             clearOutbox();
+        }
+
+        // Posts the answers that wait for the current document and leaves
+        // everything else in the outbox.
+        private void answerAsker()
+        {
+            if (browser == null)
+                return;
+            for (int i = 0; i < outbox.Count;)
+            {
+                Pending item = outbox[i];
+                if (item.IsScript || item.Generation == 0 || item.Generation != generation)
+                {
+                    i++;
+                    continue;
+                }
+                outbox.RemoveAt(i);
+                browser.PostMessage(item.Payload);
+            }
         }
 
         private void closeDocument()
@@ -2118,8 +2173,27 @@ namespace WebOverlay
             // go back to, and unbound it would reach the next one.
             if (gone || asked == 0 || (pageReady && asked != generation))
                 return;
-            sendToPage(ChannelProtocol.Answer(channel, value, id), null, 0, asked);
+            string answer = ChannelProtocol.Answer(channel, value, id);
+            // The document that asked is the one showing and is not the mod's
+            // target: a page on another origin the mod allowed, after a
+            // redirect or a link. Its answer goes straight to it, as the
+            // refusal of a gesture does. The handler has run by now, and
+            // dropping the answer gave the page a null at its own deadline for
+            // an action that had been carried out. Nothing else of the mod's
+            // reaches such a document.
+            if (asked == generation && !gaveUp && showsAnotherDocument())
+            {
+                browser?.PostMessage(answer);
+                return;
+            }
+            sendToPage(answer, null, 0, asked);
         }
+
+        // Whether the current document said that it is another one than the
+        // mod's target, on an origin the mod allowed.
+        private bool showsAnotherDocument() => documentElsewhere
+            || (helloIdentity != null && !isTargetIdentity(helloIdentity)
+                && (pageReady || allowedOrigins.Contains(helloIdentity)));
 
         private void refuseDrag(int requestId)
         {
@@ -2157,6 +2231,8 @@ namespace WebOverlay
 
         private void remember(string channel, string payload)
         {
+            // Set again after a page was named, the value is for that page.
+            unaimedChannels.Remove(channel);
             var entry = new KeyValuePair<string, string>(channel, payload);
             for (int i = 0; i < retained.Count; i++)
             {
@@ -2186,6 +2262,7 @@ namespace WebOverlay
                     if (waiting.LatestChannel != item.LatestChannel)
                         continue;
                     waiting.Payload = item.Payload;
+                    waiting.Unaimed = false;
                     return;
                 }
             }
@@ -2219,6 +2296,11 @@ namespace WebOverlay
         {
             Pending[] dropped = outbox.ToArray();
             outbox.Clear();
+            answerDropped(dropped);
+        }
+
+        private void answerDropped(Pending[] dropped)
+        {
             foreach (Pending item in dropped)
             {
                 // A question of the mod that is dropped here reaches no page,
@@ -2236,6 +2318,37 @@ namespace WebOverlay
         {
             clearOutbox();
             retained.Clear();
+            unaimedChannels.Clear();
+        }
+
+        // The mod names its first page. What waits by now was sent before any
+        // page was named, and stays for the first page that starts to load,
+        // whichever the mod names in the end.
+        private void keepForFirstPage()
+        {
+            foreach (Pending item in outbox)
+                item.Unaimed = true;
+            unaimedChannels.Clear();
+            foreach (KeyValuePair<string, string> value in retained)
+                unaimedChannels.Add(value.Key);
+        }
+
+        // The mod names another page than the one it named before, and what it
+        // sent for that one goes. Until a page of the mod has started to load,
+        // what it sent before naming any page stays. Up to 1.15.0 nothing went
+        // before the overlay was ready, and the second page received what was
+        // meant for the first (the test plugin's retarget-cold step).
+        private void forgetForRetarget()
+        {
+            if (pageStartedOnce)
+            {
+                forgetPageState();
+                return;
+            }
+            retained.RemoveAll(value => !unaimedChannels.Contains(value.Key));
+            Pending[] dropped = outbox.FindAll(item => !item.Unaimed).ToArray();
+            outbox.RemoveAll(item => !item.Unaimed);
+            answerDropped(dropped);
         }
 
         private void settleScripts()

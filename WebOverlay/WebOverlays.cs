@@ -263,14 +263,21 @@ namespace WebOverlay
         /// retained payload per channel is kept, and retargeting the overlay
         /// with <see cref="IWebOverlay.LoadHtml"/> or
         /// <see cref="IWebOverlay.Navigate"/> forgets them all: the page
-        /// changed, so its state is not the new page's state.
+        /// changed, so its state is not the new page's state. What was set
+        /// before any page was named stays for the first page that starts to
+        /// load; a channel set again after naming a page counts as that
+        /// page's.
         /// </summary>
         Retain = 1,
 
         /// <summary>
         /// Worth sending only while it is the newest: if the page has not
         /// received the previous payload on this channel yet, that one is
-        /// dropped and this takes its place. For per-frame telemetry - marker
+        /// dropped and this takes its place. In a window overlay a payload
+        /// still waiting for a page that a
+        /// <see cref="IWebOverlay.Navigate"/> or
+        /// <see cref="IWebOverlay.LoadHtml"/> is leaving is not replaced; the
+        /// new one goes behind it. For per-frame telemetry - marker
         /// positions, a camera feed - where an older frame has no value once a
         /// newer one exists.
         ///
@@ -559,9 +566,16 @@ namespace WebOverlay
         /// <summary>
         /// Extra origins ("https://example.com") the overlay may navigate to
         /// and receive messages from. The origin of every URL passed to
-        /// <see cref="IWebOverlay.Navigate"/> is trusted automatically; all
-        /// other navigation - redirects, followed links - is blocked, so a
-        /// foreign page never reaches the message bridge.
+        /// <see cref="IWebOverlay.Navigate"/> is trusted automatically. In a
+        /// window overlay all other navigation - redirects, followed links -
+        /// is blocked, so that a foreign page does not get to the message
+        /// bridge; an in-game overlay cannot stop such a navigation, shuts the
+        /// document out and loads your page again (see docs/API.md). A
+        /// document on an
+        /// allowed origin that is not the mod's target (after a redirect or a
+        /// link) gets nothing the mod sends on its own, but it can call the
+        /// <see cref="IWebOverlay.OnRequest(string, Func{string, string})"/>
+        /// handlers and read what they return.
         /// </summary>
         public string[] AllowedOrigins { get; set; }
 
@@ -613,6 +627,9 @@ namespace WebOverlay
         /// <c>Dispose()</c>, not at all. Outside the game -
         /// no plugin, no Update - there is nothing to dispatch to, so the
         /// overlay keeps its normal threading and says so once in the log.
+        /// In an in-game overlay (SPT 5.0 build) events arrive on the main
+        /// thread with or without this, unless <see cref="Dispatch"/> is
+        /// <see cref="EventDispatch.Manual"/>.
         /// </summary>
         public bool DispatchOnMainThread { get; set; }
 
@@ -813,6 +830,10 @@ namespace WebOverlay
         /// denied, but another origin you allow in the same overlay can still
         /// load files as a script, image or iframe. Map a folder that holds
         /// only what your interface serves.
+        ///
+        /// An in-game overlay (SPT 5.0 build) does not serve folders: with an
+        /// entry here it fails with
+        /// <see cref="OverlayFailure.VirtualHostFailed"/>.
         /// </summary>
         public VirtualHost[] VirtualHosts { get; set; }
 
@@ -854,7 +875,9 @@ namespace WebOverlay
         /// browser cannot verify it - the self-signed certificate of a game
         /// server on the player's own machine being the case it exists for.
         /// Null or empty (the default) accepts nothing, as before. Arrived in
-        /// 1.13.0.
+        /// 1.13.0. An in-game overlay (SPT 5.0 build) cannot apply it: with
+        /// an entry here it fails with
+        /// <see cref="OverlayFailure.AcceptCertificatesInvalid"/>.
         /// </summary>
         /// <remarks>
         /// Each entry names one authority, `host:port`, and should pin the
@@ -998,7 +1021,8 @@ namespace WebOverlay
         /// internationalised name as punycode, an IPv6 literal in brackets, no
         /// default port); an entry with
         /// user info is not an origin.
-        /// An entry that is not a valid origin is skipped with a warning, and a
+        /// An entry that is not a valid origin is skipped with a warning that
+        /// names it by position and does not quote it, and a
         /// script left with no valid entry - or with an empty array - is not
         /// registered at all, with one warning, rather than running
         /// everywhere.
@@ -1082,6 +1106,13 @@ namespace WebOverlay
         /// consumer that streams: hold off while it is false instead of
         /// filling the outbox. Pairs with <see cref="PageLoaded"/>.
         /// </summary>
+        /// <remarks>
+        /// In a window overlay it is false while a navigation the page started
+        /// itself from the loaded page is under way, and true again when that
+        /// navigation has ended without a new document (an answer without
+        /// content, a download the overlay does not take, a navigation the page
+        /// stops). <see cref="PageLoaded"/> is not raised for that.
+        /// </remarks>
         bool IsPageLoaded { get; }
 
         /// <summary>
@@ -1144,6 +1175,34 @@ namespace WebOverlay
         void Hide(Action<VisibilityOutcome> completed);
 
         /// <summary>Loads a URL, for a mod that already serves pages.</summary>
+        /// <remarks>
+        /// What is sent after a call that names another page is for that page;
+        /// what waited from before is dropped. Until a first page has started
+        /// to load, what was sent before any page was named is kept. In a
+        /// window overlay, when several calls of this or
+        /// <see cref="LoadHtml"/> are made before the browser has reported the
+        /// start of the first, the page named last is the one loaded (for a
+        /// refused last page and a start the browser does not report see
+        /// docs/API.md, "Several Navigate or LoadHtml calls in a row").
+        /// <para>
+        /// An http or https address with a `#` part that is otherwise the one
+        /// of the document showing moves inside that document. On a page that
+        /// is loaded nothing else happens, and <see cref="PageLoaded"/> is not
+        /// raised. In a window overlay that was not reporting the document as
+        /// the mod's loaded page, the call can name a new page: what was sent
+        /// and retained before it is dropped and <see cref="PageLoaded"/> is
+        /// raised. docs/API.md lists the cases under "Moving inside a page with
+        /// a fragment". A window overlay treats the very same address with a
+        /// `#` part that way too; an in-game overlay reloads it.
+        /// </para>
+        /// <para>
+        /// An in-game overlay (SPT 5.0 build) loads only http and https
+        /// addresses, and an https address that is not on this machine only
+        /// when its origin is in <see cref="OverlayOptions.AllowedOrigins"/>;
+        /// a refused one logs a warning; a refused https address as the first
+        /// page also raises <see cref="Failed"/>.
+        /// </para>
+        /// </remarks>
         void Navigate(string url);
 
         /// <summary>Shows markup directly, so no web server is needed.</summary>
@@ -1160,6 +1219,18 @@ namespace WebOverlay
         /// <see cref="OverlayOptions.VirtualHosts"/> and opened with
         /// <see cref="Navigate"/>. What a mod must keep across sessions it can
         /// also keep itself, in its config, and hand the page on load.
+        /// <para>
+        /// What is sent around the call, and several calls in a row, work as
+        /// described for <see cref="Navigate"/>.
+        /// </para>
+        /// <para>
+        /// An in-game overlay (SPT 5.0 build) takes at most 1,400,000
+        /// characters; more is refused with a warning, not with
+        /// <see cref="Failed"/>. It cannot use
+        /// <see cref="OverlayOptions.VirtualHosts"/> (setting them makes it
+        /// fail): serve a large page from a local server of your own and use
+        /// <see cref="Navigate"/>, or use a window overlay.
+        /// </para>
         /// </remarks>
         void LoadHtml(string html);
 
@@ -1196,8 +1267,10 @@ namespace WebOverlay
         /// outbox limit before the page loads (plain sends; a
         /// <see cref="PostOptions.Retain"/>ed one is kept), to a document
         /// that is not the mod's target, to a retarget - <see cref="LoadHtml"/>
-        /// and <see cref="Navigate"/> forget both the outbox and the retained
-        /// set - to a renderer crash without <see cref="PostOptions.Retain"/>,
+        /// or <see cref="Navigate"/> to another page forgets what waits and
+        /// what is retained; only until a first page has started to load is
+        /// what was sent before any page was named kept - to a renderer crash
+        /// without <see cref="PostOptions.Retain"/>,
         /// to a failure or close that lands first, and to the browser itself,
         /// which does not report whether it took the string. What
         /// <see cref="PostOptions.Retain"/> buys is that a true survives
@@ -1229,7 +1302,9 @@ namespace WebOverlay
         /// `window.overlay.onRequest(channel, ...)` handler - which may return
         /// a value or a promise. Answered exactly once: with the page's reply,
         /// or with null if no answer arrives within five seconds, so a page
-        /// that cannot answer never hangs the mod. The answer arrives where
+        /// that cannot answer never hangs the mod. While a document that is
+        /// not the mod's target is showing, the question is not put to it and
+        /// ends at its deadline. The answer arrives where
         /// the events do - see
         /// <see cref="ExecuteScript(string, Action{string})"/> for what each
         /// <see cref="EventDispatch"/> mode means for one.
@@ -1248,7 +1323,10 @@ namespace WebOverlay
         /// without one is answered with null rather than left open. The
         /// handler runs where the events run - the overlay thread, or the
         /// game's main thread with
-        /// <see cref="OverlayOptions.DispatchOnMainThread"/>.
+        /// <see cref="OverlayOptions.DispatchOnMainThread"/>. The answer goes
+        /// to the document that asked, also when that document is not the
+        /// mod's target: a document on any origin the mod allowed can call the
+        /// handler and read what it returns.
         /// </summary>
         void OnRequest(string channel, Func<string, string> handler);
 
@@ -1280,6 +1358,10 @@ namespace WebOverlay
         /// overlay failed or was closed - even after the handle was disposed.
         /// The one exception is the game shutting down, where the library
         /// delivers nothing at all rather than wake a fallback on the way out.
+        /// While no page has been named, the script has no deadline of its own
+        /// in either engine, and a timeout of your own does not take it back:
+        /// it can still run on a page named later. Disposing the handle drops
+        /// it.
         ///
         /// Threading follows the events: the overlay thread, the game's main
         /// thread with <see cref="EventDispatch.MainThread"/>, or your own
@@ -1425,7 +1507,12 @@ namespace WebOverlay
         /// Raised whenever the page the mod targeted has finished loading -
         /// on every navigation, so a reload after a renderer crash raises it
         /// again. This is "my page is live", as opposed to <see cref="Ready"/>,
-        /// which only means the browser view exists.
+        /// which only means the browser view exists. It is not raised for a
+        /// document that is not the mod's target, and in a window overlay not
+        /// when a navigation the page started ends without a new document. A
+        /// move inside a page with a `#` address is no navigation;
+        /// <see cref="Navigate"/> says when such a call raises this all the
+        /// same.
         /// </summary>
         event Action PageLoaded;
 
@@ -1475,15 +1562,22 @@ namespace WebOverlay
 
         /// <summary>
         /// Raised when the channel shim could not be installed - and only
-        /// then. The overlay itself keeps working: the window renders, raw
-        /// <see cref="Post(string)"/> / <see cref="MessageReceived"/> and
-        /// <see cref="ExecuteScript(string, Action{string})"/> are untouched.
+        /// then. The overlay itself keeps working: the page renders, in a
+        /// window overlay raw
+        /// <see cref="Post(string)"/> / <see cref="MessageReceived"/> still
+        /// work, and so does
+        /// <see cref="ExecuteScript(string, Action{string})"/>.
         /// What is dead is everything built on <c>window.overlay</c>: named
         /// channels, request/reply, retained replay into the page. A consumer
         /// whose page depends on those should fall back the way it would for
-        /// <see cref="Failed"/>; one that only uses the raw bridge may ignore
-        /// this. Latched exactly like <see cref="Failed"/>, so a late
-        /// subscription still hears it. Arrived in 1.10.0.
+        /// <see cref="Failed"/>; in a window overlay, one that only uses the
+        /// raw bridge may ignore this. In an in-game overlay (SPT 5.0 build)
+        /// do not count on the raw bridge either: pages are taken to have
+        /// neither <c>window.overlay</c> nor <c>window.chrome.webview</c>,
+        /// which leaves scripts and the picture, so a page that exchanges
+        /// messages has to fall back. Latched exactly like
+        /// <see cref="Failed"/>, so a late subscription still hears it.
+        /// Arrived in 1.10.0.
         /// </summary>
         event Action ChannelsFailed;
 
@@ -1492,7 +1586,12 @@ namespace WebOverlay
         /// pages: null while the answer is not in yet (the shim installs
         /// during creation), then true or false for the overlay's lifetime.
         /// The false transition is the moment <see cref="ChannelsFailed"/>
-        /// fires. Arrived in 1.10.0.
+        /// fires. In an in-game overlay (SPT 5.0 build) true does not cover an
+        /// origin first named after the overlay had started: registering the
+        /// page script for it can fail, and where it succeeds, UserScripts run
+        /// there before <c>window.overlay</c> exists, so list such origins in
+        /// <see cref="OverlayOptions.AllowedOrigins"/> when the overlay is
+        /// created. Arrived in 1.10.0.
         /// </summary>
         bool? ChannelsAvailable { get; }
     }

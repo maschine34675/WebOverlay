@@ -150,12 +150,17 @@ internal static class Program
             case "channels-shim": NewApi.ChannelsShim(); return;
             case "channel-names": NewApi.ChannelNames(); return;
             case "retarget": NewApi.Retarget(); return;
+            case "retarget-cold": NewApi.RetargetCold(); return;
+            case "retarget-order": NewApi.RetargetOrder(); return;
             case "answer-channel": NewApi.AnswerChannel(); return;
             case "failed-settle": NewApi.FailedSettle(); return;
             case "dispose-quiet": NewApi.DisposeQuiet(); return;
             case "shutdown-queued": NewApi.ShutdownQueued(); return;
             case "log-addresses": NewApi.LogAddresses(); return;
             case "log-format": NewApi.LogFormat(); return;
+            case "redirect-answer": NewApi.RedirectAnswer(); return;
+            case "quick-targets": NewApi.QuickTargets(); return;
+            case "log-options": NewApi.LogOptions(); return;
             case "shape": NewApi.Shape(); return;
             case "bounds-api": NewApi.BoundsApi(); return;
             case "shape-guards": NewApi.ShapeGuards(); return;

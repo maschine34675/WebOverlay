@@ -98,7 +98,12 @@ namespace WebOverlay
 
             /// <summary>The target epoch the value was last set in.</summary>
             public int Epoch;
+
+            /// <summary>Counts up with every value set, across channels.</summary>
+            public int Order;
         }
+
+        private int retainOrder;
 
         // The shape the overlay is cut down to, or null for the whole window.
         private WebView2Api.RECT[] shape;
@@ -177,31 +182,71 @@ namespace WebOverlay
         private readonly List<ScriptCall> pendingScripts = new List<ScriptCall>();
 
         // Whether the current target was ever actually handed to the browser.
-        // A page named while the browser was still starting is only recorded,
-        // and replacing a recording is not leaving a page - so the state the
-        // mod set up beforehand still belongs to whichever page finally loads.
-        // Without this the answer would depend on whether the deferred first
-        // navigation happened to run before the mod's next call, which is a
-        // race in something a consumer can observe.
+        // A page named while the browser was still starting is only recorded
+        // until then, and a refused navigation has nothing to go back to when
+        // the target before it was never handed over.
         private bool targetHandedToBrowser;
 
-        // Counts the accepted calls that moved the overlay to another target,
-        // and never goes back. What is buffered or retained carries the value
-        // it was accepted in, which tells what was meant for the page being
-        // left from what was sent after the call, for the page it named.
+        // Counts the accepted calls that named a first target or moved the
+        // overlay to another one, and never goes back. What is buffered or
+        // retained carries the value it was accepted in, which tells what was
+        // meant for the page being left from what was sent after the call,
+        // for the page it named.
         private int targetEpoch;
 
-        // Set while the navigation now in flight is leaving a page behind:
-        // everything from an epoch below this goes. Zero for nothing. Acted
-        // on when that navigation starts rather than when it was requested,
-        // because a request the browser takes can still be refused - by this
-        // library's own origin filter - and then nothing was left at all.
+        // Set while a call is leaving a target behind: everything from an
+        // epoch below this goes. Zero for nothing. Acted on when the
+        // navigation starts rather than when it was requested, because a
+        // request the browser takes can still be refused - by this library's
+        // own origin filter - and then nothing was left at all. A call made
+        // before the browser exists sets it as well, and the start of the
+        // first navigation acts on it: what the mod sent for a page it then
+        // replaced is not for the page that loads, whether the browser was up
+        // at the time or not (the probe's retarget-cold mode).
         private int forgetBefore;
+
+        // While no page of the mod has started to load: what was accepted
+        // below this epoch was sent before any page was named. It stays for
+        // the first page that does start, whichever the mod names in the end.
+        // Zero once a page has started, and from then on a call that names
+        // another page drops everything older.
+        private int unaimedBelow;
 
         // Set between handing a navigation to the browser and seeing it start.
         // Any completion in that window belongs to the navigation being
         // replaced, not to the one the mod is waiting for.
         private bool awaitingNavigationStart;
+
+        // When that navigation was handed over, on the overlay's clock. A
+        // start that is overdue by more than the grace no longer holds a newer
+        // page back: a page that waits for it is handed over when the grace
+        // runs out (a timer sees to that), and a call made later goes to the
+        // browser at once, as every call did up to 1.15.0.
+        private long startOwedSince;
+        private const int StartGraceMilliseconds = 5000;
+
+        // The mod named another page while the start above was still owed.
+        // The browser has not been given that page. Two navigations handed
+        // over back to back ended with no page at all, or with the wrong one
+        // called the target, depending on what the two were (the probe's
+        // quick-targets mode). The page is handed over when the owed start
+        // arrives, in place of the navigation that start belongs to.
+        private bool targetQueued;
+
+        // The target of the navigation in flight when the first such call
+        // came. If the browser will not take the newer page, that navigation
+        // goes on as the target.
+        private TargetState earlierTarget;
+
+        // Set once the newer page was handed over in place of that
+        // navigation. If the filter refuses the newer page at its start, the
+        // earlier one is the target again and is started again.
+        private bool haveEarlierTarget;
+
+        // The navigation the overlay cancelled at its start for a newer page
+        // of the mod. Its completion says nothing about any page.
+        private ulong replacedNavigationId;
+        private bool haveReplacedNavigation;
 
         /// <summary>
         /// The WebView2 NavigationId of the top-level navigation this overlay
@@ -383,6 +428,8 @@ namespace WebOverlay
         private ComCallback navigationStartingCallback;
         private ComCallback frameNavigationCallback;
         private ComCallback navigationCompletedCallback;
+        private ComCallback contentLoadingCallback;
+        private ComCallback sourceChangedCallback;
         private ComCallback newWindowCallback;
         private ComCallback permissionCallback;
         private ComCallback processFailedCallback;
@@ -1436,12 +1483,15 @@ namespace WebOverlay
             if (script.Origins != null)
             {
                 var accepted = new List<string>();
-                foreach (string entry in script.Origins)
+                for (int position = 0; position < script.Origins.Length; position++)
                 {
-                    string origin = userScriptOrigin(entry);
+                    string origin = userScriptOrigin(script.Origins[position]);
                     if (origin == null)
                     {
-                        OverlayHost.LogWarning(label + ": the origin " + describe(entry)
+                        // By position and without the entry itself: what was
+                        // rejected can be a whole address with a password or
+                        // a token in it, and logs get passed around.
+                        OverlayHost.LogWarning(label + ": the origin at position " + (position + 1)
                             + " is not scheme://host[:port] with http or https (or \"null\") and is ignored.");
                         continue;
                     }
@@ -1512,19 +1562,26 @@ namespace WebOverlay
             {
                 var mapping = WebView2Api.Method<WebView2Api.SetVirtualHostMappingDelegate>(
                     webView3, WebView2Api.WebView2_3_SetVirtualHostNameToFolderMapping);
+                int position = 0;
                 foreach (VirtualHost host in options.VirtualHosts)
                 {
+                    position++;
                     if (host == null || !isUsableHostName(host.Host))
                     {
-                        OverlayHost.LogWarning("a virtual host name must be a bare host"
-                            + " like \"yourmod.assets\" (got " + describe(host?.Host) + ").");
+                        // By position and without the entry itself, like every
+                        // rejected option entry: a whole address is the usual
+                        // mistake here.
+                        OverlayHost.LogWarning("VirtualHosts entry " + position
+                            + ": a virtual host name must be a bare host like \"yourmod.assets\".");
                         allMapped = false;
                         continue;
                     }
                     if (string.IsNullOrEmpty(host.Folder) || !System.IO.Directory.Exists(host.Folder))
                     {
-                        OverlayHost.LogWarning("virtual host " + host.Host
-                            + ": the folder " + describe(host.Folder) + " does not exist.");
+                        // The host name passed the check above. The folder
+                        // is not printed: a path can hold the user's name.
+                        OverlayHost.LogWarning("virtual host " + host.Host + " (VirtualHosts entry " + position
+                            + "): the folder is empty or does not exist.");
                         allMapped = false;
                         continue;
                     }
@@ -1588,8 +1645,16 @@ namespace WebOverlay
             }
         }
 
+        /// <summary>
+        /// What the page sent where a shape or an edge was expected, for a
+        /// log line. A short lower-case word is shown, since a mistyped edge
+        /// is the usual case. Anything else can be an address or a whole
+        /// document, so only its length is.
+        /// </summary>
         private static string describe(string value) =>
-            value == null ? "<null>" : "\"" + value + "\"";
+            value == null ? "<null>"
+            : value.Length <= 20 && value.All(c => (c >= 'a' && c <= 'z') || c == '-') ? "\"" + value + "\""
+            : "a text of " + value.Length + " characters";
 
         /// <summary>
         /// Nothing can reach a page that no longer exists. Without this a send
@@ -1612,34 +1677,254 @@ namespace WebOverlay
         /// </summary>
         private bool startPendingNavigation()
         {
-            if (pendingHtml != null)
+            // This is the navigation that counts from here on: a page that
+            // waited behind an earlier start is the one loaded now, and the
+            // page of that earlier start is what to fall back to if the
+            // browser or the filter will not have the newer one.
+            bool queued = targetQueued;
+            targetQueued = false;
+            haveEarlierTarget = false;
+            // Nothing is on screen to go back to: this is the first page, or
+            // the renderer that showed the last one is gone.
+            targetBeforeNavigation = null;
+            if (pendingHtml == null && pendingUrl == null)
+                return true;
+            if (handOverTarget())
             {
-                pageReady = false;
-                pageLoaded = false;
-                expectInlineNavigation = true;
-                awaitingNavigationStart = true;
-                if (!checkNavigationResult(WebView2Api.Method<WebView2Api.StringDelegate>(
-                    webView, WebView2Api.WebView_NavigateToString)(webView, pendingHtml), "LoadHtml"))
-                {
-                    forgetTarget();
-                    return false;
-                }
-                targetHandedToBrowser = true;
+                haveEarlierTarget = queued;
+                return true;
             }
-            else if (pendingUrl != null)
+            if (queued)
             {
-                pageReady = false;
-                pageLoaded = false;
-                awaitingNavigationStart = true;
-                if (!checkNavigationResult(WebView2Api.Method<WebView2Api.StringDelegate>(
+                returnToEarlierTarget();
+                if (handOverTarget())
+                    return true;
+            }
+            forgetTarget();
+            return false;
+        }
+
+        /// <summary>
+        /// Hands the recorded target to the browser and waits for its start.
+        /// False when the browser refuses it outright.
+        /// </summary>
+        private bool handOverTarget()
+        {
+            bool inline = pendingHtml != null;
+            expectStart(inline);
+            int hr = inline
+                ? WebView2Api.Method<WebView2Api.StringDelegate>(
+                    webView, WebView2Api.WebView_NavigateToString)(webView, pendingHtml)
+                : WebView2Api.Method<WebView2Api.StringDelegate>(
+                    webView, WebView2Api.WebView_Navigate)(webView, pendingUrl);
+            if (!checkNavigationResult(hr, inline ? "LoadHtml" : "Navigate"))
+                return false;
+            targetHandedToBrowser = true;
+            watchForSilentMove();
+            return true;
+        }
+
+        /// <summary>
+        /// A navigation of the mod's is about to go to the browser: no page is
+        /// ready until it has loaded, and its start is owed from here.
+        /// </summary>
+        private void expectStart(bool inline)
+        {
+            pageReady = false;
+            pageLoaded = false;
+            expectInlineNavigation = inline;
+            awaitingNavigationStart = true;
+            startOwedSince = clock.ElapsedMilliseconds;
+            // A completion that was not taken during an earlier wait says
+            // nothing about the call that goes to the browser now.
+            haveSkippedCompletion = false;
+        }
+
+        /// <summary>
+        /// Whether the browser still owes the start of the mod's last
+        /// navigation, and not for longer than the grace.
+        /// </summary>
+        private bool startIsOwed() => awaitingNavigationStart
+            && clock.ElapsedMilliseconds - startOwedSince < StartGraceMilliseconds;
+
+        /// <summary>
+        /// The mod named another page while the start of the navigation in
+        /// flight is owed. The page is recorded as the target, and the call
+        /// that named it leaves the earlier one like any other; only the
+        /// browser has not been told yet (see targetQueued).
+        /// </summary>
+        private void queueTarget(TargetState previous)
+        {
+            if (!targetQueued)
+            {
+                targetQueued = true;
+                earlierTarget = previous;
+                haveEarlierTarget = false;
+            }
+            forgetBefore = ++targetEpoch;
+            armQueueTimer();
+        }
+
+        /// <summary>
+        /// Arms the one-shot timer for the moment the grace of the owed start
+        /// runs out. Never while the game quits, like the cursor timer.
+        /// </summary>
+        private void armQueueTimer()
+        {
+            if (closed || OverlayHost.Stopping || window == IntPtr.Zero)
+                return;
+            long left = StartGraceMilliseconds - (clock.ElapsedMilliseconds - startOwedSince);
+            SetTimer(window, QueueTimerId, (uint)Math.Max(50, left + 50), IntPtr.Zero);
+        }
+
+        /// <summary>
+        /// The start a queued page waits for is overdue. The page is not held
+        /// back any longer: it goes to the browser now, as it would have at
+        /// its call up to 1.15.0. Without this a start the browser never
+        /// reports left the page the mod named unloaded for good (the probe's
+        /// quick-targets mode, the rows after a start that does not come).
+        /// </summary>
+        private void handOverOverdueTarget()
+        {
+            if (!targetQueued || webView == IntPtr.Zero)
+                return;
+            if (state == CreationState.Failed)
+            {
+                // Nothing is loaded into an overlay that has failed.
+                targetQueued = false;
+                return;
+            }
+            if (startIsOwed())
+            {
+                // The wait began anew since the timer was armed.
+                armQueueTimer();
+                return;
+            }
+            targetQueued = false;
+            if (pendingHtml == null && movesInsideDocument(pendingUrl))
+            {
+                // The page that waited is the document that is showing, at
+                // another place in it. No start comes for that either.
+                if (checkNavigationResult(WebView2Api.Method<WebView2Api.StringDelegate>(
                     webView, WebView2Api.WebView_Navigate)(webView, pendingUrl), "Navigate"))
                 {
-                    forgetTarget();
-                    return false;
+                    OverlayHost.LogWarning("overlay '" + title + "': the browser reported no start of a navigation within "
+                        + (StartGraceMilliseconds / 1000) + " s; the mod has named the document that is showing since.");
+                    settleOnShownDocument();
                 }
-                targetHandedToBrowser = true;
+                else
+                {
+                    returnToEarlierTarget();
+                }
+                return;
             }
+            bool inline = expectInlineNavigation;
+            long since = startOwedSince;
+            // Still the same wait as far as the document on screen goes: its
+            // completion, noted since, counts when this page is refused at
+            // its start as well (see the fallback after a refused page).
+            bool finished = haveSkippedCompletion;
+            bool handedOver = handOverTarget();
+            haveSkippedCompletion = finished;
+            if (handedOver)
+            {
+                // If the filter refuses this page at its start, the page of
+                // the navigation that never started is the target again.
+                haveEarlierTarget = true;
+                OverlayHost.LogWarning("overlay '" + title + "': the browser reported no start of a navigation within "
+                    + (StartGraceMilliseconds / 1000) + " s; the page the mod named since was handed over without it.");
+                return;
+            }
+            // The browser will not take the newer page. Nothing changed: the
+            // navigation that was in flight is the target, and its start is
+            // as overdue as before.
+            returnToEarlierTarget();
+            expectInlineNavigation = inline;
+            awaitingNavigationStart = true;
+            startOwedSince = since;
+        }
+
+        /// <summary>
+        /// Whether the page named last is the one the navigation in flight
+        /// loads anyway: the mod went away from it and came back before it
+        /// had started.
+        /// </summary>
+        private bool queuedIsEarlierTarget() => pendingHtml != null
+            ? earlierTarget.Url == null && string.Equals(earlierTarget.Html, pendingHtml, StringComparison.Ordinal)
+            : earlierTarget.Html == null && sameAddress(earlierTarget.Url, pendingUrl);
+
+        private static bool sameAddress(string first, string second)
+        {
+            if (string.Equals(first, second, StringComparison.Ordinal))
+                return true;
+            return Uri.TryCreate(first, UriKind.Absolute, out Uri one)
+                && Uri.TryCreate(second, UriKind.Absolute, out Uri other)
+                && string.Equals(one.AbsoluteUri, other.AbsoluteUri, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// The start of the navigation in flight has arrived, and the mod has
+        /// named another page since. That page goes to the browser now and
+        /// takes the navigation's place; the start itself is cancelled, so the
+        /// page it belongs to never loads. False when the browser will not
+        /// take the newer page: then nothing was replaced, the navigation in
+        /// flight is the target again, and its start goes on as any other.
+        /// </summary>
+        private bool handOverQueuedTarget(IntPtr args, string uri)
+        {
+            targetQueued = false;
+            // The navigation that starts here loads the very page the mod
+            // named last. It goes on as the target, with the marks of the
+            // last call. Handing the same address over again from inside its
+            // own start ended with no navigation at all (the probe's
+            // quick-targets mode, the calls A, B, A). The address of the
+            // start is asked as well, for a start that is not the one the
+            // overlay took it for.
+            if (queuedIsEarlierTarget()
+                || (pendingHtml == null && uri != null && sameAddress(uri, pendingUrl)))
+                return false;
+            bool inline = pendingHtml != null;
+            // The page named last is the document that is showing, at another
+            // place in it: the mod went away and came back before the
+            // navigation away had started. The browser starts nothing for a
+            // move inside a document, so no start may be waited for.
+            bool stays = !inline && movesInsideDocument(pendingUrl);
+            int hr = inline
+                ? WebView2Api.Method<WebView2Api.StringDelegate>(
+                    webView, WebView2Api.WebView_NavigateToString)(webView, pendingHtml)
+                : WebView2Api.Method<WebView2Api.StringDelegate>(
+                    webView, WebView2Api.WebView_Navigate)(webView, pendingUrl);
+            if (!checkNavigationResult(hr, inline ? "LoadHtml" : "Navigate"))
+            {
+                returnToEarlierTarget();
+                return false;
+            }
+            WebView2Api.Method<WebView2Api.PutBoolDelegate>(args, WebView2Api.NavArgs_PutCancel)(args, 1);
+            haveReplacedNavigation = WebView2Api.Method<WebView2Api.GetULongDelegate>(
+                args, WebView2Api.NavArgs_GetNavigationId)(args, out replacedNavigationId) == WebView2Api.S_OK;
+            if (stays)
+            {
+                OverlayHost.LogDiagnostic("overlay '" + title + "': the mod named the document that is showing again"
+                    + " before a navigation away from it had started; that navigation was cancelled at its start.");
+                settleOnShownDocument();
+                return true;
+            }
+            haveEarlierTarget = true;
+            // The wait goes on, now for the navigation just handed over.
+            expectInlineNavigation = inline;
+            startOwedSince = clock.ElapsedMilliseconds;
+            watchForSilentMove();
+            OverlayHost.LogDiagnostic("overlay '" + title + "': a newer page of the mod took the place of a"
+                + " navigation at its start.");
             return true;
+        }
+
+        private void returnToEarlierTarget()
+        {
+            pendingUrl = earlierTarget.Url;
+            pendingHtml = earlierTarget.Html;
+            htmlLoaded = earlierTarget.HtmlLoaded;
+            forgetBefore = earlierTarget.ForgetBefore;
         }
 
         /// <summary>
@@ -1664,6 +1949,8 @@ namespace WebOverlay
             awaitingNavigationStart = false;
             targetHandedToBrowser = false;
             forgetBefore = 0;
+            targetQueued = false;
+            haveEarlierTarget = false;
         }
 
         private bool applySettings()
@@ -1827,14 +2114,76 @@ namespace WebOverlay
             {
                 if (args == IntPtr.Zero)
                     return WebView2Api.S_OK;
+                int completedIdHr = WebView2Api.Method<WebView2Api.GetULongDelegate>(
+                    args, WebView2Api.NavCompletedArgs_GetNavigationId)(args, out ulong completedId);
+                // What the browser says of the document on screen is noted
+                // before anything below decides whether this completion
+                // counts for the mod's page.
+                if (completedIdHr == WebView2Api.S_OK)
+                {
+                    if (haveShownDocument && completedId == shownNavigationId)
+                    {
+                        WebView2Api.Method<WebView2Api.GetIntDelegate>(
+                            args, WebView2Api.NavCompletedArgs_GetIsSuccess)(args, out int shownLoaded);
+                        // A document that failed after it was shown is not
+                        // one to move inside.
+                        shownDocumentComplete = shownLoaded != 0;
+                        haveShownDocument = shownLoaded != 0;
+                    }
+                    if (haveActiveNavigation && completedId == activeNavigationId)
+                        activeNavigationOver = true;
+                }
+                // The navigation the overlay cancelled at its start for a
+                // newer page of the mod ends here as cancelled. Nothing waits
+                // for it.
+                if (completedIdHr == WebView2Api.S_OK && haveReplacedNavigation
+                    && completedId == replacedNavigationId)
+                {
+                    haveReplacedNavigation = false;
+                    OverlayHost.LogDiagnostic("dropped the completion of navigation " + completedId
+                        + ", which a newer page of the mod replaced.");
+                    return WebView2Api.S_OK;
+                }
                 // A completion that arrives while we are still waiting for our
                 // navigation to start belongs to the one it replaced. Taking
                 // it would mark the page the mod is waiting for as loaded -
                 // and flush the outbox into a document that is on its way out.
                 // Its failures are not ours to report either: a superseded
-                // navigation completes as cancelled.
+                // navigation completes as cancelled. It can be what stood
+                // in the way of a move inside the document, though.
                 if (awaitingNavigationStart)
+                {
+                    // Noted when it is the document on screen that finished
+                    // loading: should the mod's call be refused, that
+                    // document stays and no other completion comes for it.
+                    if (completedIdHr == WebView2Api.S_OK && haveActiveNavigation
+                        && completedId == activeNavigationId && haveShownDocument
+                        && shownDocumentComplete && completedId == shownNavigationId)
+                    {
+                        skippedCompletionId = completedId;
+                        haveSkippedCompletion = true;
+                    }
+                    // Or a navigation the page had started from a loaded page
+                    // ended without a document, and that page is still the
+                    // one showing: the browser ends such a navigation when
+                    // the mod names another address (measured). Noted like a
+                    // refused redirect of it: should the mod's call be
+                    // refused, or turn out to be a move inside the page, the
+                    // page that navigation left from stays.
+                    else if (completedIdHr == WebView2Api.S_OK && leftPageStanding(completedId))
+                    {
+                        WebView2Api.Method<WebView2Api.GetIntDelegate>(
+                            args, WebView2Api.NavCompletedArgs_GetIsSuccess)(args, out int endedWell);
+                        if (endedWell == 0 && endedWithoutDocument(args))
+                        {
+                            skippedKeepId = completedId;
+                            haveSkippedKeep = true;
+                            skippedKeepEnded = true;
+                        }
+                    }
+                    reconcileSilentMove(false);
                     return WebView2Api.S_OK;
+                }
                 // And one that carries a navigation identity we did not adopt
                 // is stale or was refused by the filter: the browser completes
                 // a superseded navigation as cancelled AFTER its replacement
@@ -1842,8 +2191,6 @@ namespace WebOverlay
                 // the old failure against the new page - or flush the outbox
                 // on a stale success. If the id cannot be read, fall open to
                 // the positional behaviour rather than strand the page.
-                int completedIdHr = WebView2Api.Method<WebView2Api.GetULongDelegate>(
-                    args, WebView2Api.NavCompletedArgs_GetNavigationId)(args, out ulong completedId);
                 // A navigation the filter refused before it was adopted ends
                 // here as cancelled. The refusal was reported, and nothing it
                 // touched is waiting for this - checked before the identity
@@ -1877,11 +2224,25 @@ namespace WebOverlay
                         + completedId + " (current is " + activeNavigationId + ").");
                     return WebView2Api.S_OK;
                 }
+                WebView2Api.Method<WebView2Api.GetIntDelegate>(args, WebView2Api.NavCompletedArgs_GetIsSuccess)(
+                    args, out int success);
+                // A navigation the page had started from a loaded page ended
+                // without a document: an answer without content, for one.
+                // The browser reported no document for it, so the page it
+                // started from is still the one showing, and it is the page
+                // again. Reporting "the page did not load" there named the
+                // mod's page for a navigation that was not the mod's, and
+                // left the overlay not loaded with its page on screen and
+                // every send buffered until the next navigation.
+                if (success == 0 && completedIdHr == WebView2Api.S_OK && leftPageStanding(completedId)
+                    && endedWithoutDocument(args))
+                {
+                    keepPageAfterRefusedRedirect(completedId, true, true);
+                    return WebView2Api.S_OK;
+                }
                 // The navigation in flight is over, and whatever it left on
                 // screen is the page now: no redirect of it can come back.
                 pageBeforeNavigation = null;
-                WebView2Api.Method<WebView2Api.GetIntDelegate>(args, WebView2Api.NavCompletedArgs_GetIsSuccess)(
-                    args, out int success);
                 if (success != 0)
                 {
                     pageReady = true;
@@ -1899,11 +2260,16 @@ namespace WebOverlay
                         pageLoaded = true;
                         PageLoaded?.Invoke();
                     }
-                    else if (outbox.Count > 0)
+                    else
                     {
-                        OverlayHost.LogWarning("dropped " + outbox.Count
-                            + " buffered send(s); the page ended up somewhere else than the mod's target.");
-                        clearOutbox();
+                        // What the mod sends on its own goes to its target and
+                        // to nothing else. An answer is another matter: the
+                        // document that is showing asked for it, from an
+                        // origin the mod allowed, and the mod's handler has
+                        // run by now. Dropping it gave that page a null at its
+                        // own deadline for an action that had been carried
+                        // out (the probe's redirect-answer mode).
+                        serveDocumentElsewhere();
                     }
                 }
                 else
@@ -1930,6 +2296,41 @@ namespace WebOverlay
             });
             armed &= WebView2Api.Method<WebView2Api.AddEventDelegate>(webView, WebView2Api.WebView_AddNavigationCompleted)(
                 webView, navigationCompletedCallback.Pointer, out _) == WebView2Api.S_OK;
+
+            // Which navigation's document is on screen. The browser raises
+            // this when a new document takes the place of the old one, and
+            // not for a move inside a document.
+            contentLoadingCallback = new ComCallback(WebView2Api.IID_ContentLoading, (IntPtr sender, IntPtr args) =>
+            {
+                if (args == IntPtr.Zero)
+                    return WebView2Api.S_OK;
+                bool known = WebView2Api.Method<WebView2Api.GetULongDelegate>(
+                    args, WebView2Api.ContentLoadingArgs_GetNavigationId)(args, out ulong loadingId) == WebView2Api.S_OK;
+                WebView2Api.Method<WebView2Api.GetIntDelegate>(
+                    args, WebView2Api.ContentLoadingArgs_GetIsErrorPage)(args, out int errorPage);
+                // The browser's own error page is not a document to move
+                // inside: a navigation to its address loads the page anew.
+                haveShownDocument = known && errorPage == 0;
+                shownNavigationId = loadingId;
+                shownDocumentComplete = false;
+                return WebView2Api.S_OK;
+            });
+            armed &= WebView2Api.Method<WebView2Api.AddEventDelegate>(webView, WebView2Api.WebView_AddContentLoading)(
+                webView, contentLoadingCallback.Pointer, out _) == WebView2Api.S_OK;
+
+            // The one report the browser makes of a move inside a document.
+            sourceChangedCallback = new ComCallback(WebView2Api.IID_SourceChanged, (IntPtr sender, IntPtr args) =>
+            {
+                if (args == IntPtr.Zero)
+                    return WebView2Api.S_OK;
+                WebView2Api.Method<WebView2Api.GetIntDelegate>(
+                    args, WebView2Api.SourceChangedArgs_GetIsNewDocument)(args, out int newDocument);
+                if (newDocument == 0)
+                    reconcileSilentMove(false);
+                return WebView2Api.S_OK;
+            });
+            armed &= WebView2Api.Method<WebView2Api.AddEventDelegate>(webView, WebView2Api.WebView_AddSourceChanged)(
+                webView, sourceChangedCallback.Pointer, out _) == WebView2Api.S_OK;
 
             newWindowCallback = new ComCallback(WebView2Api.IID_NewWindowRequested, (IntPtr sender, IntPtr args) =>
             {
@@ -1963,6 +2364,9 @@ namespace WebOverlay
                 else if (kind == WebView2Api.ProcessFailedKindRenderExited
                     || kind == WebView2Api.ProcessFailedKindRenderUnresponsive)
                 {
+                    // No document is on screen to move inside.
+                    haveShownDocument = false;
+                    shownDocumentComplete = false;
                     if (renderRecoveries < 2)
                     {
                         // A crashed or frozen renderer leaves a dead page;
@@ -2246,6 +2650,29 @@ namespace WebOverlay
             if (args == IntPtr.Zero)
                 return WebView2Api.S_OK;
             string uri = readString(args, WebView2Api.NavArgs_GetUri);
+            // Whether this is the start the mod's own navigation is waiting
+            // for. Any top-level start ends that wait, with one exception:
+            // while markup is on its way, a start for another kind of address
+            // is not it. The browser reports markup as a data: address or as
+            // about:blank, so such a start is one the page being left made
+            // itself, and the one that is owed is still to come.
+            // Nor is a redirect of a navigation that was adopted before the
+            // mod's call: it carries that navigation's identity, and the one
+            // the mod asked for gets a new one.
+            bool redirectOfAdopted = topLevel && haveActiveNavigation
+                && WebView2Api.Method<WebView2Api.GetULongDelegate>(
+                    args, WebView2Api.NavArgs_GetNavigationId)(args, out ulong startId) == WebView2Api.S_OK
+                && startId == activeNavigationId;
+            bool waited = topLevel && awaitingNavigationStart && !redirectOfAdopted
+                && !(expectInlineNavigation && uri != null && !isInlineAddress(uri));
+            // The mod's own as well: the start of a navigation whose wait a
+            // later call ended early, when the browser rejected that call.
+            bool own = waited || (topLevel && !awaitingNavigationStart && targetBeforeNavigation.HasValue);
+            // A newer page of the mod waits behind this start. It takes this
+            // navigation's place, and nothing below applies to a start that
+            // was replaced.
+            if (waited && targetQueued && handOverQueuedTarget(args, uri))
+                return WebView2Api.S_OK;
             if (!isNavigationAllowed(uri, topLevel))
             {
                 OverlayHost.LogWarning("blocked navigation to " + (LogAddress.Of(uri) ?? "<unknown>") + ".");
@@ -2263,12 +2690,63 @@ namespace WebOverlay
                         refusedNavigationUri = uri;
                         haveRefusedNavigation = true;
                     }
-                    // Read before the wait is ended below: whether the refused
-                    // navigation is the start the mod - or the replay of the
-                    // mod's first page - is still waiting for. Any other
-                    // top-level Starting is one the page made itself, or a
-                    // redirect of a navigation that had already started.
-                    bool modWasWaiting = awaitingNavigationStart;
+                    // Only the mod's own navigation changes anything below. A
+                    // navigation the page starts itself - a link,
+                    // location.href - or a redirect of one already under way
+                    // changed nothing the mod asked for: the target stays
+                    // what it was, and a start the mod's own navigation still
+                    // waits for stays owed. Forgetting the target there (up
+                    // to 1.13.0) left the page on screen and running while
+                    // ExecuteScript and Post were dropped as "not the mod's
+                    // target document", a LoadHtml page's own messages were
+                    // dropped as foreign, its reload was refused, and the next
+                    // retarget counted as a first page (rows 300-312).
+                    if (!own)
+                    {
+                        // Not while the mod's own start is owed: the page that
+                        // redirect belongs to is being left, and what waits is
+                        // for the page the mod named.
+                        if (haveRefusedId && !awaitingNavigationStart)
+                        {
+                            keepPageAfterRefusedRedirect(refusedId);
+                        }
+                        else if (haveRefusedId && pageBeforeNavigation.HasValue
+                            && refusedId == pageBeforeNavigation.Value.StartedId)
+                        {
+                            // Noted: should the mod's own call be refused as
+                            // well, that page stays after all. Only a redirect
+                            // of the navigation that page started: another
+                            // refused start must not take its place here.
+                            skippedKeepId = refusedId;
+                            haveSkippedKeep = true;
+                            skippedKeepEnded = false;
+                        }
+                        return WebView2Api.S_OK;
+                    }
+                    // The refused page had taken the place of a navigation
+                    // whose start was owed (see targetQueued). A refused call
+                    // changes nothing, so that navigation's page is the target
+                    // again - and since its start was cancelled for the page
+                    // refused here, it is started again.
+                    if (haveEarlierTarget)
+                    {
+                        haveEarlierTarget = false;
+                        returnToEarlierTarget();
+                        keepNewestOfLatestOnly();
+                        // Starting that navigation again is still the same
+                        // wait as far as the document on screen goes: its
+                        // completion, noted since, counts for a refusal of
+                        // this start as well.
+                        bool finished = haveSkippedCompletion;
+                        bool startedAgain = handOverTarget();
+                        haveSkippedCompletion = finished;
+                        if (startedAgain)
+                        {
+                            OverlayHost.LogDiagnostic("overlay '" + title + "': the filter refused the page that had"
+                                + " taken the place of a navigation at its start; that navigation is started again.");
+                            return WebView2Api.S_OK;
+                        }
+                    }
                     // This navigation started and is over. The browser accepted
                     // the request - a URI with no origin to allow, or a host
                     // whose folder mapping failed - and only this filter turned
@@ -2287,33 +2765,68 @@ namespace WebOverlay
                     // first page rather than a retarget, so that buffer would
                     // then run into it. Only a first navigation has nothing to
                     // come back to.
-                    //
-                    // And only the mod's own. A navigation the page starts
-                    // itself - a link, location.href - or a redirect of one
-                    // already under way changed nothing the mod asked for: the
-                    // target stays what it was. Forgetting it there (up to
-                    // 1.13.0) left the page on screen and running while
-                    // ExecuteScript and Post were dropped as "not the mod's
-                    // target document", a LoadHtml page's own messages were
-                    // dropped as foreign, its reload was refused, and the next
-                    // retarget counted as a first page (rows 300-312).
                     TargetState? before = targetBeforeNavigation;
                     targetBeforeNavigation = null;
                     if (before.HasValue && before.Value.HandedOver)
                     {
                         int refusedEpoch = forgetBefore;
                         restoreTarget(before.Value);
+                        keepNewestOfLatestOnly();
+                        // The page this call would have left had a navigation
+                        // of its own under way, and the filter refused a
+                        // redirect of that one while the call was pending.
+                        // Both are over, and the page they left from stays.
+                        int keptOrder = -1;
+                        if (haveSkippedKeep)
+                        {
+                            haveSkippedKeep = false;
+                            keptOrder = keepPageAfterRefusedRedirect(skippedKeepId, false, skippedKeepEnded);
+                        }
+                        // Or that page finished loading while the call was
+                        // pending. Its completion was not taken then, and no
+                        // other comes. Only for the document that completion
+                        // named, which is the one showing and the one of the
+                        // navigation adopted last. After a page of the mod
+                        // that did not load, an earlier document is still
+                        // showing; it can share the origin of that page and is
+                        // not that page, so what waits for the page is not
+                        // for it.
+                        bool finishedMeanwhile = haveSkippedCompletion && haveActiveNavigation
+                            && activeNavigationId == skippedCompletionId && haveShownDocument
+                            && shownNavigationId == skippedCompletionId && shownDocumentComplete;
+                        haveSkippedCompletion = false;
+                        if (!pageReady && finishedMeanwhile && !isTopLevelSrcdoc(uri))
+                        {
+                            pageReady = true;
+                            if (currentDocumentIsTarget())
+                            {
+                                replayRetained();
+                                flushOutbox();
+                                pageLoaded = true;
+                                PageLoaded?.Invoke();
+                            }
+                            else
+                            {
+                                serveDocumentElsewhere();
+                            }
+                        }
                         // What waited since the refused call is owed to the
                         // page that stays. Not for about:srcdoc, with or
                         // without a fragment, where the browser replaces that
                         // page all the same (rows 297 and 321).
-                        if (pageReady && pageLoaded && !isTopLevelSrcdoc(uri))
-                            deliverAfterRefusal(refusedEpoch);
+                        else if (pageReady && pageLoaded && !isTopLevelSrcdoc(uri))
+                            deliverAfterRefusal(refusedEpoch, keptOrder);
+                        // A page that stays without being the mod's target
+                        // still gets the answers it asked for, and nothing
+                        // else: what the mod sent since is dropped, as a send
+                        // made a moment later would be.
+                        else if (pageReady && !isTopLevelSrcdoc(uri))
+                            serveDocumentElsewhere();
                     }
-                    else if (before.HasValue || modWasWaiting)
+                    else
+                    {
                         forgetTarget();
-                    else if (haveRefusedId)
-                        keepPageAfterRefusedRedirect(refusedId);
+                    }
                 }
                 return WebView2Api.S_OK;
             }
@@ -2332,16 +2845,22 @@ namespace WebOverlay
                     NavigationId = activeNavigationId,
                     HadNavigation = haveActiveNavigation,
                     FirstGeneration = documentFirstGeneration,
+                    RetainOrder = retainOrder,
                 };
                 bool pageWasUp = pageReady;
-                bool modsOwn = awaitingNavigationStart || targetBeforeNavigation.HasValue;
                 pageReady = false;
                 pageLoaded = false;
                 // The navigation we asked for has begun, so the next
                 // completion belongs to it. Cleared here rather than at the
                 // call, because only this event says the browser really took
-                // it - and only for a navigation the filter above allowed.
-                awaitingNavigationStart = false;
+                // it - and only for a navigation the filter above allowed. A
+                // start the page made itself while the mod's own is owed
+                // leaves the wait as it is.
+                if (own)
+                {
+                    awaitingNavigationStart = false;
+                    haveEarlierTarget = false;
+                }
                 // Adopt this navigation's identity. A server redirect fires
                 // another Starting with the SAME id, so re-storing is
                 // idempotent; a filter-cancelled Starting never reaches this
@@ -2355,6 +2874,14 @@ namespace WebOverlay
                 {
                     activeNavigationId = startedId;
                     haveActiveNavigation = true;
+                    activeNavigationOver = false;
+                }
+                // Another navigation has started for real: the page a refused
+                // redirect would have left standing is being left now.
+                if (!redirect)
+                {
+                    haveSkippedKeep = false;
+                    haveSkippedCompletion = false;
                 }
                 // A redirect keeps what its navigation's start recorded: the
                 // page on screen has not changed since. A new navigation
@@ -2367,27 +2894,44 @@ namespace WebOverlay
                 if (!redirect)
                 {
                     leaving.StartedId = startedId;
-                    pageBeforeNavigation = idHr == WebView2Api.S_OK && pageWasUp && !modsOwn
+                    pageBeforeNavigation = idHr == WebView2Api.S_OK && pageWasUp && !own
                         ? leaving : (PageBeforeNavigation?)null;
                 }
-                // Past the point of return: the old page is being left, so
-                // there is nothing to restore it to any more.
-                targetBeforeNavigation = null;
                 // A new top-level document supersedes the one that asked any
                 // question still in flight; see the generation check below.
                 documentGeneration++;
                 documentFirstGeneration = documentGeneration;
-                // And here, not at the call: the page being left is only left
-                // once the browser really starts going somewhere else.
-                if (forgetBefore != 0)
+                // The rest waits while the mod's own start is still owed: the
+                // call that asked for it can yet be refused, and the page it
+                // leaves is only left when that navigation starts.
+                if (!awaitingNavigationStart)
                 {
-                    int epoch = forgetBefore;
-                    forgetBefore = 0;
-                    forgetPageStateBefore(epoch);
+                    // Past the point of return: the old page is being left, so
+                    // there is nothing to restore it to any more.
+                    targetBeforeNavigation = null;
+                    // And here, not at the call: the page being left is only
+                    // left once the browser really starts going somewhere else.
+                    if (forgetBefore != 0)
+                    {
+                        int epoch = forgetBefore;
+                        forgetBefore = 0;
+                        forgetPageStateBefore(epoch);
+                    }
+                    // A page of the mod is on its way. What was sent before
+                    // any page was named goes to it, and counts as its own
+                    // from here.
+                    unaimedBelow = 0;
                 }
             }
             return WebView2Api.S_OK;
         }
+
+        /// <summary>
+        /// The two addresses the browser reports for markup handed over with
+        /// NavigateToString, depending on the runtime.
+        /// </summary>
+        private static bool isInlineAddress(string uri) =>
+            uri == "about:blank" || uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// What the page on screen was when the page itself started the
@@ -2402,9 +2946,131 @@ namespace WebOverlay
             public ulong NavigationId;
             public bool HadNavigation;
             public int FirstGeneration;
+            // The last retained value set before that navigation started.
+            public int RetainOrder;
         }
 
         private PageBeforeNavigation? pageBeforeNavigation;
+
+        /// <summary>
+        /// The status the browser gave every navigation that was seen to end
+        /// without a document. A second test beside leftPageStanding: the
+        /// navigations that ended on the browser's error page carried
+        /// another status in the runs (0), so a build of the browser that
+        /// reported that page only after the completion would still not be
+        /// taken for a page that stays.
+        /// </summary>
+        private static bool endedWithoutDocument(IntPtr completedArgs)
+        {
+            WebView2Api.Method<WebView2Api.GetIntDelegate>(
+                completedArgs, WebView2Api.NavCompletedArgs_GetWebErrorStatus)(completedArgs, out int status);
+            return status == WebView2Api.WebErrorStatus_ConnectionAborted;
+        }
+
+        /// <summary>
+        /// The navigation that ended is the one the page started from a page
+        /// that had finished loading, and the browser has reported no
+        /// document for it: the document showing is still the one that
+        /// navigation started from. (The browser reports its own error page
+        /// as a document before the navigation ends, so a navigation that
+        /// ends on that page is not one of these.)
+        /// </summary>
+        private bool leftPageStanding(ulong endedId) =>
+            haveActiveNavigation && endedId == activeNavigationId && pageBeforeNavigation.HasValue
+            && pageBeforeNavigation.Value.StartedId == endedId && pageBeforeNavigation.Value.HadNavigation
+            && haveShownDocument && shownNavigationId == pageBeforeNavigation.Value.NavigationId
+            && shownNavigationId != endedId;
+
+        // The document on screen as the browser reports it: ContentLoading
+        // names the navigation whose document is showing, NavigationCompleted
+        // says that it is done. Kept apart from pageReady and pageLoaded,
+        // which say what the mod may assume of its target, and which a call
+        // of the mod takes away before anything on screen has changed. A
+        // document that failed, the browser's error page and the page of a
+        // renderer that is gone are not known here.
+        private ulong shownNavigationId;
+        private bool haveShownDocument;
+        private bool shownDocumentComplete;
+        // The navigation adopted last has ended: completed, failed or
+        // cancelled.
+        private bool activeNavigationOver;
+        // The filter refused a redirect of the page's own navigation while
+        // the mod's start was owed, so the page it left from was not
+        // restored then (see keepPageAfterRefusedRedirect).
+        private ulong skippedKeepId;
+        private bool haveSkippedKeep;
+        // The note is for a navigation of the page's own that ended without
+        // a document while the mod's start was owed, not for a refused
+        // redirect.
+        private bool skippedKeepEnded;
+        // The document on screen finished loading while the mod's start was
+        // owed, so that completion was not taken (see the refusal of the
+        // mod's own navigation).
+        private ulong skippedCompletionId;
+        private bool haveSkippedCompletion;
+
+        /// <summary>
+        /// Whether a navigation that has started can still put another
+        /// document on screen: it was adopted, has not ended, and its
+        /// document is not the one showing.
+        /// </summary>
+        private bool navigationInFlight() => haveActiveNavigation && !activeNavigationOver
+            && !(haveShownDocument && shownNavigationId == activeNavigationId);
+
+        /// <summary>
+        /// Whether the document on screen is known and nothing that has
+        /// started can still replace it. It may still be loading.
+        /// </summary>
+        private bool shownDocumentStays() => haveShownDocument && !navigationInFlight();
+
+        /// <summary>
+        /// Whether the document on screen is an earlier one than the
+        /// navigation adopted last would have brought: that navigation is
+        /// over and the document showing is not its own. So after a page that
+        /// did not load, after a redirect of it that the filter refused, and
+        /// after a navigation that ended without a document.
+        /// </summary>
+        private bool showsEarlierDocument() => haveShownDocument && haveActiveNavigation
+            && activeNavigationOver && shownNavigationId != activeNavigationId;
+
+        /// <summary>
+        /// An address with a fragment has gone to the browser while the
+        /// document on screen could not be relied on to stay. The browser may
+        /// still answer it with a move inside that document, which starts
+        /// nothing. The timer looks again when the grace runs out.
+        /// </summary>
+        private void watchForSilentMove()
+        {
+            if (pendingHtml == null && pendingUrl != null && pendingUrl.IndexOf('#') >= 0)
+                armQueueTimer();
+        }
+
+        /// <summary>
+        /// A start is owed for an address with a fragment, and the document
+        /// on screen has exactly that address and stays. Then the browser
+        /// moved inside the document for the mod's call, or had nothing to
+        /// do, and no start will come. Asked when the browser reports a move
+        /// inside a document, when a navigation ends while the start is
+        /// owed, and when the grace runs out.
+        /// </summary>
+        private void reconcileSilentMove(bool overdue)
+        {
+            if (!awaitingNavigationStart || targetQueued || webView == IntPtr.Zero
+                || closed || state == CreationState.Failed
+                || pendingHtml != null || pendingUrl == null || pendingUrl.IndexOf('#') < 0
+                || !shownDocumentStays())
+                return;
+            string shown = readString(webView, WebView2Api.WebView_GetSource);
+            if (shown == null || !sameAddress(shown, pendingUrl))
+                return;
+            if (overdue)
+                OverlayHost.LogWarning("overlay '" + title + "': the browser reported no start of a navigation within "
+                    + (StartGraceMilliseconds / 1000) + " s; the document that is showing has the address the mod named.");
+            else
+                OverlayHost.LogDiagnostic("overlay '" + title + "': the browser moved inside the document that is"
+                    + " showing for the page the mod named; no navigation starts for that.");
+            settleOnShownDocument();
+        }
 
         /// <summary>
         /// The filter refused a redirect of a navigation the page started -
@@ -2422,29 +3088,162 @@ namespace WebOverlay
         /// load" about a page that is showing. Before this the overlay called
         /// the page not loaded until its next load, and up to 1.13.0 it also
         /// forgot its target there (rows 309, 313-318).
+        ///
+        /// The same holds for a navigation of the page's own that ended
+        /// without a document (ended): the browser reported none for it, so
+        /// the page it started from is still the one showing.
+        ///
+        /// Returns the order of the last retained value that page has, for
+        /// a caller that delivers itself, or -1 when no page was kept.
         /// </summary>
-        private void keepPageAfterRefusedRedirect(ulong refusedId)
+        private int keepPageAfterRefusedRedirect(ulong refusedId, bool deliver = true, bool ended = false)
         {
             if (!pageBeforeNavigation.HasValue || !haveActiveNavigation)
-                return;
+                return -1;
             PageBeforeNavigation page = pageBeforeNavigation.Value;
             // Only a redirect of the navigation in flight: any other refused
             // Starting is a navigation of its own that never started, and
             // the one in flight goes on.
             if (refusedId != page.StartedId || refusedId != activeNavigationId)
-                return;
+                return -1;
             pageBeforeNavigation = null;
             activeNavigationId = page.NavigationId;
             haveActiveNavigation = page.HadNavigation;
+            // That navigation loaded the page that stays; it is long over.
+            activeNavigationOver = true;
             documentFirstGeneration = page.FirstGeneration;
             pageReady = true;
             pageLoaded = page.PageLoaded;
-            OverlayHost.LogDiagnostic("the filter refused a redirect of the page's own navigation;"
-                + " the page it started from stays and is still the page.");
+            OverlayHost.LogDiagnostic(ended
+                ? "a navigation the page had started ended without a document;"
+                    + " the page it started from stays and is still the page."
+                : "the filter refused a redirect of the page's own navigation;"
+                    + " the page it started from stays and is still the page.");
             // No PageLoaded and no replay: the page never left, so it has
             // everything it had - only what waited since the start is owed.
+            // To a page that is not the mod's target that is the answers it
+            // asked for and nothing else. Not when the caller delivers
+            // itself, after a refused call of the mod.
+            if (!deliver)
+                return page.RetainOrder;
             if (pageLoaded)
+            {
+                // Values the mod retained since that navigation started were
+                // only remembered, the page not being ready. They are owed
+                // as well, and go first, as on a load.
+                foreach (RetainedValue value in retained.ToArray())
+                {
+                    if (value.Order > page.RetainOrder)
+                        PostMessageToPage(ChannelProtocol.Message(value.Channel, value.Payload), null);
+                }
                 flushOutbox();
+            }
+            else
+            {
+                serveDocumentElsewhere();
+            }
+            return page.RetainOrder;
+        }
+
+        /// <summary>
+        /// A document that is not the mod's target is showing and stays. It
+        /// gets the answers it asked for; what else waits is dropped and its
+        /// callers are told, as when a load ends on such a document.
+        /// </summary>
+        private void serveDocumentElsewhere()
+        {
+            deliverAnswersToAsker();
+            if (outbox.Count == 0)
+                return;
+            OverlayHost.LogWarning("dropped " + outbox.Count
+                + " buffered send(s); the page ended up somewhere else than the mod's target.");
+            clearOutbox();
+        }
+
+        /// <summary>
+        /// The mod named another page and then, before that navigation had
+        /// started, an address inside the document that is still showing.
+        /// Or it named an address inside a document that was not its page
+        /// until then (see Navigate). Nothing starts and nothing completes
+        /// for that, so any wait ends here and the document is the page, as
+        /// loaded as the browser has reported it. What the mod sent before
+        /// its last call went with the pages it left; what it sent since is
+        /// delivered.
+        /// PageLoaded is raised as for any page named last: the calls took
+        /// IsPageLoaded away, and a mod that waits for the event to set its
+        /// page up would otherwise wait for good.
+        /// </summary>
+        private void settleOnShownDocument()
+        {
+            targetBeforeNavigation = null;
+            awaitingNavigationStart = false;
+            // No markup is on its way any more either: a start of the
+            // markup the mod named before would be one nobody asked for.
+            expectInlineNavigation = false;
+            haveEarlierTarget = false;
+            // A navigation of the page's own that was noted while the start
+            // was owed (a redirect of it the filter refused, or its end
+            // without a document) is over as well, and the page it left from
+            // is the document that stays. What that page asked before the
+            // navigation is still its own.
+            if (haveSkippedKeep)
+            {
+                haveSkippedKeep = false;
+                keepPageAfterRefusedRedirect(skippedKeepId, false, skippedKeepEnded);
+            }
+            haveSkippedCompletion = false;
+            int mark = forgetBefore;
+            forgetBefore = 0;
+            if (mark != 0)
+                forgetPageStateBefore(mark);
+            // From what the browser reported of the document, not from what
+            // was noted when the mod went away: its completion can have come
+            // since, while a start was owed, and was not taken then.
+            pageReady = shownDocumentStays() && shownDocumentComplete;
+            if (!pageReady)
+            {
+                // A document that is still loading says itself when it is
+                // done, and that completion is the one to take from here.
+                if (haveShownDocument)
+                {
+                    activeNavigationId = shownNavigationId;
+                    haveActiveNavigation = true;
+                    activeNavigationOver = false;
+                }
+                return;
+            }
+            // The document that stays is the page from here on, and its
+            // navigation is the one the bookkeeping goes by. A navigation
+            // adopted since, which ended without that document, is over: a
+            // late report of it is not this page's, and a navigation this
+            // page starts next leaves from this document.
+            activeNavigationId = shownNavigationId;
+            haveActiveNavigation = true;
+            activeNavigationOver = true;
+            pageLoaded = true;
+            replayRetained();
+            flushOutbox();
+            PageLoaded?.Invoke();
+        }
+
+        /// <summary>
+        /// After a refused call no page is being left, and two sends of one
+        /// LatestOnly channel can wait: one from before the call and one from
+        /// after it. The newer one is the one worth keeping.
+        /// </summary>
+        private void keepNewestOfLatestOnly()
+        {
+            HashSet<string> seen = null;
+            for (int i = outbox.Count - 1; i >= 0; i--)
+            {
+                string channel = outbox[i].LatestChannel;
+                if (channel == null)
+                    continue;
+                if (seen == null)
+                    seen = new HashSet<string>(StringComparer.Ordinal);
+                if (!seen.Add(channel))
+                    outbox.RemoveAt(i);
+            }
         }
 
         /// <summary>
@@ -2633,31 +3432,90 @@ namespace WebOverlay
         {
             if (string.IsNullOrEmpty(url))
                 return;
+            // A page that still waits behind an overdue start goes to the
+            // browser first, so that this call finds no stale wait.
+            if (targetQueued && !startIsOwed())
+                handOverOverdueTarget();
             TargetState previous = captureTarget();
+            // Asked before the target changes below, for the move inside a
+            // document further down.
+            bool shownWasTarget = webView != IntPtr.Zero && currentDocumentIsTarget();
             // Retargeting means the target CHANGED, not merely that there was
             // one. Asking for the page already showing is a reload, and a
             // reload keeps the state the mod set up for that page - which is
             // what happens when the page reloads itself. Two routes to the
             // same visible outcome must not end up in different states.
-            bool retargeting = previous.HandedOver
+            // Counted from the first page the mod names, not from the first
+            // one the browser was given: what the mod sent for a page it then
+            // replaced is not for the page that loads, whether the browser
+            // was up at the time or not.
+            bool named = previous.Url != null || previous.Html != null;
+            bool retargeting = named
                 && !(previous.Html == null && string.Equals(previous.Url, url, StringComparison.Ordinal));
+            if (!named)
+                beginFirstTarget();
             pendingUrl = url;
             pendingHtml = null;
             htmlLoaded = false;
-            expectInlineNavigation = false;
             // The mod asked for this page, so its origin becomes trusted.
             allowOrigin(url);
             if (webView == IntPtr.Zero)
             {
-                // Only recorded for now, so nothing can be rejected: the page
-                // being left is already out of reach.
+                // Only recorded for now, so nothing can be rejected yet. The
+                // mark is acted on when the first navigation starts, and a
+                // page the browser or the filter then refuses takes the mark
+                // with it.
                 if (retargeting)
-                    forgetPageState();
+                    forgetBefore = ++targetEpoch;
                 return;
             }
-            pageReady = false;
-            pageLoaded = false;
-            awaitingNavigationStart = true;
+            if (startIsOwed())
+            {
+                // Not to the browser yet, see targetQueued. The same page
+                // again changes nothing: it is on its way already.
+                if (retargeting)
+                    queueTarget(previous);
+                return;
+            }
+            targetQueued = false;
+            haveEarlierTarget = false;
+            if (movesInsideDocument(url))
+            {
+                // A move inside the document that is showing. The browser
+                // starts no navigation for it (the probe's quick-targets mode
+                // saw none), so no start is owed and the page keeps what it
+                // has. Arming the wait here left the overlay without a loaded
+                // page until its next real navigation. A document that is
+                // still loading says itself when it is done. Should a browser
+                // load the page anew after all, that start counts as one the
+                // page made itself and ends in PageLoaded like any other.
+                if (!checkNavigationResult(WebView2Api.Method<WebView2Api.StringDelegate>(
+                    webView, WebView2Api.WebView_Navigate)(webView, url), "Navigate"))
+                {
+                    restoreTarget(previous);
+                    return;
+                }
+                targetHandedToBrowser = true;
+                expectInlineNavigation = false;
+                // Nothing more while the document is the page named before
+                // this call: loaded, it keeps what it has, and still
+                // loading, it says itself when it is done. In three cases
+                // the call names a new page instead: a start that is overdue
+                // is not waited for any longer; the document is on another
+                // origin than the page named before; or it is an earlier
+                // document that is still showing because the page named
+                // before did not load. The origin alone does not tell the
+                // last case, so the navigation the document came from
+                // decides. What was kept for the old target is not for the
+                // document, and no load will come to say that it is live.
+                if (awaitingNavigationStart || !shownWasTarget || (!pageLoaded && showsEarlierDocument()))
+                {
+                    forgetBefore = ++targetEpoch;
+                    settleOnShownDocument();
+                }
+                return;
+            }
+            expectStart(false);
             if (!checkNavigationResult(WebView2Api.Method<WebView2Api.StringDelegate>(
                 webView, WebView2Api.WebView_Navigate)(webView, url), "Navigate"))
             {
@@ -2677,6 +3535,38 @@ namespace WebOverlay
             // one's mark alone: that page has still to be left.
             if (retargeting)
                 forgetBefore = ++targetEpoch;
+            watchForSilentMove();
+        }
+
+        /// <summary>
+        /// Whether a Navigate to that address only moves inside the document
+        /// the browser is showing: an http or https address, the same as the
+        /// one showing up to the fragment, with a fragment of its own, and a
+        /// document that stays. While a navigation that has started can
+        /// still replace the document, or while the document is not known,
+        /// the address goes to the browser like any other and the browser's
+        /// reports say what became of it (see reconcileSilentMove).
+        /// </summary>
+        private bool movesInsideDocument(string url)
+        {
+            if (url == null || url.IndexOf('#') < 0 || !shownDocumentStays())
+                return false;
+            string shown = readString(webView, WebView2Api.WebView_GetSource);
+            return Uri.TryCreate(url, UriKind.Absolute, out Uri wanted)
+                && Uri.TryCreate(shown, UriKind.Absolute, out Uri current)
+                && (wanted.Scheme == Uri.UriSchemeHttp || wanted.Scheme == Uri.UriSchemeHttps)
+                && string.Equals(wanted.GetLeftPart(UriPartial.Query), current.GetLeftPart(UriPartial.Query),
+                    StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// The mod names its first page. What was accepted up to here was
+        /// sent before any page was named, and the epoch that starts here
+        /// tells it from what follows (see unaimedBelow).
+        /// </summary>
+        private void beginFirstTarget()
+        {
+            unaimedBelow = ++targetEpoch;
         }
 
         /// <summary>
@@ -2762,24 +3652,34 @@ namespace WebOverlay
         {
             if (html == null)
                 return;
+            if (targetQueued && !startIsOwed())
+                handOverOverdueTarget();
             TargetState previous = captureTarget();
             // Same rule as Navigate: identical markup is a reload of the page
             // already showing, not a move away from it.
-            bool retargeting = previous.HandedOver
+            bool named = previous.Url != null || previous.Html != null;
+            bool retargeting = named
                 && !(previous.Url == null && string.Equals(previous.Html, html, StringComparison.Ordinal));
+            if (!named)
+                beginFirstTarget();
             pendingHtml = html;
             pendingUrl = null;
             htmlLoaded = true;
             if (webView == IntPtr.Zero)
             {
                 if (retargeting)
-                    forgetPageState();
+                    forgetBefore = ++targetEpoch;
                 return;
             }
-            pageReady = false;
-            pageLoaded = false;
-            expectInlineNavigation = true;
-            awaitingNavigationStart = true;
+            if (startIsOwed())
+            {
+                if (retargeting)
+                    queueTarget(previous);
+                return;
+            }
+            targetQueued = false;
+            haveEarlierTarget = false;
+            expectStart(true);
             if (!checkNavigationResult(WebView2Api.Method<WebView2Api.StringDelegate>(
                 webView, WebView2Api.WebView_NavigateToString)(webView, html), "LoadHtml"))
             {
@@ -3346,11 +4246,27 @@ namespace WebOverlay
 
         private void remember(string channel, string payload)
         {
-            var value = new RetainedValue { Channel = channel, Payload = payload, Epoch = targetEpoch };
+            var value = new RetainedValue
+            {
+                Channel = channel,
+                Payload = payload,
+                Epoch = targetEpoch,
+                Order = ++retainOrder,
+            };
             for (int i = 0; i < retained.Count; i++)
             {
                 if (retained[i].Channel != channel)
                     continue;
+                // Set for a page that a call still in flight is leaving: the
+                // old value goes with that page, and the new one takes its
+                // own place in the order the mod sets things up for the page
+                // it named. Reusing the slot handed the new page the old
+                // page's order (the probe's retarget-order mode).
+                if (isBeingLeft(retained[i].Epoch))
+                {
+                    retained.RemoveAt(i);
+                    break;
+                }
                 // Newest wins, but keeps its place: the order a mod set these
                 // up in is the order a fresh page should see them.
                 retained[i] = value;
@@ -3360,29 +4276,30 @@ namespace WebOverlay
         }
 
         /// <summary>
-        /// Everything that was meant for the page being left behind.
+        /// Whether something accepted in that epoch was meant for a page that
+        /// a call still in flight is leaving. Tested against the mark and not
+        /// against the newest epoch: a refused call raises the epoch for good
+        /// without any page being left.
         /// </summary>
-        private void forgetPageState()
-        {
-            clearOutbox();
-            retained.Clear();
-        }
+        private bool isBeingLeft(int epoch) => epoch < forgetBefore && epoch >= unaimedBelow;
 
         /// <summary>
-        /// The same, but only for what was accepted before the call that left
-        /// the page: what the mod sent since belongs to the page it named.
+        /// Everything that was meant for the page being left behind, which is
+        /// what was accepted before the call that left it: what the mod sent
+        /// since belongs to the page it named. What was sent before any page
+        /// was named stays too, while no page has started (see unaimedBelow).
         /// Answers to page questions stay, their generation decides. A
         /// question of the mod's dropped here is answered now, since nothing
         /// is left that would put it to a page.
         /// </summary>
         private void forgetPageStateBefore(int epoch)
         {
-            retained.RemoveAll(value => value.Epoch < epoch);
+            retained.RemoveAll(value => value.Epoch < epoch && value.Epoch >= unaimedBelow);
             var unanswered = new List<Action<string>>();
             for (int i = 0; i < outbox.Count;)
             {
                 Pending item = outbox[i];
-                if (item.Epoch >= epoch || item.Generation != 0)
+                if (item.Epoch >= epoch || item.Epoch < unaimedBelow || item.Generation != 0)
                 {
                     i++;
                     continue;
@@ -3411,16 +4328,17 @@ namespace WebOverlay
         /// remembered while the page was not ready, so those set since the
         /// call have not reached it. Epoch zero means the call was not a
         /// retarget, which leaves nothing to tell them apart by.
+        /// When the page that stays was kept after a navigation of its own
+        /// (keptOrder is the last retained value it has), the values set
+        /// since that navigation started have not reached it either.
         /// </summary>
-        private void deliverAfterRefusal(int refusedEpoch)
+        private void deliverAfterRefusal(int refusedEpoch, int keptOrder = -1)
         {
-            if (refusedEpoch != 0)
+            foreach (RetainedValue value in retained.ToArray())
             {
-                foreach (RetainedValue value in retained.ToArray())
-                {
-                    if (value.Epoch >= refusedEpoch)
-                        PostMessageToPage(ChannelProtocol.Message(value.Channel, value.Payload), null);
-                }
+                if ((refusedEpoch != 0 && value.Epoch >= refusedEpoch)
+                    || (keptOrder >= 0 && value.Order > keptOrder))
+                    PostMessageToPage(ChannelProtocol.Message(value.Channel, value.Payload), null);
             }
             flushOutbox();
         }
@@ -3557,7 +4475,10 @@ namespace WebOverlay
             // own questions from 1 again, so the answer must not reach it.
             if (generation != 0 && !isCurrentDocument(generation))
                 return;
-            if (!currentDocumentIsTarget())
+            // And it reaches that document also when it is not the mod's
+            // target: a page on another origin the mod allowed, after a
+            // redirect or a link. Everything else is for the target alone.
+            if (generation == 0 && !currentDocumentIsTarget())
             {
                 OverlayHost.LogWarning("dropped a message; the page is not the mod's target document.");
                 return;
@@ -3650,10 +4571,16 @@ namespace WebOverlay
                 // Only the newest is worth keeping: the page has not seen any
                 // of these yet, so an older one would only be a stale frame
                 // rendered before the current one.
-                for (int i = 0; i < outbox.Count; i++)
+                // From the end: two of one channel wait here when the older
+                // is for a page that a call still in flight is leaving. That
+                // one is left alone, so the newer takes its own place among
+                // what was sent for the page the mod named.
+                for (int i = outbox.Count - 1; i >= 0; i--)
                 {
                     if (outbox[i].LatestChannel != latestChannel)
                         continue;
+                    if (isBeingLeft(outbox[i].Epoch))
+                        break;
                     Pending existing = outbox[i];
                     existing.Payload = payload;
                     existing.Epoch = targetEpoch;
@@ -3706,7 +4633,9 @@ namespace WebOverlay
 
         /// <summary>
         /// Drops everything buffered, telling any waiting script caller that
-        /// no result is coming.
+        /// no result is coming. A question of the mod's among it is answered
+        /// now as well and not at its deadline: nothing is left that would
+        /// put it to a page.
         /// </summary>
         private void clearOutbox()
         {
@@ -3714,8 +4643,44 @@ namespace WebOverlay
                 return;
             var dropped = outbox.ToArray();
             outbox.Clear();
+            var unanswered = new List<Action<string>>();
             foreach (Pending item in dropped)
-                answer(item.Result, null);
+            {
+                if (item.RequestId != 0 && pendingRequests.TryGetValue(item.RequestId, out PendingRequest open))
+                {
+                    pendingRequests.Remove(item.RequestId);
+                    unanswered.Add(open.Answer);
+                }
+                else if (item.Result != null)
+                {
+                    unanswered.Add(item.Result);
+                }
+            }
+            stopRequestTimerIfIdle();
+            // Only now: a handler may call back in.
+            foreach (Action<string> reply in unanswered)
+                answer(reply, null);
+        }
+
+        /// <summary>
+        /// Posts the answers that wait for the document now showing and
+        /// leaves everything else in the outbox. For a document that is not
+        /// the mod's target, which gets nothing else.
+        /// </summary>
+        private void deliverAnswersToAsker()
+        {
+            for (int i = 0; i < outbox.Count;)
+            {
+                Pending item = outbox[i];
+                if (item.IsScript || item.Generation == 0 || !isCurrentDocument(item.Generation))
+                {
+                    i++;
+                    continue;
+                }
+                outbox.RemoveAt(i);
+                WebView2Api.Method<WebView2Api.StringDelegate>(webView, WebView2Api.WebView_PostWebMessageAsString)(
+                    webView, item.Payload);
+            }
         }
 
         private void flushOutbox()
@@ -4200,6 +5165,8 @@ namespace WebOverlay
             navigationStartingCallback?.Dispose();
             frameNavigationCallback?.Dispose();
             navigationCompletedCallback?.Dispose();
+            contentLoadingCallback?.Dispose();
+            sourceChangedCallback?.Dispose();
             newWindowCallback?.Dispose();
             permissionCallback?.Dispose();
             processFailedCallback?.Dispose();
@@ -5076,6 +6043,19 @@ namespace WebOverlay
                             followGameWindow();
                             return IntPtr.Zero;
                         }
+                        if (wParam.ToInt64() == QueueTimerId)
+                        {
+                            KillTimer(hwnd, QueueTimerId);
+                            if (closed || OverlayHost.Stopping)
+                                return IntPtr.Zero;
+                            if (targetQueued)
+                                handOverOverdueTarget();
+                            else if (awaitingNavigationStart && startIsOwed())
+                                armQueueTimer();
+                            else
+                                reconcileSilentMove(true);
+                            return IntPtr.Zero;
+                        }
                         if (wParam.ToInt64() == CursorTimerId)
                         {
                             // One-shot: stopped first, so whatever the check
@@ -5373,6 +6353,7 @@ namespace WebOverlay
         private const int MinimumHeight = 150;
         private const int TrackTimerId = 1;
         private const int CursorTimerId = 2;
+        private const int QueueTimerId = 3;
         // How long the browser must have named the same freed handle, with
         // no newer announcement, before it counts as stuck. Measured: a
         // healthy browser frees a handle a moment before it delivers the next

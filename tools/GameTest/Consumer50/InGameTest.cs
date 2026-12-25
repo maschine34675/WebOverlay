@@ -185,7 +185,8 @@ namespace WebOverlay.GameTest
                 + " sendkey <key> [overlay], variant <opacity|theme|vhost|cert|manual|default|nokeys|empty|"
                 + "userscript|userscript-listed>, variant-dispose,"
                 + " pump [on|off], devtools <overlay> <json>, screen, screenmode <w> <h> <exclusive|borderless|windowed>,"
-                + " serve, serve-stop, manualflood, earlydispose.");
+                + " serve, serve-stop, manualflood, earlydispose, redirect-answer, retarget-cold, retarget-order,"
+                + " quick-targets, variant badorigin.");
 
             // A value left in the .cfg never opens or runs anything at start.
             panelSwitch.Value = false;
@@ -866,6 +867,19 @@ namespace WebOverlay.GameTest
                 case "earlydispose":
                     return earlyDispose();
 
+                // These four use an overlay and servers of their own.
+                case "redirect-answer":
+                    return ownRun(verb, "redirect", redirectAnswer);
+
+                case "retarget-cold":
+                    return ownRun(verb, "cold", retargetCold);
+
+                case "retarget-order":
+                    return ownRun(verb, "order", retargetOrder);
+
+                case "quick-targets":
+                    return ownRun(verb, "quick", quickTargets);
+
                 case "html-large":
                     subject = loadedPanel(verb);
                     return subject == null ? null : htmlLarge(subject);
@@ -1009,6 +1023,8 @@ namespace WebOverlay.GameTest
 
                 // variant <kind>: a third panel with one option set.
                 case "variant":
+                    if (name == "badorigin")
+                        return ownRun(verb + " " + name, "badorigin", badOrigin);
                     createVariant(name);
                     return null;
 
@@ -2789,6 +2805,673 @@ namespace WebOverlay.GameTest
                 },
                 Waiting = () => "the page never reported that it sent the forged message",
             };
+        }
+
+        // ---- commands that run their rows over several frames ------------------
+
+        /// <summary>The rows of one such command, for its summary line.</summary>
+        private sealed class Rows
+        {
+            internal string Command;
+            internal string Overlay;
+            internal int Passed;
+            internal int Failed;
+        }
+
+        // One run of a command: the body is resumed once per frame until it ends,
+        // and the summary follows. A body that throws ends with the job's CMD
+        // error line and writes no summary.
+        private Func<bool> ownRun(string command, string overlay, Func<Rows, IEnumerable<int>> body)
+        {
+            if (find(overlay) != null)
+            {
+                Log.LogInfo("CMD " + command + " refused: there is an overlay '" + overlay + "' already.");
+                return null;
+            }
+            var rows = new Rows { Command = command, Overlay = overlay };
+            IEnumerator<int> frames = body(rows).GetEnumerator();
+            return () =>
+            {
+                if (frames.MoveNext())
+                    return false;
+                frames.Dispose();
+                Log.LogInfo("CHECK " + rows.Command + " SUMMARY pass=" + rows.Passed + " fail=" + rows.Failed);
+                return true;
+            };
+        }
+
+        private void row(Rows rows, string name, bool ok, string detail)
+        {
+            if (ok)
+                rows.Passed++;
+            else
+                rows.Failed++;
+            check(name, ok, "overlay=" + rows.Overlay + " " + detail);
+        }
+
+        // A small panel of the command's own that listens from the start and does
+        // not hold the game's controls.
+        private Subject ownOverlay(Rows rows, UserScript[] scripts, Action<OverlayOptions> adjust)
+        {
+            Subject subject = create(rows.Overlay, "InGame test " + rows.Overlay, InGameSurface.Screen, false, 420, 280,
+                scripts, adjust);
+            if (subject == null)
+            {
+                row(rows, rows.Command.Replace(' ', '-') + "-created", false, "cannot run: Create returned null");
+                return null;
+            }
+            subject.Capturing = true;
+            subject.Overlay.SetInput(false);
+            subject.Overlay.SetBounds(40, 40, null, null);
+            return subject;
+        }
+
+        private void disposeOwn(Subject subject)
+        {
+            if (!subject.Disposed)
+                dispose(subject);
+        }
+
+        // Frames until the condition holds, the time is over or the overlay is
+        // gone. The caller asks the condition again for its verdict.
+        private static IEnumerable<int> until(Subject subject, int milliseconds, Func<bool> condition)
+        {
+            long end = Environment.TickCount64 + milliseconds;
+            while (!condition() && !subject.Failed && !subject.Disposed && Environment.TickCount64 < end)
+                yield return 0;
+        }
+
+        // Time in which something that should not happen, or happen twice, shows.
+        private static IEnumerable<int> pause(int milliseconds)
+        {
+            long end = Environment.TickCount64 + milliseconds;
+            while (Environment.TickCount64 < end)
+                yield return 0;
+        }
+
+        private static int loads(Subject subject) => Volatile.Read(ref subject.PageLoads);
+
+        // The captured messages of a channel, in the order they arrived.
+        private static List<string> all(Subject subject, string channel)
+        {
+            var found = new List<string>();
+            lock (subject.Messages)
+            {
+                foreach (KeyValuePair<string, string> message in subject.Messages)
+                {
+                    if (message.Key == channel && message.Value != null)
+                        found.Add(message.Value);
+                }
+            }
+            return found;
+        }
+
+        private static string list(List<string> values) => values.Count == 0 ? "nothing" : clip(string.Join(", ", values));
+
+        private static string shown(string value) => value ?? "<null>";
+
+        // A loopback listener for one command. Each connection has a thread of
+        // the pool to itself, which touches nothing of the game; the paths asked
+        // for are reported through the queue of the test server. The route gives
+        // for a path the address to redirect to, or null and the page.
+        private System.Net.Sockets.TcpListener listen(Func<string, KeyValuePair<string, string>> route, out int port)
+        {
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            int ownPort = port;
+            var thread = new Thread(() =>
+            {
+                while (true)
+                {
+                    System.Net.Sockets.TcpClient client;
+                    try
+                    {
+                        client = listener.AcceptTcpClient();
+                    }
+                    catch (Exception)
+                    {
+                        return;
+                    }
+                    ThreadPool.QueueUserWorkItem(_ => answerRequest(client, ownPort, route));
+                }
+            })
+            { IsBackground = true, Name = "WebOverlay test routes" };
+            thread.Start();
+            return listener;
+        }
+
+        private void answerRequest(System.Net.Sockets.TcpClient client, int port,
+            Func<string, KeyValuePair<string, string>> route)
+        {
+            try
+            {
+                using (client)
+                {
+                    client.ReceiveTimeout = 5000;
+                    System.Net.Sockets.NetworkStream stream = client.GetStream();
+                    var buffer = new byte[4096];
+                    int read = stream.Read(buffer, 0, buffer.Length);
+                    // A connection the browser opened ahead and did not use.
+                    if (read <= 0)
+                        return;
+                    string[] parts = Encoding.ASCII.GetString(buffer, 0, read).Split(' ');
+                    string path = parts.Length > 1 ? parts[1] : "/";
+                    KeyValuePair<string, string> answer = route(path);
+                    byte[] body = Encoding.UTF8.GetBytes(answer.Value ?? "");
+                    string header = (answer.Key == null ? "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8"
+                            : "HTTP/1.1 302 Found\r\nLocation: " + answer.Key)
+                        + "\r\nContent-Length: " + body.Length.ToString(CultureInfo.InvariantCulture)
+                        + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                    byte[] headBytes = Encoding.ASCII.GetBytes(header);
+                    stream.Write(headBytes, 0, headBytes.Length);
+                    stream.Write(body, 0, body.Length);
+                    served.Enqueue("route port=" + port + " " + path);
+                }
+            }
+            catch (Exception ex)
+            {
+                served.Enqueue("route error " + ex.GetType().Name);
+            }
+        }
+
+        private static KeyValuePair<string, string> page(string html) => new KeyValuePair<string, string>(null, html);
+
+        // ---- redirect-answer ---------------------------------------------------
+
+        // What both pages of redirect-answer report: raw messages and pushes that
+        // reach them, and where they are.
+        private const string RedirectListeners =
+            "var o=window.overlay;function r(t){o.send('st.ra',t);}"
+            + "if(o){o.on('st.ra-push',function(v){r('push|'+v);});"
+            + "window.chrome.webview.addEventListener('message',function(e){var s=String(e.data);"
+            + "if(s.indexOf('st.ra-raw:')===0)r('raw|'+s);});";
+
+        private static string redirectPage(string script) =>
+            "<!doctype html><meta charset='utf-8'><title>redirect test</title>"
+            + "<body style=\"background:#171816;color:#e4e1d2\">redirect test<script>" + RedirectListeners + script
+            + "}</script>\n";
+
+        // The mod's target answers 302 to a page on a second allowed origin. That
+        // page's own requests are to be answered; nothing the mod sends on its own
+        // is to reach it.
+        private IEnumerable<int> redirectAnswer(Rows rows)
+        {
+            System.Net.Sockets.TcpListener first = null;
+            System.Net.Sockets.TcpListener second = null;
+            Subject subject = null;
+            try
+            {
+                string tag = token();
+                string asker = redirectPage("o.onRequest('st.ra-mod',function(v){r('modrequest|'+v);return 'asker';});"
+                    + "r('here|'+location.origin);"
+                    + "o.request('st.ra-ask','x',20000).then(function(v){r('ask|'+v);});"
+                    + "o.request('st.ra-later','y',20000).then(function(v){r('later|'+v);});");
+                string home = redirectPage("o.onRequest('st.ra-echo',function(v){return 'home:'+v;});"
+                    + "r('home|'+location.origin);"
+                    + "o.request('st.ra-ask','home',20000).then(function(v){r('homeask|'+v);});");
+                second = listen(path => page(asker), out int secondPort);
+                string askerOrigin = "http://127.0.0.1:" + secondPort;
+                first = listen(path => path == "/redirect"
+                    ? new KeyValuePair<string, string>(askerOrigin + "/ask", "") : page(home), out int firstPort);
+                string homeOrigin = "http://127.0.0.1:" + firstPort;
+
+                subject = ownOverlay(rows, null, options => options.AllowedOrigins = new[] { homeOrigin, askerOrigin });
+                if (subject == null)
+                    yield break;
+                IInGameOverlay overlay = subject.Overlay;
+                int handled = 0;
+                overlay.OnRequest("st.ra-ask", payload =>
+                {
+                    if (payload == "x")
+                        Interlocked.Increment(ref handled);
+                    return "value:" + payload + ":" + tag;
+                });
+                overlay.OnRequest("st.ra-later", (payload, reply) =>
+                {
+                    lock (replies)
+                        replies.Add(new PendingReply { Reply = reply, Answer = "later:" + payload + ":" + tag, Frames = 60 });
+                });
+                foreach (int frame in until(subject, 120000, () => subject.Ready))
+                    yield return frame;
+
+                navigate(subject, homeOrigin + "/redirect");
+                // Asked while the load is under way, so it waits in the outbox.
+                int earlyAnswers = 0;
+                string earlyValue = null;
+                long askedAt = Environment.TickCount64;
+                long earlyElapsed = -1;
+                overlay.Request("st.ra-mod", "early", value =>
+                {
+                    earlyValue = value;
+                    earlyElapsed = Environment.TickCount64 - askedAt;
+                    earlyAnswers++;
+                }, 30000);
+
+                Func<string, List<string>> from = kind => all(subject, "st.ra")
+                    .FindAll(v => v.StartsWith(kind + "|", StringComparison.Ordinal));
+                foreach (int frame in until(subject, 30000, () => from("here").Count > 0))
+                    yield return frame;
+                foreach (int frame in until(subject, 25000, () => from("ask").Count > 0 && from("later").Count > 0
+                    && earlyAnswers > 0))
+                    yield return frame;
+                foreach (int frame in pause(2000))
+                    yield return frame;
+
+                row(rows, "redirect-answer-other-document-showing", from("here").Count == 1
+                    && from("here")[0] == "here|" + askerOrigin && loads(subject) == 0 && !overlay.IsPageLoaded,
+                    "expected one report from " + askerOrigin + " and no PageLoaded; reports=" + list(from("here"))
+                    + " PageLoaded events=" + loads(subject) + " IsPageLoaded=" + overlay.IsPageLoaded);
+                row(rows, "redirect-answer-handler-once", Volatile.Read(ref handled) == 1,
+                    "the handler ran " + Volatile.Read(ref handled) + " times for the page's request");
+                row(rows, "redirect-answer-value", from("ask").Count == 1 && from("ask")[0] == "ask|value:x:" + tag,
+                    "the page reports " + list(from("ask")) + ", expected ask|value:x:" + tag);
+                row(rows, "redirect-answer-later-value", from("later").Count == 1
+                    && from("later")[0] == "later|later:y:" + tag, "a reply 60 frames later: the page reports "
+                    + list(from("later")) + ", expected later|later:y:" + tag);
+                row(rows, "redirect-answer-waiting-request-null", earlyAnswers == 1 && earlyValue == null
+                    && earlyElapsed < 20000 && from("here").Count > 0 && from("modrequest").Count == 0,
+                    "the mod's request made during the load (timeout 30000 ms) got " + shown(earlyValue) + " after "
+                    + earlyElapsed + " ms, answers=" + earlyAnswers + "; the page was asked "
+                    + from("modrequest").Count + " times");
+
+                // Everything the mod sends on its own, with that document loaded.
+                string late = token();
+                overlay.Post("st.ra-raw:" + late);
+                overlay.Post("st.ra-push", late);
+                overlay.Post("st.ra-push", "kept-" + late, PostOptions.Retain);
+                int scriptAnswers = 0;
+                string scriptValue = null;
+                overlay.ExecuteScript("1+1", value =>
+                {
+                    scriptValue = value;
+                    scriptAnswers++;
+                });
+                int lateAnswers = 0;
+                string lateValue = null;
+                long lateAsked = Environment.TickCount64;
+                long lateElapsed = -1;
+                overlay.Request("st.ra-mod", "late", value =>
+                {
+                    lateValue = value;
+                    lateElapsed = Environment.TickCount64 - lateAsked;
+                    lateAnswers++;
+                }, 3000);
+                foreach (int frame in until(subject, 15000, () => scriptAnswers > 0 && lateAnswers > 0))
+                    yield return frame;
+                foreach (int frame in pause(1500))
+                    yield return frame;
+
+                row(rows, "redirect-answer-push-withheld", from("push").Count == 0 && from("raw").Count == 0,
+                    "raw post, channel post and retained post: the page reports pushes=" + list(from("push"))
+                    + " raw=" + list(from("raw")));
+                row(rows, "redirect-answer-script-null", scriptAnswers == 1 && scriptValue == null,
+                    "ExecuteScript 1+1 got " + shown(scriptValue) + ", answers=" + scriptAnswers);
+                // Documented: such a request does not enter the outbox and ends at
+                // its own deadline.
+                row(rows, "redirect-answer-request-elsewhere-null", lateAnswers == 1 && lateValue == null
+                    && lateElapsed < 5000 && from("modrequest").Count == 0,
+                    "the mod's request made while that document shows (timeout 3000 ms) got " + shown(lateValue)
+                    + " after " + lateElapsed + " ms, answers=" + lateAnswers + "; the page was asked "
+                    + from("modrequest").Count + " times");
+
+                int before = loads(subject);
+                navigate(subject, homeOrigin + "/home");
+                foreach (int frame in until(subject, 30000, () => loads(subject) > before && from("home").Count > 0))
+                    yield return frame;
+                string after = token();
+                overlay.Post("st.ra-raw:" + after);
+                overlay.Post("st.ra-push", after);
+                string echo = null;
+                bool echoed = false;
+                overlay.Request("st.ra-echo", after, value =>
+                {
+                    echo = value;
+                    echoed = true;
+                }, 10000);
+                foreach (int frame in until(subject, 20000, () => echoed && from("homeask").Count > 0
+                    && from("push").Count > 0 && from("raw").Count > 0))
+                    yield return frame;
+
+                row(rows, "redirect-answer-push-control", from("push").Contains("push|" + after)
+                    && from("raw").Contains("raw|st.ra-raw:" + after),
+                    "the same listeners on the target page report pushes=" + list(from("push")) + " raw="
+                    + list(from("raw")));
+                row(rows, "redirect-answer-back-roundtrip", loads(subject) > before && echo == "home:" + after
+                    && from("homeask").Count == 1 && from("homeask")[0] == "homeask|value:home:" + tag,
+                    "after Navigate to the target: PageLoaded events=" + (loads(subject) - before) + ", the mod's request got "
+                    + shown(echo) + ", the page's request got " + list(from("homeask")));
+            }
+            finally
+            {
+                if (subject != null)
+                    disposeOwn(subject);
+                first?.Stop();
+                second?.Stop();
+            }
+        }
+
+        // ---- retarget-cold, retarget-order, quick-targets ----------------------
+
+        // A page that reports on channel st.c as tag|channel|value what reaches
+        // it, and tag|here| once. Its title is the tag.
+        private static string coldPage(string tag) =>
+            "<!doctype html><meta charset='utf-8'><title>" + tag + "</title>"
+            + "<body style=\"background:#171816;color:#e4e1d2\">page " + tag + "<script>"
+            + "var o=window.overlay,t='" + tag + "';"
+            + "if(o){['early-kept','early-plain','a-kept','a-plain','b-kept','b-plain','c-plain','c1','c2','c3']"
+            + ".forEach(function(c){o.on('st.c-'+c,function(v){o.send('st.c',t+'|'+c+'|'+v);});});"
+            + "o.onRequest('st.c-echo',function(v){return t+':'+v;});o.send('st.c',t+'|here|');}"
+            + "</script>\n";
+
+        // All calls right after Create, before the overlay can load anything.
+        private IEnumerable<int> retargetCold(Rows rows)
+        {
+            Subject subject = ownOverlay(rows, null, null);
+            if (subject == null)
+                yield break;
+            try
+            {
+                IInGameOverlay overlay = subject.Overlay;
+                int readyFrame = -1;
+                overlay.Ready += () => readyFrame = Time.frameCount;
+                string a = "A" + token(), b = "B" + token(), c = "C" + token();
+
+                overlay.Post("st.c-early-kept", "early", PostOptions.Retain);
+                overlay.Post("st.c-early-plain", "early");
+                load(subject, coldPage(a));
+                overlay.Post("st.c-a-kept", "for-a", PostOptions.Retain);
+                overlay.Post("st.c-a-plain", "for-a");
+                int scriptAnswers = 0;
+                string scriptValue = null;
+                overlay.ExecuteScript("40+2", value =>
+                {
+                    scriptValue = value;
+                    scriptAnswers++;
+                });
+                int answers = 0;
+                string answer = null;
+                int answerFrame = -1;
+                bool readyAtAnswer = false;
+                overlay.Request("st.c-echo", "for-a", value =>
+                {
+                    answer = value;
+                    answerFrame = Time.frameCount;
+                    readyAtAnswer = subject.Ready;
+                    answers++;
+                }, 30000);
+                int calledB = Time.frameCount;
+                load(subject, coldPage(b));
+                overlay.Post("st.c-b-kept", "for-b", PostOptions.Retain);
+                overlay.Post("st.c-b-plain", "for-b");
+
+                Func<string, int> got = line => countReceived(subject, "st.c", v => v == line);
+                foreach (int frame in until(subject, 120000, () => loads(subject) > 0 && answers > 0
+                    && got(b + "|b-plain|for-b") > 0))
+                    yield return frame;
+                foreach (int frame in pause(2000))
+                    yield return frame;
+
+                row(rows, "retarget-cold-was-cold", readyFrame - calledB >= 2,
+                    "Ready came " + (readyFrame < 0 ? "never" : (readyFrame - calledB) + " frames")
+                    + " after the LoadHtml(B) call, at least 2 are needed for the calls to count as made before it");
+                row(rows, "retarget-cold-b-shows", got(b + "|here|") == 1 && got(a + "|here|") == 0 && loads(subject) == 1,
+                    "B=" + b + " reported " + got(b + "|here|") + " times, A " + got(a + "|here|")
+                    + " times, PageLoaded events=" + loads(subject));
+                row(rows, "retarget-cold-b-got-early", got(b + "|early-kept|early") == 1
+                    && got(b + "|early-plain|early") == 1, "sent before any page was named: retained arrived "
+                    + got(b + "|early-kept|early") + " times, plain " + got(b + "|early-plain|early") + " times");
+                row(rows, "retarget-cold-b-got-own", got(b + "|b-kept|for-b") == 1 && got(b + "|b-plain|for-b") == 1,
+                    "sent for B: retained arrived " + got(b + "|b-kept|for-b") + " times, plain "
+                    + got(b + "|b-plain|for-b") + " times");
+                int strays = countReceived(subject, "st.c", v => v.EndsWith("|for-a", StringComparison.Ordinal));
+                row(rows, "retarget-cold-b-not-a", got(b + "|here|") == 1 && strays == 0,
+                    "messages sent for A that reached a page=" + strays + ", everything reported="
+                    + list(all(subject, "st.c")));
+                row(rows, "retarget-cold-request-a-null", answers == 1 && answer == null && !readyAtAnswer
+                    && answerFrame - calledB <= 10, "the request for A got " + shown(answer) + " "
+                    + (answerFrame < 0 ? "never" : (answerFrame - calledB) + " frames")
+                    + " after the LoadHtml(B) call, answers=" + answers + " ready by then=" + readyAtAnswer);
+                row(rows, "retarget-cold-script-a-null", scriptAnswers == 1 && scriptValue == null,
+                    "the script for A got " + shown(scriptValue) + ", answers=" + scriptAnswers);
+
+                int before = loads(subject);
+                load(subject, coldPage(c));
+                overlay.Post("st.c-c-plain", "for-c");
+                foreach (int frame in until(subject, 30000, () => loads(subject) > before && got(c + "|c-plain|for-c") > 0))
+                    yield return frame;
+                foreach (int frame in pause(1500))
+                    yield return frame;
+
+                List<string> onC = all(subject, "st.c").FindAll(v => v.StartsWith(c + "|", StringComparison.Ordinal));
+                row(rows, "retarget-cold-c-drops-b", got(b + "|b-kept|for-b") == 1 && got(c + "|here|") == 1
+                    && got(c + "|c-plain|for-c") == 1 && onC.Count == 2,
+                    "B had its retained value " + got(b + "|b-kept|for-b") + " times; page C reports " + list(onC)
+                    + ", expected only here and c-plain");
+            }
+            finally
+            {
+                disposeOwn(subject);
+            }
+        }
+
+        // Retained values set again right after LoadHtml of another page, in
+        // another order than for the page before.
+        private IEnumerable<int> retargetOrder(Rows rows)
+        {
+            Subject subject = ownOverlay(rows, null, null);
+            if (subject == null)
+                yield break;
+            try
+            {
+                IInGameOverlay overlay = subject.Overlay;
+                string a = "A" + token(), b = "B" + token();
+                Func<string, List<string>> on = tag => all(subject, "st.c")
+                    .FindAll(v => v.StartsWith(tag + "|c", StringComparison.Ordinal));
+
+                load(subject, coldPage(a));
+                foreach (int frame in until(subject, 120000, () => loads(subject) > 0))
+                    yield return frame;
+                foreach (string channel in new[] { "c1", "c2", "c3" })
+                    overlay.Post("st.c-" + channel, "for-a", PostOptions.Retain);
+                foreach (int frame in until(subject, 20000, () => on(a).Count >= 3))
+                    yield return frame;
+                row(rows, "retarget-order-ready-with-a", loads(subject) == 1 && on(a).Count == 3,
+                    "A received " + list(on(a)));
+
+                int before = loads(subject);
+                load(subject, coldPage(b));
+                foreach (string channel in new[] { "c3", "c1", "c2" })
+                    overlay.Post("st.c-" + channel, "for-b", PostOptions.Retain);
+                foreach (int frame in until(subject, 30000, () => loads(subject) > before && on(b).Count >= 3))
+                    yield return frame;
+                foreach (int frame in pause(1500))
+                    yield return frame;
+
+                List<string> onB = on(b);
+                int strays = onB.FindAll(v => !v.EndsWith("|for-b", StringComparison.Ordinal)).Count;
+                row(rows, "retarget-order-only-b", onB.Count == 3 && strays == 0,
+                    "B received " + list(onB) + ", of another page=" + strays);
+                string order = string.Join(",", onB.ConvertAll(v => v.Split('|')[1]));
+                row(rows, "retarget-order-order", order == "c3,c1,c2", "order on B=" + order + ", expected c3,c1,c2");
+            }
+            finally
+            {
+                disposeOwn(subject);
+            }
+        }
+
+        // Two and three targets named in one frame on a ready overlay, as markup
+        // and as addresses of one server. This is a measurement: each case writes
+        // its own rows.
+        private IEnumerable<int> quickTargets(Rows rows)
+        {
+            System.Net.Sockets.TcpListener listener = null;
+            Subject subject = null;
+            try
+            {
+                listener = listen(path => page(coldPage(path.Substring(path.LastIndexOf('/') + 1))), out int port);
+                subject = ownOverlay(rows, null, null);
+                if (subject == null)
+                    yield break;
+                IInGameOverlay overlay = subject.Overlay;
+                foreach (int frame in until(subject, 120000, () => subject.Ready))
+                    yield return frame;
+
+                foreach (string name in new[] { "html-2", "url-2", "html-3", "url-3" })
+                {
+                    bool url = name.StartsWith("url", StringComparison.Ordinal);
+                    int count = name.EndsWith("-3", StringComparison.Ordinal) ? 3 : 2;
+                    string prefix = "quick-targets-" + name;
+                    Action<string> show = tag =>
+                    {
+                        if (url)
+                            navigate(subject, "http://127.0.0.1:" + port + "/" + tag);
+                        else
+                            load(subject, coldPage(tag));
+                    };
+
+                    string start = "S" + token();
+                    int before = loads(subject);
+                    show(start);
+                    foreach (int frame in until(subject, 30000, () => loads(subject) > before))
+                        yield return frame;
+                    foreach (int frame in pause(1500))
+                        yield return frame;
+                    string startEcho = null;
+                    bool startEchoed = false;
+                    overlay.Request("st.c-echo", "s", value =>
+                    {
+                        startEcho = value;
+                        startEchoed = true;
+                    }, 5000);
+                    foreach (int frame in until(subject, 10000, () => startEchoed))
+                        yield return frame;
+                    row(rows, prefix + "-start", startEcho == start + ":s",
+                        "the page before the calls answered " + shown(startEcho));
+
+                    var targets = new List<string>();
+                    for (int i = 1; i <= count; i++)
+                        targets.Add("T" + i + token());
+                    string last = targets[count - 1];
+                    before = loads(subject);
+                    int calledFrame = Time.frameCount;
+                    foreach (string target in targets)
+                        show(target);
+                    foreach (int frame in until(subject, 30000, () => loads(subject) > before))
+                        yield return frame;
+                    foreach (int frame in pause(4000))
+                        yield return frame;
+                    int fired = loads(subject) - before;
+
+                    string title = null;
+                    bool titled = false;
+                    overlay.ExecuteScript("document.title", value =>
+                    {
+                        title = value;
+                        titled = true;
+                    });
+                    string echo = null;
+                    bool echoed = false;
+                    overlay.Request("st.c-echo", "q", value =>
+                    {
+                        echo = value;
+                        echoed = true;
+                    }, 8000);
+                    foreach (int frame in until(subject, 15000, () => titled && echoed))
+                        yield return frame;
+
+                    string reported = list(targets.ConvertAll(t => countReceived(subject, "st.c", v => v == t + "|here|")
+                        .ToString(CultureInfo.InvariantCulture)));
+                    string seen = "calls in frame " + calledFrame + ", title=" + shown(title) + " last target=" + last
+                        + ", 'here' per target in call order=" + reported;
+                    row(rows, prefix + "-shows-last", title == "\"" + last + "\"", seen);
+                    row(rows, prefix + "-pageloaded", fired >= 1, "PageLoaded events=" + fired);
+                    row(rows, prefix + "-roundtrip", echo == last + ":q", "the request got " + shown(echo));
+                    row(rows, prefix + "-pageloaded-once", fired == 1, "PageLoaded events=" + fired + ", expected 1");
+                }
+            }
+            finally
+            {
+                if (subject != null)
+                    disposeOwn(subject);
+                listener?.Stop();
+            }
+        }
+
+        // ---- variant badorigin -------------------------------------------------
+
+        // Keeps every line any other log source writes while it listens.
+        private sealed class LogCapture : BepInEx.Logging.ILogListener
+        {
+            internal BepInEx.Logging.ILogSource Skipped;
+            private readonly List<string> lines = new List<string>();
+
+            public BepInEx.Logging.LogLevel LogLevelFilter => BepInEx.Logging.LogLevel.All;
+
+            public void LogEvent(object sender, BepInEx.Logging.LogEventArgs eventArgs)
+            {
+                if (ReferenceEquals(eventArgs.Source, Skipped))
+                    return;
+                lock (lines)
+                    lines.Add(eventArgs.Data?.ToString() ?? "");
+            }
+
+            internal List<string> Containing(string part)
+            {
+                lock (lines)
+                    return lines.FindAll(line => line.Contains(part));
+            }
+
+            public void Dispose()
+            {
+            }
+        }
+
+        // A user script with a valid origin and then an address with a password
+        // and a token. The markers are never written by this plugin.
+        private IEnumerable<int> badOrigin(Rows rows)
+        {
+            var capture = new LogCapture { Skipped = Log };
+            Subject subject = null;
+            BepInEx.Logging.Logger.Listeners.Add(capture);
+            try
+            {
+                string password = "igtpw" + token();
+                string secretToken = "igttk" + token();
+                var script = new UserScript("window.igtBadOrigin = true;")
+                {
+                    Origins = new[]
+                    {
+                        "http://127.0.0.1:1",
+                        "https://igtuser:" + password + "@example.invalid/x?token=" + secretToken,
+                    },
+                };
+                subject = ownOverlay(rows, new[] { script }, null);
+                if (subject == null)
+                    yield break;
+                load(subject, coldPage("U" + token()));
+                foreach (int frame in until(subject, 120000, () => loads(subject) > 0))
+                    yield return frame;
+                foreach (int frame in pause(1000))
+                    yield return frame;
+
+                row(rows, "variant-badorigin-page", loads(subject) > 0,
+                    "PageLoaded events=" + loads(subject) + ", so the scripts were registered");
+                int warned = capture.Containing("user script 1: the origin at position 2").Count;
+                row(rows, "variant-badorigin-warning", warned > 0,
+                    "library log lines naming the origin at position 2=" + warned);
+                int leaked = capture.Containing(password).Count + capture.Containing(secretToken).Count
+                    + capture.Containing("igtuser").Count;
+                row(rows, "variant-badorigin-no-marker", warned > 0 && leaked == 0,
+                    "captured lines with the user name, password or token=" + leaked + ", warning captured=" + (warned > 0));
+            }
+            finally
+            {
+                BepInEx.Logging.Logger.Listeners.Remove(capture);
+                if (subject != null)
+                    disposeOwn(subject);
+            }
         }
 
         // ---- log lines ---------------------------------------------------------

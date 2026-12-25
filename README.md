@@ -182,6 +182,36 @@ public class YourPlugin : BaseUnityPlugin
 
 ### Quickstart for SPT 5.0
 
+On SPT 5.0 there are two ways to put a page on screen. Both hand you an
+`IWebOverlay`; pick by what your mod needs.
+
+| Your mod needs | Start with |
+|---|---|
+| A window the player moves and resizes, or a see-through HUD that takes clicks | A window overlay |
+| DevTools, downloads, `VirtualHosts`, `AcceptCertificates`, a checked remote `https` page, a navigation stopped before it happens, or a browser profile apart from the game's | A window overlay |
+| One code base for SPT 4.1 and 5.0 | A window overlay; keep in-game code in files only your 5.0 project compiles |
+| A panel that is part of the game's picture, also in exclusive fullscreen (seen on one machine) | An in-game overlay |
+| A HUD in the game's picture that takes no input | An in-game overlay with `Transparent = true` |
+| A page on an object in the world or inside your own interface | An in-game overlay with `InGameSurface.Detached` |
+
+What each one cannot do:
+
+- A **window overlay** cannot be shown in exclusive fullscreen, is not part of
+  the game's picture, and cannot go on an object in the world or inside your
+  own interface.
+- An **in-game overlay** does not exist on SPT 4.1. It has no window to move or
+  resize, no see-through panel and no HUD that takes clicks, offers no DevTools
+  and no downloads, fails with `VirtualHosts` or `AcceptCertificates`, does not
+  check certificates, cannot stop a navigation before it happens, shares the
+  browser profile of the game's shop and never raises `KeyPressed`.
+
+The demo plugin's keys: window overlays on **F10** (panel), **F11**
+(click-through HUD), **F8** (glass panel) and **F7** (WebGL cube); in-game
+overlays on **F6** (panel), **F5** (HUD) and **F3** (page on an object in the
+world; it needs a camera, so not in the main menu).
+
+#### The window overlay
+
 The same plugin for BepInEx 6. It compiles as pasted (the same check, run with
 `-Spt50`); this example itself was not run in the game.
 
@@ -320,6 +350,72 @@ internal sealed class YourDriver : MonoBehaviour
 ```
 <!-- quickstart50-plugin:end -->
 
+#### The in-game overlay
+
+SPT 5.0 only, since 1.16.0: the game draws the page with the browser it ships,
+without a window. Require
+`[BepInDependency("com.anvil.weboverlay", ">=1.16.0")]` instead of the line
+above. This class is a panel on a key: call `Toggle` where the plugin above
+calls its own, and `Close` from `DriverDestroy`. It compiles beside that plugin
+(the same check); it was not run in the game.
+
+<!-- quickstart50-ingame:begin -->
+```csharp
+using System;
+using UnityEngine;
+using WebOverlay;
+
+internal static class YourInGamePanel
+{
+    private static IInGameOverlay panel;
+
+    public static void Toggle(Action<string> logWarning)
+    {
+        if (panel != null)
+        {
+            panel.Toggle();
+            return;
+        }
+        if (!InGameOverlays.IsAvailable)
+        {
+            logWarning("no in-game panel; use a window overlay or your own interface");
+            return;
+        }
+
+        var created = InGameOverlays.Create("My panel", new OverlayOptions
+        {
+            Width = 720,
+            Height = 460,
+            CloseKeys = new[] { 0x1B, WebOverlayPlugin.VirtualKey(KeyCode.F10) },
+        });
+        if (created == null)
+            return;
+        created.Failed += () =>
+        {
+            logWarning("panel failed (" + created.Failure + "): " + created.FailureMessage);
+            created.Dispose();
+            if (ReferenceEquals(panel, created))
+                panel = null;
+        };
+        created.LoadHtml("<!doctype html><body style='background:#10110d;color:#d0cdbd'>"
+            + "<h1>Hello</h1></body>");
+        panel = created;
+    }
+
+    public static void Close()
+    {
+        panel?.Dispose();
+        panel = null;
+    }
+}
+```
+<!-- quickstart50-ingame:end -->
+
+A whole plugin with a window as the fallback is
+[`examples/spt50/InGamePlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/examples/spt50/InGamePlugin.cs).
+To change a mod you already have, read
+[Moving a window overlay in-game](https://github.com/maschine34675/WebOverlay/blob/main/docs/API.md#moving-a-window-overlay-in-game).
+
 ## Talking to the page, and what to know next
 
 From the page, the other direction:
@@ -339,7 +435,8 @@ game or Unity objects; to touch them, use `DispatchOnMainThread` (or
 
 Four things to know before going further:
 
-- Events arrive on the overlay's own thread by default. Queue what a handler
+- **Window overlays:** events arrive on the overlay's own thread by default
+  (an in-game overlay's arrive on the game's main thread). Queue what a handler
   learns, or set `DispatchOnMainThread = true` and touch Unity directly - the
   threading rules are at the top of
   [`docs/API.md`](https://github.com/maschine34675/WebOverlay/blob/main/docs/API.md).
@@ -408,8 +505,9 @@ pattern).
 holds the same templates for SPT 5.0 and, for that line only,
 [`InGamePlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/examples/spt50/InGamePlugin.cs)
 (a panel the game draws itself, with a window as the fallback), all compiled by
-`tools/Check-Quickstart.ps1 -Spt50`. That template is where to start for an
-in-game overlay of your own. Its panel was run in the game once, before the
+`tools/Check-Quickstart.ps1 -Spt50`, which also compiles the in-game samples of
+`docs/API.md` and the gate additions of `docs/SOFT-DEPENDENCY.md`. That
+template is where to start for an in-game overlay of your own. Its panel was run in the game once, before the
 file got its `ChannelsFailed` fallback and material restore; those, its window
 fallback and its two outlines were only compiled.
 

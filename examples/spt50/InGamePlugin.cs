@@ -41,6 +41,9 @@ public class InGamePlugin : BasePlugin
     // Set when the in-game panel failed: windows from then on.
     private bool windowOnly;
 
+    // Set when the window failed for good as well: nothing is left to try.
+    private bool noOverlay;
+
     // The plugin class is a plain object here: Unity sends it no messages, so
     // a component of its own (at the end of this file) hands them on.
     public override void Load()
@@ -62,6 +65,8 @@ public class InGamePlugin : BasePlugin
     {
         if (overlay != null)
             overlay.Toggle();
+        else if (noOverlay)
+            ReportNoOverlay("neither the in-game panel nor the window works in this session");
         else if (windowOnly || !OpenInGame())
             OpenWindow();
     }
@@ -152,25 +157,52 @@ public class InGamePlugin : BasePlugin
 
     private void OpenWindow()
     {
-        // A window is not shown in exclusive fullscreen: the library logs
-        // that and the overlay stays hidden.
+        // A window cannot be shown in exclusive fullscreen, and a handle
+        // would only stay hidden. Not latched: the player may change the mode.
+        if (!WebOverlayPlugin.IsDisplayModeSupported)
+        {
+            ReportNoOverlay("a window cannot be shown in exclusive fullscreen");
+            return;
+        }
+
         // The title shows in the window's title bar.
         var window = WebOverlays.Create("My panel - F7 or Escape closes", PanelOptions());
         if (window == null)
         {
-            Log.LogWarning("overlays are unavailable (is the WebView2 runtime installed?)");
+            ReportNoOverlay("overlays are unavailable (is the WebView2 runtime installed?)");
             return;
         }
 
+        // The last step: both handlers may call it, only the first finds the
+        // window still in use.
+        Action giveUp = () =>
+        {
+            window.Dispose();
+            if (!ReferenceEquals(overlay, window))
+                return;
+            overlay = null;
+            noOverlay = true;
+            ReportNoOverlay("the window does not work either");
+        };
         window.Failed += () =>
         {
             Log.LogWarning("window failed (" + window.Failure + "): " + window.FailureMessage);
-            window.Dispose();
-            if (ReferenceEquals(overlay, window))
-                overlay = null;
+            giveUp();
+        };
+        window.ChannelsFailed += () =>
+        {
+            Log.LogWarning("window has no page channels");
+            giveUp();
         };
 
         Use(window);
+    }
+
+    // The one place that says no overlay can be had. Put your mod's own
+    // interface here if it has one.
+    private void ReportNoOverlay(string why)
+    {
+        Log.LogWarning("My panel cannot be shown: " + why + ".");
     }
 
     // The same page and the same channels, whichever it is.

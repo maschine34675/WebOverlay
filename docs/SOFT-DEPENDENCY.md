@@ -397,12 +397,77 @@ With a hard dependency none of this is needed:
 `[BepInDependency("com.anvil.weboverlay", ">=1.16.0")]`. The gate with in-game
 overlays was not run in the game; the rules follow from the test above.
 
+To add an in-game panel to the gate of
+[`examples/spt50/WebOverlayGate.cs`](../examples/spt50/WebOverlayGate.cs), keep
+its minimum version of 1.15.0 for the window path. Add this to the class:
+
+<!-- migration50-gate-members:begin -->
+```csharp
+// Set when an in-game panel failed: windows from then on.
+private static bool windowOnly;
+
+[System.Runtime.CompilerServices.MethodImpl(
+    System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+private static object TryInGame()
+{
+    if (!WebOverlay.InGameOverlays.IsAvailable)
+        return null;
+    return WebOverlay.InGameOverlays.Create("Your panel", new WebOverlay.OverlayOptions
+    {
+        Width = 720,
+        Height = 460,
+        CloseKeys = new[] { 0x1B, WebOverlay.WebOverlayPlugin.VirtualKey(UnityEngine.KeyCode.F9) },
+    });
+}
+```
+<!-- migration50-gate-members:end -->
+
+and in `toggleCore`, after the branch that reuses the handle, put this in place
+of the statement that creates the window:
+
+<!-- migration50-gate-create:begin -->
+```csharp
+if (!windowOnly && FoundVersion >= new Version(1, 16, 0))
+{
+    handle = TryInGame() as WebOverlay.IWebOverlay;
+    if (handle != null)
+        handle.Failed += () => windowOnly = true;
+}
+if (handle == null)
+{
+    if (!WebOverlay.WebOverlayPlugin.IsDisplayModeSupported)
+    {
+        logWarning("a window cannot be shown in exclusive fullscreen; using the fallback.");
+        return false;
+    }
+    handle = WebOverlay.WebOverlays.Create("Your panel", new WebOverlay.OverlayOptions
+    {
+        Width = 720,
+        Height = 460,
+        FreeCursorWhileShown = true,
+        ClickThroughWhenUnfocused = true,
+        DispatchOnMainThread = true,
+        CloseKeys = new[] { 0x1B, WebOverlay.WebOverlayPlugin.VirtualKey(UnityEngine.KeyCode.F9) },
+    });
+}
+```
+<!-- migration50-gate-create:end -->
+
+The rest of the method stays. After a failed in-game panel the next press opens
+a window. A page that exchanges messages also needs `ChannelsFailed`. Keep the
+new types out of fields, signatures and captured locals.
+
 ### Also different on 5.0
 
 - Keep `DispatchOnMainThread = true` (or `Dispatch = EventDispatch.MainThread`
   or `Manual`). With the default, events arrive on the library's thread, which
   is not attached to the game's runtime: a handler there must not touch game or
-  Unity objects (see [API.md](API.md)).
+  Unity objects (see [API.md](API.md)). That is about window overlays; an
+  in-game overlay's events arrive on the game's main thread unless it asks for
+  `Manual`.
+- A window overlay has a browser profile apart from the game's; an in-game
+  overlay shares the game's, with the shop (see
+  [API.md](API.md#differences-to-a-window-overlay)).
 - `Log.LogWarning` replaces `Logger.LogWarning`; hand the gate
   `line => Log.LogWarning(line)`.
 - Reference `Anvil-WebOverlay.dll` with `<Private>false</Private>`, so that your

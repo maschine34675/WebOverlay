@@ -364,6 +364,160 @@ the setting in the mod's config and hand it to the page when it loads, or
 serve the page from a virtual host, where storage works - see
 [RECIPES.md](RECIPES.md#pages-with-real-files).
 
+## `IsPageLoaded` stayed false after a `Navigate` to an anchor
+
+Up to and including 1.15.0, a window overlay that was asked for the address it
+was showing with another `#` part reported "not loaded" until its next real
+navigation. The browser starts no navigation for such a move, and the library
+waited for one. Since 1.16.0 an `http` or `https` address that has a `#` part
+and up to it equals the one showing moves inside the page, with no new document.
+While the overlay reports the page loaded, nothing else changes: **no
+`PageLoaded`**, the page keeps its state and sends go on. A mod that waits for
+the event after such a call has to stop doing so. While the page you named last
+is still loading, nothing changes either: `PageLoaded` follows when it has
+loaded.
+
+Otherwise the call names a new page. What you sent and retained before the call
+is dropped, and `PageLoaded` is raised when the document is complete: from
+inside the call if it already is, or, in the last case of this list, when the
+start of the page named before arrives. That is so when:
+
+- the page you named last did not load and an earlier document is still showing
+  (for example a redirect of it that the filter refused);
+- the document showing is not your target, and the call makes it the target;
+- a start the browser owed for an earlier call is more than 5 s overdue;
+- a navigation the page started itself ended without a new document and the
+  overlay did not report the page loaded again (see
+  [the page is on screen](#ispageloaded-is-false-although-the-page-is-on-screen);
+  read from the code, not run);
+- you named another page and then, before the browser had started on it, an
+  anchor of the document still showing. That document then stays.
+
+While another navigation that has started could still replace the document,
+yours or one of the page's own, the address goes to the browser like any other.
+In the test runs the browser then ended that navigation and, where the address
+was not the one already showing, moved inside the document within 15 ms.
+`PageLoaded` is raised once, and where the address is not the one you named
+last, what you sent before the call is dropped. A document
+the library does not know (one whose load failed after it was shown, the
+browser's error page, the page of a renderer that ended) is handled by waiting
+for a navigation to start, as for any address.
+
+An in-game overlay has its own rule, under
+[Navigation](INTERNALS.md#navigation-there-is-no-veto).
+
+## The log says the browser reported no start of a navigation within 5 s
+
+A window overlay writes one of these three:
+
+> overlay 'title': the browser reported no start of a navigation within 5 s; the page the mod named since was handed over without it.
+
+> overlay 'title': the browser reported no start of a navigation within 5 s; the mod has named the document that is showing since.
+
+> overlay 'title': the browser reported no start of a navigation within 5 s; the document that is showing has the address the mod named.
+
+With the first two, `Navigate` or `LoadHtml` was called again before the browser
+had started on the page named before. The library holds the newer page back
+until that start, and it did not come. After 5 s the newer page is handed to the
+browser all the same (the first line), or, where it is an anchor of the document
+showing, the address is handed over and that document is the page again (the
+second).
+
+With the third, nothing newer was waiting: you named an address with a `#` part,
+the browser reported no start for it, and the document showing has exactly that
+address. The library stops waiting and takes that document as the page. The
+browser can move inside a document without starting anything; in the test runs
+its reports of such a move came within 15 ms, and the library then writes only a
+diagnostic line, "the browser moved inside the document that is showing for the
+page the mod named; ..." (with **Diagnostics / Log cursor state** on).
+
+If the page loads, there is nothing to do. If `IsPageLoaded` stays false, call
+`Navigate` or `LoadHtml` again. If the line repeats, report it with the log and
+the calls your mod makes. With the current code, a missing start was only
+constructed in the library's test tool; the third line in particular was
+produced only there, from a state the test set up itself.
+
+## The log says "the page did not load" twice for one address
+
+In a window overlay one failed load can be logged twice: the line says "web
+error status 0", and about a second later the same line follows with status 9,
+because the browser starts its error page for that address once more. There is
+nothing to do about the second line; look into why the address did not load.
+The address in the line is the one your mod named, also when the navigation that
+failed was one your page started itself; then look at where the page was going.
+
+A navigation your loaded page starts itself and that ends without a new document
+(an answer without content, a download the overlay does not take, a navigation
+the page stops) writes no such line since 1.16.0.
+
+## `IsPageLoaded` is false although the page is on screen
+
+Up to 1.15.0, by its code, a window overlay came to this when its page started a
+navigation that ended without a new document, a link to a file for one: it wrote
+"the page did not load" with your page's address and stayed not loaded, and what
+you sent did not arrive, until the next navigation. Since 1.16.0 the page is
+reported loaded again when such a navigation, started from a loaded page, has
+ended: a link to a file leaves the overlay loaded, and the download is blocked,
+with its warning, unless `AllowDownloads` is set (measured with `location.href`
+in the probe mode `quick-targets`, two runs; with `AllowDownloads` set not run).
+Cases that remain in a window overlay:
+
+- a `Navigate` of yours ended without a document (an answer without content, for
+  one). That is a page that did not load: the line names your address, and the
+  earlier page stays visible;
+- the filter refused a `Navigate` of yours while another of yours had started
+  and not yet shown its document. The browser ended that one as well, and only
+  the "blocked navigation to ..." line is written;
+- your page started a navigation while it was itself still loading, or before an
+  earlier one of its own had ended, and it ended without a document; or such a
+  navigation ended with another web error status than the one seen in the runs
+  (9). Read from the code, not run;
+- the document showing is on another origin than your target, after a redirect
+  or a link. It is [not your target](API.md#when-the-page-navigates-by-itself).
+
+In the first three, call `Navigate` or `LoadHtml` again.
+
+## The log says "dropped N buffered send(s); the page ended up somewhere else than the mod's target."
+
+The document showing is not your target: a redirect or a link took it to
+another origin, or it stayed there after a refused call. What was
+still waiting to be sent to it is dropped, and waiting script callbacks and
+requests of yours are answered null. An in-game overlay writes the line with its
+"overlay 'title' (owner): " in front, at most once a minute.
+
+If the page is meant to be there, name it with `Navigate`, so that it is your
+target; listing its origin in `AllowedOrigins` lets the page go there and does
+not make it the target. If it is not meant to be there, look for the redirect or
+the link. Such a document can still send your mod messages and requests, and it
+gets the answers: a document on any origin you allowed can call your request
+handlers and read what they return.
+
+## A warning names an option entry by position and does not show it
+
+An entry that cannot be parsed is not printed, because a whole address with a
+password or a token in it is the usual mistake; a host or authority that passed
+that check is still printed. Count from 1, in the order your mod lists
+the entries, empty (`null`) ones included.
+
+> user script N: the origin at position P is not scheme://host[:port] with http or https (or "null") and is ignored.
+
+The script is the N-th of `UserScripts`, the entry the P-th of its `Origins`.
+Write it as `scheme://host[:port]`. When no entry of a script is valid, a second
+line says that the script is skipped.
+
+> VirtualHosts entry P: a virtual host name must be a bare host like "yourmod.assets".
+
+> virtual host `<host>` (VirtualHosts entry P): the folder is empty or does not exist.
+
+The P-th of `VirtualHosts`. Give `Host` without a scheme or a path, and check
+that `Folder` exists on the player's machine; the path is not printed, so log it
+from your mod if you need to see it. A refused `AcceptCertificates` entry is
+named the same way, "AcceptCertificates entry N".
+
+In a window overlay a malformed shape or move request from a page is shown as
+`a text of N characters`, or quoted when it is a short word of lower-case letters
+and `-`.
+
 ## One mod's overlay stutters when another mod's works
 
 One thread serves every overlay of every mod, and a handler on the default
@@ -381,7 +535,8 @@ By design. `alert` returns at once, `confirm` returns `false` and `prompt`
 returns `null`, in a panel and in a HUD, and nothing is logged; a
 `beforeunload` handler does not hold a navigation back. Downloads are refused
 unless `AllowDownloads` is set, one warning per blocked download naming the
-URL. A page needs to ask in its own markup: see
+URL. In a window overlay a navigation of your page's own that turns into a
+blocked download leaves the page loaded. A page needs to ask in its own markup: see
 [Script dialogs](API.md#script-dialogs) and [Downloads](API.md#downloads).
 
 ## A page shows old files after the mod was updated
