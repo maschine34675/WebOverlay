@@ -716,11 +716,12 @@ namespace WebOverlay
 
             if (!processFailedSubscribed)
             {
-                processFailedSubscribed = true;
                 call("report a failed browser process", () =>
                 {
                     processFailedHandler = onBrowserProcessFailed;
                     StandaloneWebView.BrowserProcessFailed += processFailedHandler;
+                    // Only now, so that a later view tries again after a failure.
+                    processFailedSubscribed = true;
                 }, true);
             }
         }
@@ -1019,7 +1020,7 @@ namespace WebOverlay
                 string address = args?.Url;
                 string why = "error code " + (string.IsNullOrEmpty(code) ? "unknown" : code);
                 if (!string.IsNullOrEmpty(address))
-                    why += " for " + shorten(address, 200);
+                    why += " for " + LogAddress.Of(address);
                 raise("a failed load", () =>
                 {
                     if (failureReported)

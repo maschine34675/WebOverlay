@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 
 namespace WebOverlay
 {
@@ -96,6 +97,35 @@ namespace WebOverlay
                 return null;
             }
         }
+
+        /// <summary>
+        /// Whether an in-game panel that currently takes the pointer, of this
+        /// or of any other mod, covers that point of the screen. For a mod that
+        /// feeds the pointer of a detached overlay itself: a press or the wheel
+        /// at a covered point also reaches the panel. HUDs, hidden and parked
+        /// panels and panels without the pointer do not count, nor does a panel
+        /// that was just shown and has not appeared yet. Main thread only;
+        /// false on any other thread, and while the engine has not started.
+        /// </summary>
+        /// <param name="screenPoint">
+        /// In the pixels Input.mousePosition gives, origin bottom left.
+        /// </param>
+        public static bool PanelCovers(Vector2 screenPoint)
+        {
+            try
+            {
+                return InGameHost.IsMainThread && panelCovers(screenPoint);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // Not inlined: the screen class names types of the game's browser, and
+        // a failure to load them has to surface inside the caller's try.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static bool panelCovers(Vector2 screenPoint) => InGameScreen.PanelCovers(screenPoint);
 
         private static InGameOptions snapshot(InGameOptions inGame)
         {

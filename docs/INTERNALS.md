@@ -84,6 +84,206 @@ similar.
   `Superseded` over the two normal outcomes) and one parking slot per window
   for the creation gap; a newer request settles the parked one as
   superseded, so at most one ever waits.
+- **What was sent before a retarget goes, what was sent after it stays.** Every
+  accepted `Navigate` or `LoadHtml` that names another target than the one
+  handed to the browser counts up `targetEpoch`, and every outbox entry and
+  retained value carries the epoch it was accepted in. The call only marks
+  (`forgetBefore`): the page is left when the browser really starts going, and
+  the origin filter can still refuse after the browser has taken the request. At
+  the top-level `NavigationStarting` the entries of an earlier epoch go, and a
+  script or a question of the mod dropped there is answered null. Answers to
+  page questions are exempt, because the document generation decides about them.
+  A call that is not a retarget leaves the mark alone, a rejected call puts the
+  earlier mark back, and the epoch never goes back. A question of the mod is buffered
+  with generation 0, so it follows the target like a plain send, also across a
+  reload of the same page. Against 1.15.0: there the start of the new page
+  dropped everything buffered and retained, what was sent after the call
+  included, and a question was bound to the document showing when it was asked.
+- **After a refusal by the filter, the page that stays gets what waited.** When
+  the refused navigation was the mod's own retarget and the page is ready and
+  loaded, the retained values set since the refused call are sent to it and the
+  outbox is flushed (after a refused call that was not a retarget, the outbox
+  alone). Not after a top-level `about:srcdoc`, with or without a fragment: the
+  browser replaces the page all the same there (rows 297 and 321), so what was
+  handed over would be lost instead of staying buffered. In 1.15.0 what waited
+  there stayed until a later load.
+- **An answer is tied to what asked.** A request of the mod is completed only by
+  an answer that names the channel it was asked on; on another channel it stays
+  open for the right answer or its deadline. The null answer to a page question
+  on a reserved channel is bound to the document that asked, like every answer
+  to a page, because the next document numbers its questions from 1 again.
+  `PostMessageToPage` checks that binding (a generation other than 0) on the
+  direct path, where the page is ready, as the outbox flush does: an answer
+  whose document is not the one showing is not posted. It concerns that null
+  answer and the answer to a page's drag request. The check is silent: the
+  document that asked is gone, and its promise with it. No probe row covers it.
+  The page shim keeps its `on` and `onRequest` tables without a prototype, so a
+  channel named `toString` or `constructor` finds nothing until the page
+  registers it. Against 1.15.0 all of this is new: there the two answers, posted
+  to a ready page, went to whatever document was showing.
+- **A failure settles what waits.** Besides the running scripts, `fail()`
+  answers the open requests with null and clears the outbox, which answers the
+  buffered scripts, before the window is hidden and `Failed` is raised: no load
+  will flush the outbox any more. On a failed or closed window a request is
+  answered null at once (`refuseAfterFailure`), not at its deadline. A load
+  that merely failed keeps its outbox. In 1.15.0 the open requests waited for
+  their deadlines and buffered scripts for the close.
+- **Disposing and quitting are asked at the moment of delivery.** An `OnRequest`
+  handler that has not started when the handle is disposed is not called; the
+  reply is null and reaches the page only while the window is still open. A
+  handler or callback that was queued before the quit and is pumped or drained
+  after it is not run, because `Stopping` is asked there again. Both checks are
+  new against 1.15.0.
+- **Addresses in log lines are cut down.** Logs get passed around, and an
+  address can hold a password, a token or a whole document. `LogAddress.Of`
+  (`WebOverlay/LogAddress.cs`), used by both engines, reduces what a log line
+  shows of one. It is not complete; what is known and left is listed below. Its
+  principle: where a text can be read in two ways, the reading that prints
+  less is taken. In the order of the code:
+  - Null stays null. Blanks at both ends go, and tabs and line breaks are
+    removed anywhere in the text: the browser drops them before it reads an
+    address, and a line break has no place in a log line.
+  - A `data:` address prints as `a data: address`. An `about:` address is
+    printed whole.
+  - A file is recognised in three spellings: a `file:` address, a share path
+    (two leading separators of either kind, `\\`, `//` or mixed) and a drive
+    path (a character, a colon and a separator). Only the last part of its path
+    is printed, after `file:`: the folders above it name the user, and a share
+    names a computer. In a `file:` address the path ends at a query or a
+    fragment, and `%2F` and `%5C`, in either case, count as separators, however
+    often the percent sign is itself encoded (`%255C`): an escaping function
+    writes a whole path that way. Every other character stays as written. A `#`
+    that comes before any `?` and has a separator, encoded or not, anywhere
+    behind it gives `file:` alone: a Windows path put behind `file:///` as it
+    is may hold `#` in a folder name, and then neither part is surely a file
+    name. In a drive or share path `#` is a character of a name, and a `?`
+    starts a query, because no file name holds `?`; the text is cut there before
+    the last part is looked for.
+  - Two leading separators name a computer first, and so do four or more; three
+    are the root of this computer. A share that names only a computer gives
+    `file:` alone, and so does a path that ends in a separator.
+  - The device prefixes `\\?\` and `\\.\`, also written with forward slashes,
+    only say how the rest is to be read. They are skipped, with doubled
+    separators behind them and `UNC\` after that. If what follows is not a
+    drive path, its first part is a computer or a device, and a text of that
+    one part gives `file:` alone. Behind `file:` only `\\.\` is read this way:
+    there the `?` of the other starts a query, and the result is `file:` alone.
+  - Everything else needs a scheme before its first colon (a letter, then
+    letters, digits, `+`, `-` or `.`), and the runtime has to read the text as
+    an absolute address (`Uri.TryCreate`). Otherwise it is
+    `an unreadable address`.
+  - A `blob:` address shows the address behind one prefix by the same rules;
+    when a second `blob:` prefix follows it is `a blob: address`.
+  - Only for `http`, `https`, `ws`, `wss` and `ftp` is a backslash read as a
+    slash, as the browser does. For any other scheme a backslash may stand
+    inside a user name, so the host part ends only at `/`, `?` or `#`.
+  - Without `//` after the scheme, the address is named by its scheme
+    (`a javascript: address`) only for `javascript`, `mailto`, `tel`, `sms`,
+    `urn`, `view-source`, `filesystem` and the five web schemes. With any other
+    it is `an unreadable address`, because `name:secret@host` and
+    `computer:8080` have a user name or a computer in the place of the scheme.
+  - With `//`, scheme, host, port and path are shown in the spelling given,
+    without user name, password and fragment, and with a query as `?...`. Some
+    shapes are `an unreadable address` instead, because the writer may have
+    meant user information where the browser reads a host or a path. The host
+    part ends at a backslash (`http://DOMAIN\NAME:PASSWORD@host/`). An `@`
+    stands anywhere behind a host part that has user information of its own or
+    ends in a colon (`http://NAME:#PASSWORD@host/`,
+    `https://NAME:P@ss/w0rd@host/x`), because a password may hold the character
+    that ended the host part; the price is that the correct address
+    `https://user:pw@host/a/@scope/x` is not shown either. What stands behind
+    the host's last colon is not digits (`news://NAME:pa/ssword@host`), so it
+    is taken as the start of a password; a `]` counts as the end of an IPv6
+    host only when the host opens with `[`.
+  - The result is cut at 200 characters and `...`.
+
+  The original string is cut, not rebuilt, so the spelling stays the writer's.
+  Only printed text is affected: comparisons, certificate keys and origin
+  checks take the address as it is. New against 1.15.0, which printed most of
+  these whole or only cut their length. Error texts of the browser and page
+  diagnostics do not go through it.
+
+  Known and left:
+  - An `about:` address is printed whole up to the length limit, fragment
+    included, and a page chooses that text. The path of a web address and the
+    last part of a file path are printed whatever they hold, so a secret in a
+    path segment is printed. The scheme of an address with `//` is printed as
+    written.
+  - User information is what the browser reads as user information. With no
+    `@` in the host part, and digits behind its colon or no colon at all, the
+    text is printed as the browser reads it. Measured with the final code:
+    `http://MARKU:2024#MARKP@nas.example/` gave `http://MARKU:2024`,
+    `http://MARKU:2024?MARKP@nas.example/` gave `http://MARKU:2024?...`,
+    `http://MARKU#MARKP@nas.example/` gave `http://MARKU`, and
+    `http://MARKU:12/34@nas.example` came out whole. A user name is printed
+    there, and in the last a password of digits.
+  - `https://CORP/name:pw@host` is read as host and path and printed whole.
+  - A one-letter scheme followed by `:/` is read as a drive path. A text that
+    starts with two separators is always a share path.
+  - In a `file:` address only the separators are decoded: an encoded `#` or
+    `?`, and a device prefix whose `?` or `.` is itself encoded, are not read
+    through, so behind such a prefix a computer name can be printed.
+  - A page addressed as `file:///.../index.html#/route` prints `file:` alone.
+    `localhost:8080/page.html` and addresses such as `magnet:` are
+    `an unreadable address`.
+  - The runtime's answer to `Uri.TryCreate` may differ for odd text between the
+    three runtimes the library runs on: the game's Mono for the 4.1 build, .NET
+    9 in the probe and .NET 10 for the 5.0 build. Where a runtime says no, the
+    result is `an unreadable address`; where it says yes, the formatter's own
+    string code cuts the text. For the 119 inputs of the test table the answer
+    made no difference in the runs below.
+
+  What was run. The inputs live in
+  [`tools/Probe/LogFormatCases.cs`](../tools/Probe/LogFormatCases.cs), one file
+  compiled into the probe and both test plugins: 119 inputs with their expected
+  text in the rows LF1 to LF5, and 31 more in LF6 that are judged by length, by
+  exception and by the marker `MARK`, which stands for the secret parts.
+  - The probe's mode `log-format` calls the formatter by reflection outside the
+    game, on .NET 9 with the 4.1 library, with no overlay, browser or navigation
+    (rows 465-471 of [FAULT-TESTS.md](FAULT-TESTS.md)). With the final code it
+    ran once alone and once inside the fifth full pass.
+  - The entry `Format check` of the test plugin calls the formatter of the
+    loaded library on the runtime the game runs on. It ran once in the SPT 4.1
+    game and once in the SPT 5.0 game, with these last lines:
+    `format check: SUMMARY rows=5 addresses=119 differ=0 marker=0 threw=0 odd=31 bad=0 runtime=Mono 4.0.30319.42000`
+    and
+    `format check: SUMMARY rows=5 addresses=119 differ=0 marker=0 threw=0 odd=31 bad=0 runtime=10.0.16`.
+    Text outside the table was not run on the game's Mono. A rule that the
+    runtime answers first on .NET 9 has no input there that fails without it:
+    the backslash as the end of a web host part, and the web schemes in the
+    list of schemes named without `//`.
+  - Scripts outside the probe called the formatter of the 5.0 library by
+    reflection on .NET 10.0.15. The final code was given 105 inputs, once. Four
+    outputs held a marker, the four `http://MARKU...` lines above. As
+    counterproofs, once each, earlier builds of the working tree, never
+    released, were given single inputs:
+
+    | input | an earlier build printed | the final code prints |
+    |---|---|---|
+    | `C:\pages\page.html?token=a/MARKQ` | `file:MARKQ` | `file:page.html` |
+    | `//MARKSERVER/MARKFOLDER/page.html?at=12:00` | `a //MARKSERVER/MARKFOLDER/page.html?at=12: address` | `file:page.html` |
+    | `\\?\UNC\MARKSERVER` | `file:MARKSERVER` | `file:` |
+    | `file:///C:%255CUsers%255CMARKUSER%255Cpage.html` | `file:C:%255CUsers%255CMARKUSER%255Cpage.html` | `file:page.html` |
+    | `MARKUSER:MARKP@nas.example` | `a MARKUSER: address` | `an unreadable address` |
+    | `file:///C:/Users/MARKUSER#1/page.html` | `file:MARKUSER` | `file:` |
+    | `http://MARKU:/MARKP@nas.example` | `http://MARKU:/MARKP@nas.example` | `an unreadable address` |
+    | `https://user:P@MARKss/MARKw0rd@example.com/x` | `https://MARKss/MARKw0rd@example.com/x` | `an unreadable address` |
+    | `news://MARKU:pa/MARKP@nas.example` | `news://MARKU:pa/MARKP@nas.example` | `an unreadable address` |
+
+    Older counterproofs: the tenth session's 5.0 build gave `file:MARK` and
+    `file:a` for two drive paths with a `#`, and the eleventh session's build
+    printed the folders for one encoded address, the folder name for another,
+    the computer name for the four-slash form that names only a computer and the
+    query after a drive path (row 468 of [FAULT-TESTS.md](FAULT-TESTS.md)).
+- **Known limits of this bookkeeping.** When the mod names a page and at once
+  another, the log can name the newest target as not loaded although it then
+  loads, because the replaced load ends as cancelled. Seen in the probe:
+  `the page did not load (https://retarget.assets/C.html), web error status 9; 3 send(s) stay buffered for it.`
+  A request of the mod that is dropped without entering the outbox (the page
+  showing is not the target, or the outbox is full) is answered null at its
+  deadline, in both engines. The refusal of a move or resize asked by a document
+  that is not the mod's target is dropped by this engine, so the page's gesture
+  call stays open until that document goes.
 - **While the game quits, the overlay thread never makes a call that waits for
   the game's thread, and so it does not destroy its windows.** The windows are
   owned by the game window and live on the overlay thread, and an owner and its
@@ -759,7 +959,10 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   default, and under `MainThread` alike; `Manual` queues them for
   `PumpEvents`. After `Dispose` no event is raised (a window overlay still
   raises `Closed` and `VisibilityChanged` for a visible one under the default);
-  answers still owed are given once.
+  answers still owed are given once. `PumpEvents` runs only the answers that
+  waited when it began: a callback that asks again while the command queue is
+  full is answered into the same queue at once, and draining until empty would
+  then never return on the main thread, which alone empties the command queue.
 - **Nothing is awaited.** The start-up tasks of the browser and of its canvas
   component are looked at once per frame.
 - **An overlay whose frame throws 30 times in a row is failed.** The number is
@@ -773,7 +976,7 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
 | `Starting` | the view starts; then transparent background, popups, downloads and the browser's dialogs off | 90 s, then `ViewFailed` |
 | `Warming` | a first load of `about:blank` | 10 s, then on anyway |
 | `Registering` | the page scripts are registered; two frames pass | - |
-| `Proving` | `about:blank` again, waiting for the page script to report in | 2 s after the load, 10 s in all; then on without channels (`ChannelsFailed`) |
+| `Proving` | `about:blank` again, waiting for the page script to report in | 2 s after the load, 10 s in all; then on without channels (`ChannelsFailed`): no `window.overlay` and no raw bridge |
 | `Attaching` | screen overlays only: the screen item starts | 10 s, then `ViewFailed` |
 | `Ready` | the recorded target is loaded, a parked `Show` is applied or superseded, `Ready` is raised | - |
 | `Failed`, `Closed` | the end | - |
@@ -785,18 +988,35 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   does not apply them.
 - **The view keeps its own load state,** because this browser's load events
   carry no id. The same target again is a reload and keeps buffered sends and
-  retained values; another target drops both when its load starts, as in the
-  window engine. A load the browser has not started after 10 s is reported as
-  failed, with a warning that says that an address answering with a download
-  ends like this.
+  retained values; another target drops both at the call that names it, not
+  when its load starts. What the mod sends right after the call waits in the
+  same outbox, and a drop at the start would take it along. A call that is
+  rejected, and one made before `Ready`, drops nothing. A dropped script or
+  question of the mod is answered null at once. A load the browser has not
+  started after 10 s is reported as failed, with a warning that says that an
+  address answering with a download ends like this.
 - **A view disposed while it is still starting** is closed when its start-up
-  is over, after 120 s at the latest.
+  is over, after 120 s at the latest. A handle disposed before its queued
+  creation runs creates no view and starts no shop setup for it.
 - **A renderer that ends** is answered by loading the page again, twice in an
-  overlay's life; after that the overlay fails with `RendererCrashed`. The
-  first recovery attempt was run (sixth and seventh session, one run each); the
-  limit and the failure after it were not. A renderer that ends before the
-  overlay is ready is not answered by a reload: the overlay fails with
-  `RendererCrashed` at once (read from the code, not run).
+  overlay's life; after that the overlay fails with `RendererCrashed`. The limit
+  is checked right before the reload it guards. While that reload has not been
+  reported as started (`recovering`), a further report is taken as the same end:
+  it is not counted and loads nothing. No time window decides it: one end can be
+  reported for the view and for the browser's process, how far apart was not
+  measured, and a window would also take in separate ends that follow each
+  other closely. A report after the reload has started counts as a further end.
+  The flag is set after `loadTarget()` returns, from whether a start is still
+  awaited, because the browser's events arrive inline; any other load and the
+  start of a load of the view's own clear it. When the 10 s watch for a load
+  start runs out on a recovery, the overlay fails with `RendererCrashed`
+  instead of reporting a page that did not load, because the view may not load
+  anything any more. A failed browser process is handled the same way; the
+  subscription to that event is marked as made only after it succeeded, so that
+  a later view tries again. Two reloads and the failure after them were run in
+  the tenth session; a reload that does not start was not provoked. A renderer
+  that ends before the overlay is ready is not answered by a reload: the overlay
+  fails with `RendererCrashed` at once (read from the code, not run).
   Where there is no page of the mod to load (none was set, or it had been
   given up), no attempt is counted, and the warning says that none is loaded
   and to call `Navigate` or `LoadHtml`.
@@ -835,7 +1055,13 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   run on that origin, and asks for the origin to be listed in
   `AllowedOrigins` at creation. Origins listed there, pages from `LoadHtml`
   and a `Navigate` made before the scripts are registered (right after
-  `Create`) are not affected.
+  `Create`) are not affected. When the send of such a later copy fails, the
+  origin is remembered (`coreStale`) and the next `Navigate` to it tries again.
+- **Channels depend on the core script alone.** `registerBundle` reports
+  `ChannelsFailed` when `Page.enable` or the core script, which comes first, is
+  not accepted for sending; pages then have neither `window.overlay` nor the raw
+  bridge, and only `ExecuteScript` and the picture work. A user script that is
+  not accepted gets its own warning, and the start goes on.
 - **A token stands in for the sender.** A message of this browser names no
   sender. Each overlay has a random token of 32 hex digits, held in a closure
   of the core script, which puts it in front of every message; the host drops
@@ -844,7 +1070,8 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
 - **The hello names the document:** `inline`, or its origin. A document
   becomes ready on the finished load plus a hello that fits the target. A
   document whose hello names another allowed origin gets nothing, and buffered
-  sends are dropped. Another document of the target's origin that the page
+  sends are dropped, with a null answer for the scripts and questions among
+  them. Another document of the target's origin that the page
   loads by itself (a link, `location.reload()`) is accepted by its hello.
   Without a hello for 2 s, a document the view loaded itself is taken as ready
   with a warning (from an address, after a look at where the browser is); one
@@ -859,7 +1086,22 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   conversion, not JSON (measured), so the runner evaluates the script and
   hands back its JSON text. Where the page's policy forbids `eval`, the script
   is run without the wrapper (the refused attempt ran none of it), so that its
-  effects happen, the answer is null and one warning says why.
+  effects happen, the answer is null and one warning says why. The 10 s for a
+  result count from the moment the script is handed to the page; until then it
+  waits like any send (the window engine has no time limit on a script). A
+  settled script lets go of the mod's callback and of its text, because the
+  browser holds on to its own callback until it answers.
+- **A request ends with the document it was handed to.** The view notes which
+  document got it (`SentTo`), and when the next load starts, or the view closes
+  the document, those requests are answered null like the running scripts: the
+  next document does not know their ids. A start that ends in no new document
+  does that too (read from the code). Questions still in the outbox stay; they
+  are bound to no document and follow the target. An answer has to name the
+  channel that was asked.
+- **A move or resize is refused to the document that asked,** also when that is
+  not the mod's target: the refusal is posted straight to the browser, not
+  through the outbox. The page's gesture call has no timer of its own, and the
+  answer carries nothing of the mod's.
 - **User scripts** are registered one each, with the window engine's limits,
   origin and frame rules, so a syntax error stops only its own script. One
   difference: a script without `Origins` is registered as it is, so it also
@@ -874,7 +1116,9 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   orders are sent when the page scripts are registered and again every 2
   seconds, together with the download order. The setting is browser-wide: it
   also applies to the game's own browser pages (the shop) while an in-game
-  overlay exists. The channel returns no answers, so a permission name that
+  overlay exists. A send that fails does not end the loop over the list or the
+  repeat, and permissions are ordered even when the download order was not
+  accepted. The channel returns no answers, so a permission name that
   the browser does not know fails without the library being able to tell.
 - **The repeat is faster after a view was closed.** The browser drops such
   overrides when another view's channel closes (measured in the sixth
@@ -905,7 +1149,10 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   so a document that the page went to on its own and that has said no hello is
   also asked for its address after 250 ms.
 - **A move to a fragment** of the loaded address stays inside the document.
-  The very same address with its fragment is reloaded instead.
+  The very same address with its fragment is reloaded instead. A fragment move
+  on an allowed document of another origin than the target makes that document
+  the target without a load: what was kept for the old target is dropped and
+  the shut-out is lifted, since no new load would do it.
 - **`https` to another machine needs `AllowedOrigins`.** With SPT this browser
   does not check certificates (see
   [SPT's shop setup, run early](#spts-shop-setup-run-early)), so a `Navigate`
@@ -929,14 +1176,16 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   (the fourth session, one run). The call had not failed.
 - **So the browser is also told over the DevTools channel:**
   `Page.setDownloadBehavior` with `behavior: deny`. `registerBundle` sends it
-  after `Page.enable` and before the page scripts, and `keepDownloadsDenied`
+  after `Page.enable`, whether or not that send was accepted, and before the
+  page scripts, and `keepDownloadsDenied`
   sends it again, with the permission orders, every two seconds while the view
   lives (every 250 ms for 3 seconds after the engine closed a view). The
   setting belongs to the browser, not to the view; the repeat is there in case
   the browser drops it when another view's channel closes, which was measured
   for permission overrides and not for this setting. A send that fails is
-  warned about, and the repeat stops. `AllowDownloads = true` is answered with
-  a warning and changes nothing.
+  warned about and the repeat goes on, since a later one may get through; the
+  first failed repeat of a view has a warning of its own.
+  `AllowDownloads = true` is answered with a warning and changes nothing.
 - **What was seen with it** (the fifth session): five tries wrote no file. A
   link to a `data:` address, the script that had written a file in the session
   before; a link to a `blob:` address; a frame pointed at a
@@ -995,9 +1244,16 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   became the top, and `Show`, `Toggle` or `SetInput(true)` from the frame in
   which a close key closed the overlay is ignored, so that one key can be a
   mod's toggle and a close key.
-- **A detached overlay** gets its pointer from the mod, its keyboard from the
-  browser's own keyboard listener while it has input, and the click blocker so
-  that the game's interface is not clicked underneath.
+- **A detached overlay** gets its pointer from the mod and its keyboard from
+  the browser's own keyboard listener while it has input.
+- **A mod that feeds that pointer can ask what lies above.**
+  `InGameOverlays.PanelCovers(screenPoint)` says whether a panel of any mod that
+  takes the pointer covers the point, given as `Input.mousePosition` gives it,
+  so that a press or the wheel there is not passed to the detached page as well.
+  It asks `RectTransformUtility.RectangleContainsScreenPoint` with each such
+  item's own container, as a click does, so the library computes no flip or
+  scale. That `Input.mousePosition` is in the same pixels when the window has
+  another size than the picture is assumed, not measured.
 
 #### The picture on the screen
 
@@ -1016,9 +1272,13 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   transparent and no pointer target; the page stops rendering ten frames
   later, and a show after that reveals the item two frames after rendering is
   on again. Both delays are choices, not measurements.
-- **One invisible blocker** covers the screen directly below the lowest item
-  that has the pointer, so that a click beside a panel does not reach the
-  game's interface. A HUD is no pointer target and does not call for it.
+- **One invisible blocker** covers the screen, so that a click beside a panel
+  does not reach the game's interface. Every overlay with input holds it, panel
+  or detached, from the moment it takes input: a panel shown after a pause takes
+  the pointer only when it appears a few frames later, and a detached overlay
+  has no item. It lies directly below the lowest item that has the pointer, and
+  at the bottom of the canvas while none has it. A HUD is no pointer target and
+  does not call for it.
 - **Order:** `InGameOptions.Order`, within one number HUDs below panels, then
   a sequence number (`InGameHost.NextSequence`), later over earlier. An overlay
   takes it when its queued creation runs, not when its screen item is made,
@@ -1088,6 +1348,23 @@ All of it is in `WebOverlay50/InGame/`. Outside that folder,
   against the library DLL with a stand-in for SPT's type; none was provoked in
   the game. In the game the normal path ran: the Info line, and the shop opened
   with its content afterwards (the first, second, fourth and fifth session).
+
+#### Known limits of the in-game engine
+
+- **A superseded load can pass for the next one.** The browser gives no
+  navigation identity, so the start report of a load that the mod has already
+  replaced can be taken for the new load's. Whether the browser sends such a
+  report was not established.
+- **A request of the mod that is dropped without entering the outbox** (the
+  document is elsewhere, or the outbox is full) is answered null at its
+  deadline, as in the window engine.
+- **The commands let through while input is held are chosen by name.**
+  `endsSomething` in `InGameInput.cs` takes the prefixes `End`, `Finish`,
+  `Release`, `Stop` and `ReturnFrom` and the suffix `End`, except
+  `ScrollToEnd`. Compared with the game's list of 156 commands, `RestorePose`,
+  `MumbleDropdownHide` and `ExitPinLockMode` are not matched. What they do
+  cannot be read from the assembly; whether one of them is the release half of
+  a held command would have to be measured in a raid, and was not.
 
 ## What was measured in the running game
 
@@ -1789,7 +2066,8 @@ sessions with the build that carries it have their own part below. The in-game
 engine came after all of this and has its own parts at the end of this section,
 starting with [what was measured before its code was
 written](#the-in-game-engine-before-its-code-was-written). Every statement
-before those parts is about these nine sessions and about nothing beyond them.
+before those parts is about these nine sessions and about nothing beyond them,
+except where the list of what was not measured names later runs.
 
 The game was client 1.3.5.1.48982, IL2CPP on Unity 6000.5.7f1, with BepInEx
 6.0.0-be.94 on .NET 10.0.16, Direct3D11, display mode `FullScreenWindow`,
@@ -1932,6 +2210,12 @@ and whether the mouse passes through the glass panel while the game holds it.
   expected there; what happens instead was not measured.
 - Multiplayer setups of any kind.
 - Any consumer mod other than the library's own demo and test plugin.
+- The window engine's changes of 1.16.0 in this game. The probe ran most of them
+  outside the game against the 4.1 build (what it did not cover is listed after
+  the tables of [FAULT-TESTS.md](FAULT-TESTS.md)); the tenth, eleventh and
+  twelfth sessions of the in-game engine each opened and closed the window demo
+  panel once, the eleventh and twelfth also clicked its button, and none of them
+  set out to exercise them.
 
 #### The in-game engine, before its code was written
 
@@ -1999,14 +2283,18 @@ One session each, unless said otherwise.
 
 #### The in-game engine, in the running game
 
-Nine sessions on 2026-12-24 and in the first hours of 2026-12-25 on one
+Twelve sessions on 2026-12-24 and 2026-12-25 on one
 machine: SPT 5.0.0, display scaling 100 %, one monitor, with the library's own
-test plugin ([tools/GameTest](../tools/GameTest/README.md)) and no other
-in-game overlay mod. The first five ran in borderless fullscreen at
+test plugin ([tools/GameTest](../tools/GameTest/README.md)). Other mods were
+loaded in some sessions; none of their overlays or interfaces was opened or
+used. The first five ran in borderless fullscreen at
 1920 x 1080; the sixth, seventh and eighth also in exclusive fullscreen; the
-ninth in borderless again. Besides SPT's own plugins and the library's,
-fourteen other plugins were loaded in the ninth session and three in the
-seventh and eighth, read from their logs; of these only the test bridge, which
+ninth in borderless again; in the tenth, eleventh and twelfth the test plugin logged
+borderless fullscreen at start (`fullscreen mode FullScreenWindow`) and the
+mode was not changed.
+Besides SPT's own plugins and the library's, fourteen other plugins were loaded
+in the ninth, tenth, eleventh and twelfth sessions and three in the seventh and eighth, read from
+their logs; of these only the test bridge, which
 drives the sessions, was used. Each line below is one run unless said
 otherwise.
 
@@ -2037,7 +2325,20 @@ Which build ran when:
   documentation comment (`InGameOverlays.cs`) and in one added warning, for
   the case that no shop assembly of SPT is loaded (`InGameHost.cs`), a branch
   no run reached. The test plugin differs in the entry `Create HUD in Load`.
-  The code of 1.16.0 is that of d683867: what followed changed documents only.
+  Up to 69818d7, what followed d683867 changed documents only.
+- The tenth ran the library, the test plugin and the demo built from 69818d7
+  with the changes made after it, not committed at that time. Its second start
+  ran a second demo build, with another placement of the demo's screen.
+- The eleventh, a short control run, ran the library, the test plugin and the
+  demo built from 69818d7 with the changes made after it up to the third round,
+  not committed at that time. The tenth ran the build from before the third round
+  of changes, the eleventh the code of the third round. The eleventh session's
+  library build differs from the committed code in the address formatter only,
+  and nothing in that session printed a file path through the formatter.
+- The twelfth ran the library, the test plugin and the demo built from the code
+  as it was committed afterwards. The one session of the 4.1 build in the SPT
+  4.1 game is not in this list or in the table below; its files and their hashes
+  are in its own record, after that of the twelfth session.
 - A library hash depends on the commit it was built from, so a build from a
   later commit that changes documents only has another hash for the same code.
 
@@ -2053,6 +2354,9 @@ profile:
 | seventh, second part | `8597750451c769ae9318` | `5ad84c990c302cda9f6f` | 619f686 plus both sets of changes, uncommitted |
 | eighth | `1d6bdc9e900579ed01a7` | `e90aafdbdc706fb39715` | 661949d |
 | ninth | `260b962daa6bfc805836` | `be4bd033f38c07c0154e` | d683867; the second start ran the template built as a plugin (`bfdb00b97df3010f4151`) in place of the test plugin |
+| tenth | `fe89652360258e673337` | `4954601afd841bb58630` | 69818d7 plus the changes made after it, uncommitted; the demo was `2a21559d639c0d43daa2` in the first start and `a36e162fd1e51da74371` in the second |
+| eleventh | `0043cea6b665ac2d5765` | `b408d2f7bd7b76d7a4d2` | 69818d7 plus the changes made after it up to the third round, uncommitted; the demo was `9099162a9b72ef435631` |
+| twelfth | `03a1c8c80f23a7b6011f` | `77f8ee1db1b1aeb5c542` | the committed code (69818d7 plus the changes made after it), uncommitted at that time; the demo was `5624fc7da379b9c9f141` |
 
 **First session** (main menu and one Factory raid):
 
@@ -2387,6 +2691,174 @@ that the orders, the repeat or that rule address are marked):
 - The library logged no warning in either start, and neither log holds an
   error line.
 
+**Tenth session** (2026-12-25, SPT 5.0.0, main menu and hideout, picture
+1920 x 1080 as the self test logged it, two game starts; no raid):
+
+- 22 plugins were loaded: SPT's four, the library with its demo and its two test
+  plugins (one DLL), and fourteen others, of which only the test bridge was
+  used. The library hash is the one the test plugin logged at start.
+- Self test, first start: 38 of 38 checks on a panel, 33 of 33 on a HUD and
+  33 of 33 on a detached overlay. Among them were the 15 checks new in this
+  build: request-right-after-reload, sent-request-answered-on-reload,
+  request-after-replaced-document, the four prototype-name checks,
+  retarget-keeps-what-follows, retarget-answers-unsent-request,
+  test-page-restored, and on the panel also panel-blocker-on-show,
+  panel-blocker-after-hide, panel-covers-point, panel-covers-after-hide and
+  panel-restored.
+- On the panel, a request made right after a reload was answered after 15 ms
+  (deadline 15 s). A request the replaced document had received got null 16 ms
+  after the reload (deadline 20 s). Requests on `toString`, `constructor` and
+  `__proto__` without a responder answered null after 16 ms. The request
+  buffered for a skipped page got null after 0 ms.
+- The blocker was there inside the `InputChanged(true)` handler in the frame of
+  `Show` and gone after `Hide`. `PanelCovers` at a panel of 600 x 400 at
+  100,100 was true at the centre and 3 px inside each edge, false 3 px outside
+  each edge, and false at the centre after `Hide`.
+- `manualflood`: 1 of 1. After 1,024 posts in one frame, a callback that asks
+  again on null ran 0 times before `PumpEvents` and once after one
+  `PumpEvents`. The library logged its one warning about 1,024 waiting
+  commands.
+- `earlydispose`: 2 of 2. The callback of `Show` answered `Disposed` once after
+  2 frames, and by reflection no browser had been created. Other overlays had
+  been created in that process before, so the shop setup was already done: that
+  none starts for such a handle in a fresh process was not observed.
+- The panel's renderer was ended three times with the DevTools message
+  `Page.crash`, about 5 s and 2.7 s apart. The first time the library logged
+  `loading the page again (attempt 1), because the page's process ended (Crashed).`
+  and `PageLoaded` came 50 ms later; the second time the same with attempt 2
+  and `PageLoaded` 50 ms later; the third time
+  `the overlay is dead, because the page's process ended (Crashed) and this keeps happening; dispose it and create a new one.`
+  with `Failed` (`RendererCrashed`), `Closed`, `InputChanged(false)` and
+  `VisibilityChanged(false)` in the same frame. There was one warning per end,
+  and no second report was counted. The HUD and the detached overlay kept
+  reporting frames throughout.
+- Demo, main menu: F6 showed the in-game panel and the mod's value arrived
+  ("120 fps"); a click on "Ask the game" brought `the game says 120 fps` into
+  the page; a click on "Send to game" logged
+  `The in-game panel said on 'button': pressed`; F6 closed it. F5 showed the
+  HUD, a caption at the top and a frames-per-second card at the bottom left,
+  and the game's menu stayed usable under it. F3 logged the no-main-camera line
+  and created nothing.
+- The game's shop, opened from the hideout with the demo HUD shown, showed its
+  category list and offers with the HUD drawn over it. F6 then showed the demo
+  panel over the shop, and F6 closed it.
+- F3 in the hideout's overview, first demo build: no screen was to be seen. That
+  build placed the quad level with the camera, the overview camera looks down
+  steeply, and the quad stood outside the picture. The demo was changed to place
+  it along the view and to log a line, and the second start ran that.
+- Library log lines of the first start, in full: the ready line, the shop setup
+  Info line, the flood warning and the three renderer warnings. No other
+  warning or error from the library.
+- Second start, F3 in the hideout's overview: the screen stood in the middle of
+  the picture, turned to the camera, showing the page with a moving bar and a
+  frames-per-second value that changed (227, then other values); the hideout's
+  own icons were drawn over it. The Info line was logged.
+- After the hideout was entered in first person, the screen placed from the
+  overview was not in the picture, as it stays where it was put. F3 removed it
+  (logged) and F3 again placed a new one upright in front of the camera (203
+  and 205 fps on two screenshots 18 s apart). F10 then showed the window demo
+  panel in front of it, a window overlay and an in-game overlay of the same
+  plugin at the same time; F10 closed it and F3 removed the screen.
+- Library log lines of the second start: the ready line, the shop setup Info
+  line and, when the window demo panel was opened,
+  `using WebView2 runtime 159.0.4402.78.` No warning or error from the library
+  or the demo.
+- Both starts were ended with a quit request through the test bridge, after
+  which the game process was gone.
+
+**Eleventh session** (2026-12-25 from 12:07 to 12:09, SPT 5.0.0, the game's
+runtime logged as .NET 10.0.16, Direct3D 11, picture 1920 x 1080, borderless
+fullscreen as the test plugin logged it, one game start, main menu only; no
+raid, no hideout):
+
+- A short control run of the code of the third round of changes, on the same
+  machine as before. The committed code differs from it only in the address
+  formatter, changed afterwards. The screen
+  mode was not changed. The same 22 plugins loaded as in the tenth session, fourteen
+  of them others, of which only the test bridge was used. The library, 335,360
+  bytes, is the one whose hash the test plugin logged at start.
+- `selftest panel`: 38 of 38 checks passed. `selftest hud`: 33 of 33.
+  `selftest detached`: 33 of 33.
+- The demo's in-game panel (F6) appeared in the main menu and showed the value
+  the mod posts ("120 fps"); a click on "Ask the game" brought
+  `the game says 120 fps` into the page; F6 closed it.
+- The demo's window panel (F10) appeared ("Hello from HTML", "fps:120"); a click
+  on "Send to game" logged `The page said: button one`; F10 closed it. This is
+  the window engine in the game, its own files as committed: one message from the
+  page to the mod and the mod's posts to the page.
+- Library log lines of the whole start: the ready line, the shop setup Info
+  line, and `using WebView2 runtime 159.0.4402.78.` when the window panel was
+  opened. No warning and no error from the library, its test plugins or its
+  demo.
+- The game ended on a quit request through the test bridge; the log ends with
+  the test plugin's `OnDestroy` lines and the process was gone. No screenshot
+  was kept.
+- Not run in this session: everything else. In particular nothing of the third
+  round's own changes is exercised by it (no drag, no question on a reserved
+  channel, no log line with a file path), and the later changes to the address
+  formatter came after it; it shows that the code of the third round loads and that the self
+  tests and the two demo panels behave as in the tenth session.
+
+**Twelfth session** (2026-12-25 from 13:08 to 13:12, SPT 5.0.0, one game
+start, main menu only; no raid). The test plugin logged the runtime line
+`runtime: .NET 10.0.16; unity 6000.5.7f1; graphics Direct3D11; fullscreen mode FullScreenWindow; main thread 2; apartment STA`:
+
+- The committed code. The same 22 plugins loaded as in the eleventh session.
+  The library was 337,408 bytes, the test plugin 220,672 bytes.
+- The test plugin's `Format check`, once:
+  `format check: SUMMARY rows=5 addresses=119 differ=0 marker=0 threw=0 odd=31 bad=0 runtime=10.0.16`.
+- The self test, once per overlay kind:
+  `CHECK selftest SUMMARY passed=38 failed=0 overlay=panel`,
+  `CHECK selftest SUMMARY passed=33 failed=0 overlay=hud` and
+  `CHECK selftest SUMMARY passed=33 failed=0 overlay=detached`.
+- The demo's in-game panel was opened with its key, both buttons were clicked
+  with the mouse (`The in-game panel said on 'button': pressed`; the page showed
+  `the game says 120 fps`), and the key closed it. The window panel was opened,
+  its button clicked (`The page said: button one`), and closed.
+- No line of level Warning, Error or Fatal that names the library, and no line
+  of level Error or Fatal from any source.
+- An ordinary quit was asked through the test bridge; the game process was gone
+  within the five seconds the wait asked for.
+- Not done: a raid, the HUD and the screen in the world of the demo, exclusive
+  fullscreen, a provoked renderer end.
+
+**The one session of the SPT 4.1 build in the SPT 4.1 game.** This one is not a
+session of the in-game engine. It is the first and only run of the 1.16.0 build
+for SPT 4.1 in the SPT 4.1 game (2026-12-25 from 13:15 to 13:18, SPT 4.1.7, one game start, main menu only; no raid, about three
+minutes). The game installation held 54 plugin files, several of them mods that
+use the library.
+
+- Files: library `Anvil-WebOverlay.dll` 188,416 bytes, SHA-256
+  `0245afe1a1c936219e8c8454a012a442ca7624982b43401f52fbfa434ee90fbe`; test
+  plugin 64,512 bytes, SHA-256
+  `add030cbaf542e31f59db59cf8a9cadefb08d76379efb54511cfb80d1cb5338b`; the
+  demo's SHA-256 starts `825977521accf45244ec`.
+- The library logged `Anvil-WebOverlay 1.16.0 ready.`
+- `Format check`, once, on the game's Mono:
+  `format check: SUMMARY rows=5 addresses=119 differ=0 marker=0 threw=0 odd=31 bad=0 runtime=Mono 4.0.30319.42000`.
+- The test plugin's `Panel` and `Hud` were switched on, both logged
+  `VisibilityChanged: visible`, a screenshot showed both, and `Report` gave
+  `report: library 1.16.0.0 (product 1.16.0); 'GameTest panel' visible=True pageLoaded=True transparency=None; 'GameTest hud' visible=True pageLoaded=True transparency=Composition; 'GameTest cursor' not created; OverlayHost.Stopping reads False`.
+  Both were switched off again and logged `VisibilityChanged: hidden`.
+- The demo (its keys were set for the session, the stored configuration of that
+  installation has them cleared): the window panel was opened, its button
+  clicked (`The page said: button one`), and closed with its key while the panel
+  had the keyboard. The HUD was shown and hidden with its key. The glass panel
+  was shown, `Ask the game` answered on the page with `the game says 60 fps`, and
+  `Send to game` logged `The glass panel said on 'button': one`.
+- Another installed mod that uses the library opened its own window panel with
+  this build, and the panel drew its content (seen in a screenshot). That was not
+  planned: one of the demo's keys is also that mod's key.
+- No line of level Warning, Error or Fatal that names the library.
+- An ordinary quit was asked through the test bridge while the glass panel and
+  that other mod's panel were shown. The test plugin logged
+  `quit order: Application.wantsToQuit` at 13:18:27.585 and
+  `disposing 2 overlays at OnDestroy` at 13:18:28.185; the log ends at
+  13:18:29.084, and the process was gone.
+- Not done in the SPT 4.1 game: a raid, the cube of the demo, the forced
+  click-through key, the cursor HUD, `Dispose at`, `Dispose and quit`,
+  `Stall overlay thread ms`, exclusive fullscreen, any of the fault cases.
+
 **The error paths of the shop setup, in a console harness** against the library
 DLL, each case its own process, with a stand-in for SPT's type (the build of the
 fourth session; this code was the same in the fifth). No shop assembly, or the
@@ -2430,14 +2902,30 @@ Frame times in the Factory raid, windows of 5 s:
   resolution change beyond what the sixth session saw.
 - A camera request on a machine with a camera; ambient-light-sensor.
 - A purchase, a download or any page of the game's shop beyond its category
-  lists while the download and permission orders are in force (the category
-  lists worked, the eighth session), and opening the shop while already in
-  exclusive fullscreen (it was opened in borderless and the mode switched
-  then).
+  lists and offers while the download and permission orders are in force (the
+  category lists worked, the eighth session; the category list and offers showed,
+  the tenth), and opening the shop while already in exclusive fullscreen (it was
+  opened in borderless and the mode switched then).
 - Other mods that draw their own interface, and multiplayer setups of any
   kind.
 - A lock on the game's controls that cannot be taken, and AltGr with close
   keys.
+- A real click or wheel over a panel that covers a detached overlay (the test
+  plugin's pointer feed is gated on `PanelCovers`, but no real pointer input
+  was sent to it), and `PanelCovers` with a picture size that differs from the
+  window's.
+- A reload after a renderer end that does not start, and a failed subscription
+  to the event for a failed browser process.
+- The browser refusing the page scripts, a user script or the page script for a
+  new origin, and refused download or permission orders.
+- The drag refusal reaching a document that is not the target, and a
+  fragment-only `Navigate` onto a document of another origin.
+- A `Dispose` during the reveal frames of a panel, and the shortened addresses
+  in the warnings of this engine.
+- The template's material restore and its `ChannelsFailed` fallback (compiled
+  only).
+- The demo's in-game overlays in exclusive fullscreen and in a raid, its
+  `ChannelsFailed` and `Failed` handlers, and its screen across a scene change.
 - Whether the browser drops the download setting when another view's channel
   closes, and the exact moment at which it drops permission overrides (that it
   does was measured, and the repeat covered it in one run).
@@ -2454,6 +2942,33 @@ no release. A slot number read off a header is a guess until something observabl
 changes because of it. `tools/Audit-SoftDependency.ps1` is the same idea
 pointed at consumers: the soft-dependency rules are mechanical, so the build
 enforces them.
+
+The pass for 1.16.0 ran on 2026-12-25 on the development machine, outside the
+game, with WebView2 runtime 159.0.4402.78 against the 4.1 library built from
+the final code, one mode at a time, each mode once: 44 modes, each with exit
+code 0, 453 PASS lines, no FAIL and no SKIP. It was the fifth full pass of that
+day; the first (43 modes, 446 PASS lines) and the second to fourth (44 modes,
+453 PASS lines each) ran before later changes to the library, also with no FAIL
+and no SKIP. Two more passes were stopped by hand, after 13 and after 12 modes,
+because the address formatter changed again; no row of them had failed, and they
+are not counted.
+Eight of the modes are new
+(`tools/Probe/Round23.cs`, 50 rows) and 36 are existing ones run as a
+regression pass (403 PASS lines); modes that send real input were not run. As a
+counterproof the first seven new modes were run once against the library
+packaged from 69818d7: 36 of their 43 rows fail there, and the 7 that pass are
+setup, precondition or guard rows. The counterproof was run before the last
+changes of the pass and not repeated. The eighth new mode, `log-format`, was not
+run against that library, which has no formatter. Its counterproofs are two
+script calls outside the probe, once each. One called the formatter of the tenth
+session's 5.0 build with the two drive paths of row 468 that carry a `#`: they
+gave `file:MARK` and `file:a`. The other called the eleventh session's 5.0 build
+with encoded separators, the four-slash form and a query after a drive path,
+and it printed more than the last part of the path. Later script calls gave the
+final code 105 inputs and earlier builds of the working tree single inputs; they
+are under [how it works](#how-it-works-and-why-it-looks-like-this), at the
+address formatter. See [FAULT-TESTS.md](FAULT-TESTS.md) for what the probe
+measures.
 
 ## Review history
 

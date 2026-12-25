@@ -112,7 +112,7 @@ $readme = $readme.Replace('https://raw.githubusercontent.com/maschine34675/WebOv
 
 # The demo ships as its own zip: it is a try-it-out plugin plus reference
 # source, not something every player should install.
-function Get-DemoReadme([string] $line, [string] $sourceNote) {
+function Get-DemoReadme([string] $line, [string] $sourceNote, [string] $inGameNote = '') {
     return @"
 Anvil-WebOverlay demo plugin, the build for SPT $line.
 
@@ -122,7 +122,7 @@ HUD, F8 an interactive glass panel, F7 a Three.js WebGL cube following the
 player camera. The glass panel (1.13.0) has an image cursor on its buttons, lets
 the mouse through to the game while the game holds it, and F9 forces that
 click-through and releases it again.
-$sourceNote
+$inGameNote$sourceNote
 cube.html is the Three.js page (the DLL embeds it together with three.min.js,
 which is Three.js r149 under the MIT license in three-LICENSE.txt).
 "@
@@ -186,8 +186,9 @@ if ($package50) {
         "WebOverlay.Demo50\bin\$Configuration\Anvil-WebOverlayDemo.dll",
         'WebOverlay.Demo\DemoPlugin.cs',
         'WebOverlay.Demo50\DemoDriver.cs',
+        'WebOverlay.Demo50\DemoInGame.cs',
         'WebOverlay.Demo\web\cube.html',
         'WebOverlay.Demo\web\three-LICENSE.txt',
         'LICENSE'
-    ) @{ 'README.txt' = (Get-DemoReadme '5.0' "DemoPlugin.cs, with DemoDriver.cs for what only SPT 5.0 needs, is the`nreference source for using the library from a mod;") }
+    ) @{ 'README.txt' = (Get-DemoReadme '5.0' "DemoPlugin.cs, with DemoDriver.cs and DemoInGame.cs for what only SPT 5.0 has,`nis the reference source for using the library from a mod;" "The three after that are in-game overlays (1.16.0), drawn by the game itself and`nso also shown in exclusive fullscreen: F6 a panel that takes keyboard and mouse`nwhile it is shown, F5 a HUD, F3 a page on an object in the world in front of`nthe camera. F3 needs the game's main camera, which the main menu does not have.`n") }
 }

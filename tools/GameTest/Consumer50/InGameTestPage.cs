@@ -259,6 +259,34 @@ setInterval(function () {
   });
   o.onRequest('st.ask', function (v) { return 'answer:' + v; });
   o.onRequest('st.never', function () { return new Promise(function () { }); });
+  o.onRequest('st.hold', function (v) { o.send('st.held', v); return new Promise(function () { }); });
+  // Channel names that a plain object has members for.
+  var namesOn = false, ownToString = false, errors = [];
+  window.addEventListener('error', function (e) { errors.push(String(e.message)); });
+  o.on('st.names-on', function (tag) {
+    var threw = [];
+    if (ownToString) { o.onRequest('toString', null); ownToString = false; }
+    if (!namesOn) ['constructor', 'toString', '__proto__'].forEach(function (name) {
+      try {
+        var removed = function () { o.send('st.names-got', 'off-failed|' + name); };
+        o.on(name, removed);
+        o.off(name, removed);
+        o.on(name, function (v) { o.send('st.names-got', name + '|' + v); });
+      } catch (x) { threw.push(name + ' ' + x); }
+    });
+    namesOn = threw.length === 0;
+    o.send('st.names-ready', tag + '|' + (threw.join('; ') || 'ok'));
+  });
+  o.on('st.errors-mark', function () { errors = []; });
+  o.on('st.errors-report', function (tag) {
+    setTimeout(function () {
+      o.send('st.errors', tag + '|' + errors.length + '|' + errors.slice(0, 3).join('; '));
+    }, 200);
+  });
+  o.on('st.names-respond', function () {
+    ownToString = true;
+    o.onRequest('toString', function (v) { return 'own:' + v; });
+  });
   o.on('st.go-request', function (v) {
     var parts = v.split('|');
     o.request(parts[0], parts[1], 8000).then(function (answer) { o.send('st.got', parts[1] + '|' + answer); });

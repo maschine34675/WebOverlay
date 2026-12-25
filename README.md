@@ -376,10 +376,20 @@ click-through with `SetClickThrough` and releases it again. Its
 source, [`WebOverlay.Demo/DemoPlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo/DemoPlugin.cs),
 is the reference consumer - every pattern in it is there because something
 needed it. The SPT 5.0 demo is built from the same source, plus
-[`WebOverlay.Demo50/DemoDriver.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo50/DemoDriver.cs);
-on 5.0 one session showed three of its four overlays in the main menu and all
-four in a raid; the image cursor and the mouse passing through were not checked
-there.
+[`WebOverlay.Demo50/DemoDriver.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo50/DemoDriver.cs)
+and `DemoInGame.cs`; on 5.0 one session showed three of its four window overlays
+in the main menu and all four in a raid; the image cursor and the mouse passing
+through were not checked there.
+
+On SPT 5.0 the demo also shows three in-game overlays, drawn by the game itself:
+**F6** a panel that takes keyboard and mouse while it is shown (F6 or Escape
+closes it), **F5** a transparent HUD that never takes input, and **F3** a page on
+an object in the world, placed in front of the camera and left there until F3 is
+pressed again. F3 needs a camera, so it does not work in the main menu. Read
+[`WebOverlay.Demo50/DemoInGame.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo50/DemoInGame.cs)
+beside the in-game template below. The panel and the HUD were run in the main
+menu and over the game's shop, the object page in the hideout; none of the three
+was run in a raid or in exclusive fullscreen.
 
 ## Templates
 
@@ -398,9 +408,10 @@ pattern).
 holds the same templates for SPT 5.0 and, for that line only,
 [`InGamePlugin.cs`](https://github.com/maschine34675/WebOverlay/blob/main/examples/spt50/InGamePlugin.cs)
 (a panel the game draws itself, with a window as the fallback), all compiled by
-`tools/Check-Quickstart.ps1 -Spt50`. The demo shows no in-game overlay; that
-template is where to start for one. Its panel was run in the game once; its
-window fallback and its two outlines were only compiled.
+`tools/Check-Quickstart.ps1 -Spt50`. That template is where to start for an
+in-game overlay of your own. Its panel was run in the game once, before the
+file got its `ChannelsFailed` fallback and material restore; those, its window
+fallback and its two outlines were only compiled.
 
 ## Used by
 

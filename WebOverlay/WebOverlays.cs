@@ -1271,13 +1271,15 @@ namespace WebOverlay
         /// Runs JavaScript and hands back what it evaluated to, as the JSON the
         /// browser produced ("42", "\"text\"", "null" for no value). The
         /// callback is answered exactly once - with null when the script could
-        /// not run at all: no page, a page that is no longer the mod's target,
-        /// a renderer that crashed under it, an overlay that closed, or a
-        /// script the browser rejected. So a caller waiting for a value is
-        /// never left waiting forever - the answer arrives even after the
-        /// handle was disposed. The one exception is the game shutting down,
-        /// where the library delivers nothing at all rather than wake a
-        /// fallback on the way out.
+        /// not run at all: a page that is no longer the mod's target, a
+        /// renderer that crashed under it, an overlay that failed or closed, a
+        /// script the browser rejected, or one dropped before it reached a
+        /// page. While the mod's page is not there yet, the script waits for
+        /// it like any send, and that wait has no time limit of its own: the
+        /// callback is answered once the script has run, was dropped, or the
+        /// overlay failed or was closed - even after the handle was disposed.
+        /// The one exception is the game shutting down, where the library
+        /// delivers nothing at all rather than wake a fallback on the way out.
         ///
         /// Threading follows the events: the overlay thread, the game's main
         /// thread with <see cref="EventDispatch.MainThread"/>, or your own
@@ -1518,13 +1520,20 @@ namespace WebOverlay
                     reply(null);
                     return;
                 }
-                // Like a script result, this is a promise to one caller - it
-                // is delivered even if the consumer has since disposed, and
-                // the page is answered whatever the handler does. `reply` is
-                // once-only, so a handler that answered and then threw is
-                // still fine.
+                // The page is owed an answer whatever happens to the handler,
+                // so this takes the road of a script result, which disposing
+                // does not cut off. The mod's handler is another matter: one
+                // that has not started when the handle is disposed is not
+                // called, and the reply is null, which reaches the page only
+                // while the window is still open. `reply` is once-only, so a
+                // handler that answered and then threw is still fine.
                 raiseResult(() =>
                 {
+                    if (disposed != 0)
+                    {
+                        reply(null);
+                        return;
+                    }
                     try
                     {
                         handler(payload, reply);
@@ -1761,6 +1770,10 @@ namespace WebOverlay
 
         private static void invokeIsolated(Action handler)
         {
+            // Asked at the moment of delivery: something queued before the
+            // game began to shut down may be pumped or drained only after.
+            if (OverlayHost.Stopping)
+                return;
             try
             {
                 handler();

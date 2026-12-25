@@ -88,7 +88,9 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `shape-early`, `start-hidden`, `hud-clickthrough`, `hud-clickthrough-real`,
 `channels-shim`, `user-scripts`, `cert-accept`, `cert-iframe`, `frame-blank`,
 `page-refused`, `page-replaced`, `hud-handback`, `script-dialogs`,
-`page-facts`, `shutdown-owner-blocked`, `cursor-churn`, `cursor-churn-real`.
+`page-facts`, `shutdown-owner-blocked`, `cursor-churn`, `cursor-churn-real`,
+`channel-names`, `retarget`, `answer-channel`, `failed-settle`,
+`dispose-quiet`, `shutdown-queued`, `log-addresses`, `log-format`.
 Running the program with no mode, or with `normal`, takes the normal path:
 create, load, render, message back. A name that is not a mode prints `FAIL
 unknown mode` and exits 2, so a typo cannot end green. `cube` finds the
@@ -258,6 +260,42 @@ waited; in `V:next` it names a different page instead, which must hear
 nothing of it. `page-replaced <prefix>` runs only the scenarios whose id
 starts with the prefix and judges nothing. No input, no pixels, no
 certificate.
+
+The next eight modes (rows 421-471 of the fault table, `Round23.cs`) are
+for the window engine; the formatter that `log-format` calls is used by both
+engines. The inputs of `log-format` are in `LogFormatCases.cs`, which the two
+builds of the in-game test plugin compile too (their entry "Format check", see
+`tools/GameTest/README.md`). All exit non-zero on a failure and send no input of any
+kind.
+
+- `retarget` (rows 421-433 and 464): messages, retained values, scripts and requests
+  around a change of target - `LoadHtml` to another and to the same markup, a
+  `Navigate` to the same URL, `A` to `B` to `C` with no wait, `B` twice, and a
+  `Navigate` the filter refuses.
+- `answer-channel` (rows 434-437): an answer of the page that names another
+  channel than the one asked does not complete the request.
+- `failed-settle` (rows 438-441): scripts and requests on an overlay whose
+  creation fails are answered null without `Dispose`, as is a request made
+  after `Failed`.
+- `dispose-quiet` (rows 442-444): no request handler of the mod starts after
+  `Dispose`, in `Manual` and `MainThread` dispatch and for a question that
+  arrives before the close. It reads private parts of the library by
+  reflection.
+- `shutdown-queued` (rows 445-449): nothing that waits in a queue is delivered
+  once the host is shutting down, by `PumpEvents` or by `Dispose`, and a
+  disposed handle calls nothing back then. It calls the host's `Shutdown()` by
+  reflection.
+- `channel-names` (rows 450-458): the channel names `constructor`, `toString`,
+  `__proto__`, `hasOwnProperty` and `valueOf` behave as any other name, for
+  `on`, `off`, `Post`, `Request` and `onRequest`.
+- `log-addresses` (rows 459-463): the lines for a failed and a blocked
+  navigation carry the path and neither the user name, the query nor the
+  fragment, and a `data:` address is not printed.
+- `log-format` (rows 465-471): the library's formatter for addresses in log
+  lines, called directly by reflection on the table of addresses in
+  `LogFormatCases.cs`, with no overlay and no browser. `LF1` to `LF5` compare
+  the whole text for each input; `LF6` checks that nothing throws, comes back
+  longer than 203 characters or shows the marker `MARK`.
 
 `shutdown-owner-blocked` (rows 327-339, 371-374, 406-410 and 413-420,
 `Round21.cs`) is the game quitting while its window's thread no longer

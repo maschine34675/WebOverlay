@@ -45,9 +45,9 @@ namespace WebOverlay
         private readonly HashSet<string> unmappedOrigins = new HashSet<string>(StringComparer.Ordinal);
 
         // One FIFO for messages and scripts: their relative order is part of
-        // what the consumer expressed. Cleared whenever the mod retargets the
-        // overlay - buffered items belonged to the old page and must not leak
-        // into the new one.
+        // what the consumer expressed. When the mod retargets the overlay,
+        // what it sent before that call is dropped - it belonged to the old
+        // page and must not leak into the new one.
         private readonly List<Pending> outbox = new List<Pending>();
 
         /// <summary>
@@ -74,19 +74,31 @@ namespace WebOverlay
             public int RequestId;
 
             /// <summary>
-            /// The document this envelope belongs to, for the two kinds that
-            /// belong to one: a question put to a page, and an answer owed to
-            /// it. Zero for an ordinary send, which belongs to whatever page
-            /// the mod is targeting rather than to a particular document.
+            /// The document this envelope belongs to, for the one kind that
+            /// belongs to one: an answer owed to a page's question. Zero for
+            /// everything else - a question of the mod's included, until it
+            /// has been put to a page - which belongs to whatever page the
+            /// mod is targeting rather than to a particular document.
             /// </summary>
             public int Generation;
+
+            /// <summary>The target epoch the send was accepted in.</summary>
+            public int Epoch;
         }
 
         // The current value of each retained channel, in the order the mod
         // first sent them, so a page that loads later - or reloads after a
         // renderer crash - starts from the state the mod thinks it is in.
-        private readonly List<KeyValuePair<string, string>> retained =
-            new List<KeyValuePair<string, string>>();
+        private readonly List<RetainedValue> retained = new List<RetainedValue>();
+
+        private struct RetainedValue
+        {
+            public string Channel;
+            public string Payload;
+
+            /// <summary>The target epoch the value was last set in.</summary>
+            public int Epoch;
+        }
 
         // The shape the overlay is cut down to, or null for the whole window.
         private WebView2Api.RECT[] shape;
@@ -154,6 +166,9 @@ namespace WebOverlay
         {
             public Action<string> Answer;
             public long DeadlineMilliseconds;
+
+            /// <summary>An answer has to name the channel that was asked.</summary>
+            public string Channel;
         }
 
         // Scripts whose result a consumer is waiting for. Kept until they are
@@ -170,11 +185,18 @@ namespace WebOverlay
         // race in something a consumer can observe.
         private bool targetHandedToBrowser;
 
-        // Whether the navigation now in flight is leaving a page behind. Acted
+        // Counts the accepted calls that moved the overlay to another target,
+        // and never goes back. What is buffered or retained carries the value
+        // it was accepted in, which tells what was meant for the page being
+        // left from what was sent after the call, for the page it named.
+        private int targetEpoch;
+
+        // Set while the navigation now in flight is leaving a page behind:
+        // everything from an epoch below this goes. Zero for nothing. Acted
         // on when that navigation starts rather than when it was requested,
         // because a request the browser takes can still be refused - by this
         // library's own origin filter - and then nothing was left at all.
-        private bool forgetOnNavigationStart;
+        private int forgetBefore;
 
         // Set between handing a navigation to the browser and seeing it start.
         // Any completion in that window belongs to the navigation being
@@ -261,12 +283,7 @@ namespace WebOverlay
         // cover: the page decides how many requests it makes and how long
         // their URLs are, so what is written is bounded here, not by the page.
         private const int MaxUncoveredCertificateLines = 16;
-        private const int LongestLoggedUrl = 200;
         private readonly HashSet<string> loggedUncoveredCertificates = new HashSet<string>(StringComparer.Ordinal);
-
-        /// <summary>A page-supplied URL as a log line may carry it.</summary>
-        private static string briefUrl(string url) =>
-            url != null && url.Length > LongestLoggedUrl ? url.Substring(0, LongestLoggedUrl) + "..." : url;
 
         /// <summary>
         /// One script in flight. The consumer callback lives here rather than
@@ -849,6 +866,16 @@ namespace WebOverlay
                 if (pending.Settle())
                     answer(pending.Result, null);
             }
+            // The same for what never reached a page: no load will flush the
+            // outbox now, and a question would otherwise sit out its deadline.
+            // The map is emptied before anyone is answered, so neither the
+            // timer nor the eventual close finds these a second time.
+            var openRequests = new List<PendingRequest>(pendingRequests.Values);
+            pendingRequests.Clear();
+            stopRequestTimerIfIdle();
+            foreach (PendingRequest open in openRequests)
+                answer(open.Answer, null);
+            clearOutbox();
             // During game shutdown a failure is expected, and notifying the
             // consumer would trigger its fallback - picture a fallback browser
             // window popping up while the game quits. That applies to the
@@ -1636,7 +1663,7 @@ namespace WebOverlay
             // Nothing was ever handed to the browser, so no start is owed.
             awaitingNavigationStart = false;
             targetHandedToBrowser = false;
-            forgetOnNavigationStart = false;
+            forgetBefore = 0;
         }
 
         private bool applySettings()
@@ -1752,7 +1779,7 @@ namespace WebOverlay
                 string source = readString(args, WebView2Api.MessageArgs_GetSource);
                 if (!isMessageAllowed(source))
                 {
-                    OverlayHost.LogWarning("dropped a message from " + (source ?? "<unknown>") + ".");
+                    OverlayHost.LogWarning("dropped a message from " + (LogAddress.Of(source) ?? "<unknown>") + ".");
                     return WebView2Api.S_OK;
                 }
 
@@ -1895,7 +1922,7 @@ namespace WebOverlay
                     // those promises, as it always did.
                     WebView2Api.Method<WebView2Api.GetIntDelegate>(
                         args, WebView2Api.NavCompletedArgs_GetWebErrorStatus)(args, out int status);
-                    OverlayHost.LogWarning("the page did not load (" + (pendingUrl ?? "inline markup")
+                    OverlayHost.LogWarning("the page did not load (" + (LogAddress.Of(pendingUrl) ?? "inline markup")
                         + "), web error status " + status
                         + (outbox.Count > 0 ? "; " + outbox.Count + " send(s) stay buffered for it" : "") + ".");
                 }
@@ -2032,7 +2059,7 @@ namespace WebOverlay
                             Marshal.Release(operation);
                         }
                     }
-                    OverlayHost.LogWarning("blocked a download" + (url == null ? "" : " from " + briefUrl(url))
+                    OverlayHost.LogWarning("blocked a download" + (url == null ? "" : " from " + LogAddress.Of(url))
                         + "; set AllowDownloads if the mod really wants files.");
                     return WebView2Api.S_OK;
                 });
@@ -2152,7 +2179,7 @@ namespace WebOverlay
             {
                 // One line per authority (or per shortened URI when there is
                 // none), and a last line when the budget is used up.
-                string seen = key ?? briefUrl(uri) ?? "<unknown>";
+                string seen = key ?? LogAddress.Of(uri) ?? "<unknown>";
                 if (loggedUncoveredCertificates.Count < MaxUncoveredCertificateLines
                     && loggedUncoveredCertificates.Add(seen))
                 {
@@ -2221,7 +2248,7 @@ namespace WebOverlay
             string uri = readString(args, WebView2Api.NavArgs_GetUri);
             if (!isNavigationAllowed(uri, topLevel))
             {
-                OverlayHost.LogWarning("blocked navigation to " + (briefUrl(uri) ?? "<unknown>") + ".");
+                OverlayHost.LogWarning("blocked navigation to " + (LogAddress.Of(uri) ?? "<unknown>") + ".");
                 WebView2Api.Method<WebView2Api.PutBoolDelegate>(args, WebView2Api.NavArgs_PutCancel)(args, 1);
                 if (topLevel)
                 {
@@ -2252,7 +2279,6 @@ namespace WebOverlay
                     // document changed, so nothing owed to the page showing is
                     // stale.
                     awaitingNavigationStart = false;
-                    forgetOnNavigationStart = false;
                     // The page on screen is staying, so what belongs to it has
                     // to stay too - the same answer the browser's own refusal
                     // gets. Forgetting the target here would say "no page" of a
@@ -2274,7 +2300,16 @@ namespace WebOverlay
                     TargetState? before = targetBeforeNavigation;
                     targetBeforeNavigation = null;
                     if (before.HasValue && before.Value.HandedOver)
+                    {
+                        int refusedEpoch = forgetBefore;
                         restoreTarget(before.Value);
+                        // What waited since the refused call is owed to the
+                        // page that stays. Not for about:srcdoc, with or
+                        // without a fragment, where the browser replaces that
+                        // page all the same (rows 297 and 321).
+                        if (pageReady && pageLoaded && !isTopLevelSrcdoc(uri))
+                            deliverAfterRefusal(refusedEpoch);
+                    }
                     else if (before.HasValue || modWasWaiting)
                         forgetTarget();
                     else if (haveRefusedId)
@@ -2344,10 +2379,11 @@ namespace WebOverlay
                 documentFirstGeneration = documentGeneration;
                 // And here, not at the call: the page being left is only left
                 // once the browser really starts going somewhere else.
-                if (forgetOnNavigationStart)
+                if (forgetBefore != 0)
                 {
-                    forgetOnNavigationStart = false;
-                    forgetPageState();
+                    int epoch = forgetBefore;
+                    forgetBefore = 0;
+                    forgetPageStateBefore(epoch);
                 }
             }
             return WebView2Api.S_OK;
@@ -2412,6 +2448,14 @@ namespace WebOverlay
         }
 
         /// <summary>
+        /// A top-level about:srcdoc, with or without a fragment: the one
+        /// address for which the browser replaces the page although the filter
+        /// refused the navigation.
+        /// </summary>
+        private static bool isTopLevelSrcdoc(string uri) =>
+            uri == "about:srcdoc" || (uri != null && uri.StartsWith("about:srcdoc#", StringComparison.Ordinal));
+
+        /// <summary>
         /// The filter refused a top-level navigation, and the browser replaced
         /// the page anyway: a top-level about:srcdoc, which it answers with its
         /// own error page whatever the handler says (measured; no other URL
@@ -2435,7 +2479,7 @@ namespace WebOverlay
             // refused redirect of it could bring back is still there.
             pageBeforeNavigation = null;
             OverlayHost.LogWarning("the browser replaced the page with "
-                + (loaded ? briefUrl(uri) : "its error page for " + briefUrl(uri))
+                + (loaded ? LogAddress.Of(uri) : "its error page for " + LogAddress.Of(uri))
                 + " although the filter refused that navigation; the page is not loaded until the mod shows it again"
                 + (outbox.Count > 0 ? "; " + outbox.Count + " send(s) stay buffered for it" : "") + ".");
         }
@@ -2629,8 +2673,10 @@ namespace WebOverlay
             // moment the old page is really being left. Choosing the FIRST
             // page is not that: a mod that sets its state up before naming a
             // page should keep it, which is the order the state is worth
-            // having in.
-            forgetOnNavigationStart = retargeting;
+            // having in. A call that is not a retarget leaves an earlier
+            // one's mark alone: that page has still to be left.
+            if (retargeting)
+                forgetBefore = ++targetEpoch;
         }
 
         /// <summary>
@@ -2669,6 +2715,7 @@ namespace WebOverlay
             public bool PageReady;
             public bool PageLoaded;
             public bool HandedOver;
+            public int ForgetBefore;
         }
 
         /// <summary>
@@ -2691,6 +2738,7 @@ namespace WebOverlay
             PageReady = pageReady,
             PageLoaded = pageLoaded,
             HandedOver = targetHandedToBrowser,
+            ForgetBefore = forgetBefore,
         };
 
         private void restoreTarget(TargetState previous)
@@ -2699,7 +2747,7 @@ namespace WebOverlay
             // go on ignoring completions while it waits for one - nor throw
             // away what belongs to the page that is staying.
             awaitingNavigationStart = false;
-            forgetOnNavigationStart = false;
+            forgetBefore = previous.ForgetBefore;
             pendingUrl = previous.Url;
             pendingHtml = previous.Html;
             htmlLoaded = previous.HtmlLoaded;
@@ -2740,7 +2788,8 @@ namespace WebOverlay
             }
             targetHandedToBrowser = true;
             targetBeforeNavigation = previous;
-            forgetOnNavigationStart = retargeting;
+            if (retargeting)
+                forgetBefore = ++targetEpoch;
         }
 
         /// <summary>
@@ -2774,7 +2823,10 @@ namespace WebOverlay
 
             if (kind == ChannelProtocol.KindAnswer)
             {
-                if (pendingRequests.TryGetValue(id, out PendingRequest waiting))
+                // An answer on another channel is not this question's: the
+                // request stays open for the right one, or its deadline.
+                if (pendingRequests.TryGetValue(id, out PendingRequest waiting)
+                    && string.Equals(waiting.Channel, channel, StringComparison.Ordinal))
                 {
                     pendingRequests.Remove(id);
                     stopRequestTimerIfIdle();
@@ -2795,8 +2847,12 @@ namespace WebOverlay
             if (reserved)
             {
                 // No other internal channel answers questions; say so at once
-                // rather than let the page wait out its own timeout.
-                OverlayHost.Post(() => PostMessageToPage(ChannelProtocol.Answer(channel, null, id)));
+                // rather than let the page wait out its own timeout. Bound to
+                // the document that asked, like every answer to the page: the
+                // next one numbers its questions from 1 again.
+                int askedBy = documentGeneration;
+                OverlayHost.Post(() =>
+                    PostMessageToPage(ChannelProtocol.Answer(channel, null, id), null, 0, askedBy));
                 return true;
             }
             // Which document is asking. The page numbers its questions from 1
@@ -3290,16 +3346,17 @@ namespace WebOverlay
 
         private void remember(string channel, string payload)
         {
+            var value = new RetainedValue { Channel = channel, Payload = payload, Epoch = targetEpoch };
             for (int i = 0; i < retained.Count; i++)
             {
-                if (retained[i].Key != channel)
+                if (retained[i].Channel != channel)
                     continue;
                 // Newest wins, but keeps its place: the order a mod set these
                 // up in is the order a fresh page should see them.
-                retained[i] = new KeyValuePair<string, string>(channel, payload);
+                retained[i] = value;
                 return;
             }
-            retained.Add(new KeyValuePair<string, string>(channel, payload));
+            retained.Add(value);
         }
 
         /// <summary>
@@ -3312,6 +3369,63 @@ namespace WebOverlay
         }
 
         /// <summary>
+        /// The same, but only for what was accepted before the call that left
+        /// the page: what the mod sent since belongs to the page it named.
+        /// Answers to page questions stay, their generation decides. A
+        /// question of the mod's dropped here is answered now, since nothing
+        /// is left that would put it to a page.
+        /// </summary>
+        private void forgetPageStateBefore(int epoch)
+        {
+            retained.RemoveAll(value => value.Epoch < epoch);
+            var unanswered = new List<Action<string>>();
+            for (int i = 0; i < outbox.Count;)
+            {
+                Pending item = outbox[i];
+                if (item.Epoch >= epoch || item.Generation != 0)
+                {
+                    i++;
+                    continue;
+                }
+                outbox.RemoveAt(i);
+                if (item.RequestId != 0 && pendingRequests.TryGetValue(item.RequestId, out PendingRequest open))
+                {
+                    pendingRequests.Remove(item.RequestId);
+                    unanswered.Add(open.Answer);
+                }
+                else if (item.Result != null)
+                {
+                    unanswered.Add(item.Result);
+                }
+            }
+            stopRequestTimerIfIdle();
+            // Only now: a handler may call back in.
+            foreach (Action<string> reply in unanswered)
+                answer(reply, null);
+        }
+
+        /// <summary>
+        /// The filter refused a navigation of the mod's after the browser had
+        /// taken it, and the page showing stays: hands it what waited since
+        /// that call. Retained values first, as on a load. They were only
+        /// remembered while the page was not ready, so those set since the
+        /// call have not reached it. Epoch zero means the call was not a
+        /// retarget, which leaves nothing to tell them apart by.
+        /// </summary>
+        private void deliverAfterRefusal(int refusedEpoch)
+        {
+            if (refusedEpoch != 0)
+            {
+                foreach (RetainedValue value in retained.ToArray())
+                {
+                    if (value.Epoch >= refusedEpoch)
+                        PostMessageToPage(ChannelProtocol.Message(value.Channel, value.Payload), null);
+                }
+            }
+            flushOutbox();
+        }
+
+        /// <summary>
         /// Hands a fresh document the state the mod has been assuming. Before
         /// the outbox, so a message the mod sent while the page was loading
         /// wins over the older retained value on the same channel.
@@ -3321,14 +3435,15 @@ namespace WebOverlay
             if (retained.Count == 0)
                 return;
             var values = retained.ToArray();
-            foreach (KeyValuePair<string, string> value in values)
-                PostMessageToPage(ChannelProtocol.Message(value.Key, value.Value), null);
+            foreach (RetainedValue value in values)
+                PostMessageToPage(ChannelProtocol.Message(value.Channel, value.Payload), null);
         }
 
         /// <summary>
         /// Asks the page a question. The callback is answered exactly once:
         /// with the page's reply, or with null once the deadline passes - a
-        /// page that cannot answer must not be able to hang the mod.
+        /// page that cannot answer must not be able to hang the mod. A failed
+        /// or closed window answers null at once.
         /// </summary>
         public void RequestFromPage(string channel, string payload, Action<string> reply, int timeoutMilliseconds)
         {
@@ -3337,6 +3452,9 @@ namespace WebOverlay
                 answer(reply, null);
                 return;
             }
+            // Nothing will ever put this question to a page.
+            if (refuseAfterFailure(reply))
+                return;
             if (timeoutMilliseconds <= 0)
                 timeoutMilliseconds = 5000;
 
@@ -3348,12 +3466,15 @@ namespace WebOverlay
             {
                 Answer = reply,
                 DeadlineMilliseconds = clock.ElapsedMilliseconds + timeoutMilliseconds,
+                Channel = channel,
             };
             startRequestTimer();
             // The id travels with the envelope so that, if the page is not
             // ready and this waits in the outbox, the deadline can take it
-            // back out again.
-            PostMessageToPage(ChannelProtocol.Request(channel, payload, id), null, id, documentGeneration);
+            // back out again. No generation: a question not yet put to a page
+            // follows the mod's target, like any send, so one asked right
+            // after a reload reaches the new document.
+            PostMessageToPage(ChannelProtocol.Request(channel, payload, id), null, id, 0);
         }
 
         private void startRequestTimer()
@@ -3393,7 +3514,10 @@ namespace WebOverlay
                 return;
             foreach (int id in due)
             {
-                PendingRequest expired = pendingRequests[id];
+                // An answer handler earlier in this loop may have let the
+                // overlay fail or close, which answers every open question.
+                if (!pendingRequests.TryGetValue(id, out PendingRequest expired))
+                    continue;
                 pendingRequests.Remove(id);
                 // If the question never left the outbox, take it back: the
                 // caller has just been told there is no answer, and putting
@@ -3428,6 +3552,11 @@ namespace WebOverlay
                 buffer(false, message, null, latestChannel, requestId, generation);
                 return;
             }
+            // An answer belongs to the document that asked. That one is gone,
+            // and its question with it; the document now showing numbers its
+            // own questions from 1 again, so the answer must not reach it.
+            if (generation != 0 && !isCurrentDocument(generation))
+                return;
             if (!currentDocumentIsTarget())
             {
                 OverlayHost.LogWarning("dropped a message; the page is not the mod's target document.");
@@ -3527,6 +3656,7 @@ namespace WebOverlay
                         continue;
                     Pending existing = outbox[i];
                     existing.Payload = payload;
+                    existing.Epoch = targetEpoch;
                     outbox[i] = existing;
                     return;
                 }
@@ -3541,6 +3671,7 @@ namespace WebOverlay
                     RequestId = requestId,
                     Generation = generation,
                     LatestChannel = latestChannel,
+                    Epoch = targetEpoch,
                 });
                 return;
             }
@@ -3595,9 +3726,9 @@ namespace WebOverlay
             outbox.Clear();
             foreach (Pending item in items)
             {
-                // Bound to a document that has since been replaced: a question
-                // whose asker is gone, or an answer to one. An ordinary send
-                // carries no generation and follows the mod's target as always.
+                // Bound to a document that has since been replaced: an answer
+                // to a question whose asker is gone. Everything else carries no
+                // generation and follows the mod's target as always.
                 if (item.Generation != 0 && !isCurrentDocument(item.Generation))
                 {
                     answer(item.Result, null);

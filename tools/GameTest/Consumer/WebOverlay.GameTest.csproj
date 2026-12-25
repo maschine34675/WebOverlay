@@ -53,6 +53,8 @@
     <Compile Include="QuitTrace.cs" />
     <Compile Include="CursorPage.cs" />
     <Compile Include="LibraryReflection.cs" />
+    <!-- The inputs of the probe mode log-format, for the format check. -->
+    <Compile Include="..\..\Probe\LogFormatCases.cs" Link="LogFormatCases.cs" />
   </ItemGroup>
 
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

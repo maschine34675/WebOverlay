@@ -56,6 +56,7 @@ namespace WebOverlay.GameTest
         private ConfigEntry<bool> reportSwitch;
         private ConfigEntry<int> stallSwitch;
         private ConfigEntry<bool> disposeQuitSwitch;
+        private ConfigEntry<bool> formatSwitch;
 
         private IWebOverlay panel;
         private IWebOverlay hud;
@@ -162,6 +163,10 @@ namespace WebOverlay.GameTest
             disposeQuitSwitch = this.Config.Bind("Test", "Dispose and quit", false,
                 "Trigger: dispose every overlay and call Application.Quit() in the same frame, the way an exit button of a page would.");
             disposeQuitSwitch.Value = false;
+            formatSwitch = this.Config.Bind("Test", "Format check", false,
+                "Trigger: run the inputs of the probe mode log-format through the library's address formatter on the"
+                + " runtime the game runs on and log what differs; it sets itself back to false.");
+            formatSwitch.Value = false;
 
 #if SPT50
             probeUnitySwitch = this.Config.Bind("Test", "Probe unity from overlay thread", false,
@@ -183,6 +188,7 @@ namespace WebOverlay.GameTest
             reportSwitch.SettingChanged += (s, e) => react(applyReport);
             stallSwitch.SettingChanged += (s, e) => react(applyStall);
             disposeQuitSwitch.SettingChanged += (s, e) => react(applyDisposeAndQuit);
+            formatSwitch.SettingChanged += (s, e) => react(applyFormatCheck);
 
 #if SPT50
             // The game has no add or remove method for wantsToQuit and unloading;
@@ -500,6 +506,17 @@ namespace WebOverlay.GameTest
             this.Logger.LogInfo("cursor hud regions: --scale " + parts[0] + " --regions \"" + parts[2] + "\"");
             this.Logger.LogInfo("cursor hud page: client area " + parts[1] + " CSS px, devicePixelRatio "
                 + scale.ToString(CultureInfo.InvariantCulture) + " (" + source + ")");
+        }
+
+        // The address formatter on the runtime the game runs on. The probe mode
+        // log-format runs the same inputs outside the game.
+        private void applyFormatCheck()
+        {
+            if (!formatSwitch.Value)
+                return;
+            formatSwitch.Value = false;
+            foreach (string line in LibraryReflection.FormatCheck())
+                this.Logger.LogInfo(line);
         }
 
         private void applyReport()

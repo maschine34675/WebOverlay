@@ -2689,8 +2689,6 @@ internal static partial class NewApi
         check("H10 a page-initiated download is blocked, with the URL named",
             warned(warnings, "blocked a download"), "");
 
-        bool alive = false;
-        overlay.MessageReceived += m => { if (m == "clicked") alive = true; };
         clicked = false;
         overlay.Post("go");
         wait(() => clicked, 8000);

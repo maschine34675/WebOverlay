@@ -24,6 +24,9 @@ namespace WebOverlay.Demo
     /// click-through HUD, F8 the interactive glass panel (image cursor on its
     /// buttons, the mouse passing through while the game holds it, F9 to force
     /// that), and F7 a Three.js WebGL cube that follows the player camera.
+    ///
+    /// The SPT 5.0 build adds three overlays that the game draws itself (F6,
+    /// F5 and F3); they are in DemoInGame.cs.
     /// </summary>
     [BepInPlugin("com.anvil.weboverlay.demo", "Anvil-WebOverlayDemo", Branding.PluginVersion)]
     // With the version, not just the GUID: this demo uses members up to 1.13.0
@@ -35,7 +38,8 @@ namespace WebOverlay.Demo
     // BepInEx 6 reads a bare version as "exactly this one"; a newer library
     // has to satisfy the demo as well.
     [BepInDependency(Branding.PluginGuid, ">=" + Branding.PluginVersion)]
-    public class DemoPlugin : BasePlugin
+    // Partial for DemoInGame.cs, the in-game overlays that only SPT 5.0 has.
+    public partial class DemoPlugin : BasePlugin
 #else
     [BepInDependency(Branding.PluginGuid, Branding.PluginVersion)]
     public class DemoPlugin : BaseUnityPlugin
@@ -64,6 +68,7 @@ namespace WebOverlay.Demo
         public override void Load()
         {
             Awake();
+            bindInGame();
             DemoDriver.Owner = this;
             AddComponent<DemoDriver>();
         }
@@ -72,11 +77,13 @@ namespace WebOverlay.Demo
         {
             Update();
             answerSlowCounts();
+            updateInGame();
         }
 
         internal void DriverDestroy()
         {
             OnDestroy();
+            disposeInGame();
         }
 
 #endif

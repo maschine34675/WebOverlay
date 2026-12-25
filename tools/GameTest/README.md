@@ -28,8 +28,8 @@ build is compiled against the 5.0 library of this working copy and depends on
 ### Config entries (section `Test`)
 
 All are read at once when changed (`SettingChanged`), so they can be set at
-runtime. The three show switches, `Report` and `Dispose and quit` are set to
-false at start, and `Stall overlay thread ms` to 0.
+runtime. The three show switches, `Report`, `Dispose and quit` and
+`Format check` are set to false at start, and `Stall overlay thread ms` to 0.
 
 | Entry | Default | Effect |
 | --- | --- | --- |
@@ -41,6 +41,7 @@ false at start, and `Stall overlay thread ms` to 0.
 | `Report` | false | true logs one report and sets itself back to false. |
 | `Stall overlay thread ms` | 0 | A value above 0 makes the library's own thread sleep that long from now (posted through the library's internal queue by reflection) and sets itself back to 0. It stands in for an overlay thread that is busy when the game quits. |
 | `Dispose and quit` | false | true disposes every overlay and calls `Application.Quit()` in the same frame, the way an exit button of a page would, and sets itself back to false. |
+| `Format check` | false | true runs the inputs of the probe mode `log-format` through the library's address formatter on the runtime the game runs on, logs what differs and sets itself back to false. See [Format check](#format-check). |
 
 A window closed with Escape or its frame leaves its entry at true; set it to
 false and true again to show it again.
@@ -109,6 +110,43 @@ Cursor HUD:
 
 For each overlay: `'<title>' VisibilityChanged: ...`, `PageLoaded`, `Closed`;
 on failure a Warning with `Failure` and `FailureMessage`.
+
+### Format check
+
+Both builds of the test plugin have this entry. The inputs are the probe's
+(`tools/Probe/LogFormatCases.cs`, compiled into the plugin). The plugin calls
+`WebOverlay.LogAddress.Of(string)` of the loaded library by reflection; no
+overlay is needed. With a library that has no such method it logs
+`format check: this library has no WebOverlay.LogAddress.Of(string)` and
+nothing else. Otherwise the lines are, all at Info:
+
+- for each of the rows `LF1` to `LF5`:
+  `format check: <row>: <n> addresses, <n> differ`;
+- before that, for each input of the row whose text is not the expected one:
+  `format check: <row> differs: '<input>' gave '<text>', the probe expects '<text>'`,
+  with `AND SHOWS A MARKER` after `differs` when the text holds `MARK`;
+- for `LF6`: `format check: LF6: <n> addresses, <n> bad`, and before it one
+  `format check: LF6 bad: '<input>' gave '<text>'` for each input that threw,
+  gave null, gave more than 203 characters or showed the marker;
+- last: `format check: SUMMARY rows=<n> addresses=<n> differ=<n> marker=<n> threw=<n> odd=<n> bad=<n> runtime=<runtime>`.
+  `addresses` counts the inputs of `LF1` to `LF5` and `odd` those of `LF6`;
+  `runtime` starts with `Mono` on Mono.
+
+In these lines an input has its tabs and line breaks written as `\t`, `\r` and
+`\n` and is cut after 80 characters. A call that threw shows `threw <type>` as
+its text.
+
+A text that differs is not by itself a failure of the library: the formatter
+asks the runtime whether a text is an address, and the runtime the game runs on
+may answer differently from the one the probe runs on. A marker in an output is
+a failure, and so is an exception.
+
+Run once in each game on 2026-12-25, in the main menu:
+
+- SPT 5.0 game:
+  `format check: SUMMARY rows=5 addresses=119 differ=0 marker=0 threw=0 odd=31 bad=0 runtime=10.0.16`
+- SPT 4.1 game:
+  `format check: SUMMARY rows=5 addresses=119 differ=0 marker=0 threw=0 odd=31 bad=0 runtime=Mono 4.0.30319.42000`
 
 ### Build
 
@@ -218,7 +256,8 @@ A second plugin in the same DLL as the 5.0 build of Consumer
 (`Consumer50/InGameTest.cs`, pages in `Consumer50/InGameTestPage.cs`): a test
 consumer of the in-game engine, plugin `com.anvil.weboverlay.gametest.ingame`,
 depending on the library `>=1.16.0`. It uses the public interface of the
-library only, with the one exception of the `devtools` command below, and it
+library only, except where it reads private parts by reflection (the `devtools`
+and `earlydispose` commands and the panel's place in `selftest`), and it
 reports to the BepInEx log alone.
 
 ### Config entries (section `InGame`)
@@ -233,7 +272,7 @@ values.
 | `Hud` | false | true creates a transparent full-screen HUD; false disposes it. |
 | `Hud feed` | true | true posts the frame number to the HUD every frame. false stops that and the HUD page's own frame counter, to measure an idle HUD. |
 | `Detached` | false | true creates a detached overlay of 1024 x 640 on a quad in front of the main camera; false disposes it. |
-| `Detached input` | false | Calls `SetInput` on the detached overlay; while it has input the plugin feeds it the mouse (move, the three buttons, wheel). |
+| `Detached input` | false | Calls `SetInput` on the detached overlay; while it has input the plugin feeds it the mouse (move, the three buttons, wheel). A new press and the wheel are left out where `InGameOverlays.PanelCovers` says that a panel covers the mouse; the release is always sent. |
 | `Take input when shown` | true | `InGameOptions.TakeInputWhenShown`, read when an overlay is created. |
 | `Create HUD in Load` | false | true creates the HUD inside the plugin's `Load`, before the first frame. The one entry that acts at start: set it in the `.cfg` before the game starts. |
 | `Close keys include F7` | false | Adds F7 to the close keys (Escape), read when an overlay is created. |
@@ -245,12 +284,14 @@ F7 toggles the panel while it exists.
 ### Commands
 
 The overlays are named `panel`, `hud`, `detached`, `second`, `variant`,
-`badscript` and `remote`. `[overlay]` defaults to `panel` unless said otherwise.
+`badscript`, `remote`, `flood` and `early`. `[overlay]` defaults to `panel` unless said otherwise.
 
 | Command | Effect |
 | --- | --- |
 | `state` | Logs the plugin's and every overlay's state, and the detached quad's corners on the screen. |
-| `selftest [overlay]` | The message, request, script and forged-message checks against a loaded test page (`panel`, `hud` or `detached`). |
+| `selftest [overlay]` | The message, request, script and forged-message checks against a loaded test page (`panel`, `hud` or `detached`), then the checks of requests across a reload, of channel names such as `toString` and `__proto__`, and of a change of target (the overlay leaves the test page and returns to it). On `panel` also the [panel checks](#panel-checks-of-selftest). |
+| `manualflood` | Creates a hidden `flood` overlay with `EventDispatch.Manual`, posts 1,024 times in one frame, asks with a callback that asks again on null (at most 100 times), and checks that one `PumpEvents` ran it once. Disposes the overlay. |
+| `earlydispose` | `Create`, `Show(callback)` and `Dispose` of an `early` overlay in one frame; two frames later checks that the callback answered `Disposed` once and, by reflection into the library's private parts, that no browser was created. |
 | `html-large`, `html-toolarge` | `LoadHtml` with 300,000 filler characters; with 1,500,000 characters in all, which is expected to be refused. |
 | `csp` | Loads a page that forbids `eval` and checks `ExecuteScript` on it. |
 | `page` | Loads the test page into the panel again. |
@@ -275,6 +316,17 @@ The overlays are named `panel`, `hud`, `detached`, `second`, `variant`,
 | `screenmode <w> <h> <exclusive\|borderless\|windowed>` | Calls Unity's `Screen.SetResolution`. It does not change the game's saved settings, so the game's settings screen then shows something else. |
 | `serve`, `serve-stop` | Starts and stops the [test server](#test-server). |
 | `devtools <overlay> <json>` | Sends one raw DevTools message to that overlay's browser view. It reaches into the library's private parts by reflection: a test tool only, which no mod may do. |
+
+### Panel checks of `selftest`
+
+`selftest panel` hides, shows and moves the panel: it checks that the object
+`WebOverlayBlocker` is there when a panel that was hidden for more than 30
+frames takes input and gone after `Hide`, and what
+`InGameOverlays.PanelCovers` says at a rectangle of 600 x 400 at 100,100. No
+other overlay may hold input or show a panel with the pointer meanwhile, and
+the game's picture has to be at least 703 x 503. At the end the panel's
+visibility and input are as before. Its place is read by reflection; where
+that fails it is put back centred at 900 x 600.
 
 ### Variant kinds
 
@@ -323,7 +375,7 @@ Two checks need that page, so run `serve` first:
 - `EVENT Served page <path>`, `EVENT Served attachment <path>` or `EVENT Served error <type>`,
   each with `frame=<n>`: what the test server did.
 - `CHECK <name> PASS <detail>` or `CHECK <name> FAIL <detail>`; a selftest or `csp` ends with
-  `CHECK <command> SUMMARY passed=<n> failed=<n> overlay=<name>`.
+  `CHECK <command> SUMMARY passed=<n> failed=<n> overlay=<name>`, as do `manualflood` and `earlydispose`.
 - `PAGE overlay=<name> frame=<n> <text>` - what a page sent on its `log` channel.
 
 ## Running a test: what went wrong before

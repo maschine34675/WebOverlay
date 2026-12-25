@@ -19,34 +19,38 @@ double) stops compiling on every minor that adds a member to the interface.
 
 ### Forge version notes
 
-- Nothing changes for the mods that use the library today: window overlays are
-  as they were in 1.15.0.
+- Window overlays behave differently from 1.15.0 in a few places, on SPT 4.1
+  and 5.0 alike: what a mod sends right after naming a new page now reaches that
+  page; open requests and scripts are answered when an overlay fails; channel
+  names such as `toString` work; log lines shorten some addresses. The
+  SPT 4.1 build is therefore an update in its own right.
 - On SPT 5.0 a mod can now choose to have the game itself draw its page - as a
   panel, a transparent HUD or a surface of the mod's own - instead of showing
   it in a window over the game. That is meant for exclusive fullscreen and for
   recordings of the game; it was run in exclusive fullscreen on one machine,
   recordings were not tested.
-- SPT 4.1 gets the same code as 1.15.0 with a new version number; on that line
-  the update is only needed when a mod asks for 1.16.0. There is one zip per
-  SPT line, as before: take the one ending in `-SPT4.1` or `-SPT5.0` that
-  matches your SPT.
+- There is one zip per SPT line, as before: take the one ending in `-SPT4.1`
+  or `-SPT5.0` that matches your SPT.
+- The SPT 5.0 demo now also shows three in-game overlays.
 - The new part was run on one machine with SPT 5.0.0, in borderless and in
   exclusive fullscreen, mostly at 1920x1080, with display scaling at 100 % and
-  one monitor, with the library's own test plugins and its in-game template,
-  and no other overlay mod. Not tested: recordings, other display scaling, more
-  than one monitor, other mods that draw their own interface and multiplayer
-  setups of any kind.
+  one monitor, in the main menu, a raid and the hideout, with the library's own
+  test plugins, its in-game template and, outside the raid, its demo. Other
+  mods were loaded in some sessions; none of their overlays or interfaces was
+  opened or used.
+  Not tested: recordings, other display scaling, more than one monitor, other
+  mods that draw their own interface and multiplayer setups of any kind.
 
 ### Added
 
 - In the SPT 5.0 build only, a second way to show a page, the in-game engine:
   the page is rendered by the browser the game ships, arrives as a texture and
-  is drawn by the game, with no window. It is an addition. `WebOverlays.Create`
-  and the window overlays are unchanged, and until a mod calls
-  `InGameOverlays.Create` the library starts no browser of the game and draws
-  nothing with it. The library ships no part of that browser, and whether a mod
-  may use it this way is a matter of that component's licence terms, which the
-  mod author has to judge.
+  is drawn by the game, with no window. It is an addition: it does not change
+  how a window overlay works (what did change for those is under Fixed below),
+  and until a mod calls `InGameOverlays.Create` the library starts no browser of
+  the game and draws nothing with it. The library ships no part of that browser,
+  and whether a mod may use it this way is a matter of that component's licence
+  terms, which the mod author has to judge.
 - `InGameOverlays` (arrived in 1.16.0):
   - `IsAvailable` - whether an in-game overlay can be created now; asking does
     not start the browser.
@@ -55,6 +59,14 @@ double) stops compiling on every minor that adds a member to the interface.
     starts over the next frames. After the library has given up on the game's
     browser until a restart, the handle is returned and raises `Failed` with
     `EnvironmentFailed`.
+  - `PanelCovers(screenPoint)` - whether an in-game panel that takes the pointer
+    at the moment, of this or of any other mod, covers that point, in the pixels
+    `Input.mousePosition` gives (origin bottom left). For a mod that feeds the
+    pointer of a `Detached` overlay itself: a press or the wheel at a covered
+    point also reaches the panel. HUDs, hidden and parked panels, panels
+    without the pointer and a panel that was just shown and has not appeared yet
+    do not count. Main thread only; false on any other thread and while the
+    engine has not started.
 - `InGameOptions` (arrived in 1.16.0):
   - `Surface` - where the picture goes, `Screen` by default.
   - `TakeInputWhenShown` - whether a panel takes keyboard and mouse when it is
@@ -106,10 +118,10 @@ double) stops compiling on every minor that adds a member to the interface.
     cookies, local storage and cache.
   - A navigation cannot be stopped in this browser. When a page goes to an
     address that is not allowed, the library takes nothing from that document
-    and sends nothing to it once it has noticed, logs a warning and loads the
-    mod's page again; the other document is on screen in between. Three such
-    returns within ten seconds end in a blank page until the mod calls
-    `Navigate` or `LoadHtml`, without `Failed`.
+    and sends it nothing of the mod's once it has noticed, logs a warning and
+    loads the mod's page again; the other document is on screen in between.
+    Three such returns within ten seconds end in a blank page until the mod
+    calls `Navigate` or `LoadHtml`, without `Failed`.
   - `VirtualHosts` and `AcceptCertificates` make the overlay fail. The options
     that describe a window are accepted and ignored.
   - There are no DevTools and no popups. Script dialogs show nothing: `alert`
@@ -120,14 +132,15 @@ double) stops compiling on every minor that adds a member to the interface.
     switches the browser's download setting off, sends the browser an order to
     deny downloads and repeats that order every two seconds, and every 250 ms
     for 3 seconds after the engine has disposed one of its browser views. The
-    setting belongs to the browser, not to one overlay. `AllowDownloads` has no
+    repeats go on after an order that could not be sent; the first repeat of a
+    view that fails logs a warning. The setting belongs to the browser, not to one overlay. `AllowDownloads` has no
     effect.
   - The library tells the game's browser to refuse the permission requests of
     pages: location, notifications, camera, microphone, reading the clipboard,
     MIDI, display capture, motion and light sensors, idle detection, local
     fonts and window management. Writing to the
     clipboard is left alone. The orders are sent and repeated together with the
-    download order. The setting is browser-wide, so it also applies to the
+    download order, also when that one could not be sent. The setting is browser-wide, so it also applies to the
     game's own browser pages (the shop) while an in-game overlay exists. The
     browser answers none of these orders, so the library cannot tell whether it
     knows a permission name. A view that the game itself closes is not noticed,
@@ -153,16 +166,50 @@ double) stops compiling on every minor that adds a member to the interface.
     registered and that is not in `AllowedOrigins`. The library warns once per
     overlay when a registered user script can run on that origin. Origins listed
     at `Create`, pages from `LoadHtml` and a `Navigate` made right after
-    `Create` are not affected.
+    `Create` are not affected. If the page script cannot be registered for such
+    an origin, the library warns, and a later `Navigate` to that origin tries
+    again.
+  - When the browser takes no page scripts, or the page script does not report
+    in, `ChannelsFailed` is raised: pages of that overlay have neither
+    `window.overlay` nor the raw bridge, only `ExecuteScript` and the picture
+    work. A user script that the browser does not take is logged as a warning of
+    its own and leaves the channels as they are.
   - `LoadHtml` takes at most 1,400,000 characters.
   - `ExecuteScript` with a result runs the script inside an `eval` where the
     page allows it, so its top-level `let`, `const` and `class` do not become
     globals of the page (`var` and function declarations do). Where the page's
     content security policy forbids `eval`, the script runs unwrapped and the
     answer is null.
+  - A script with a result waits for the mod's page like any send, without a
+    time limit while it waits. The answer is null when there is none to give:
+    the script was dropped before it reached a page (the mod named another page,
+    the document on screen is not the mod's, or the buffer is full), the
+    document it ran in was replaced, it was not answered within 10 seconds of
+    being handed to the page, or the overlay failed or was disposed.
+  - `Navigate` or `LoadHtml` to another page drops, at the call, what was sent
+    and retained before it; what is sent after the call is for the new page. A
+    request that the page had received and not answered gets null when its
+    document is replaced. One not yet handed to a page waits for the mod's page,
+    so a request made right after a reload goes to the new document. A waiting
+    one that is dropped, because the mod named another page or the page ended up
+    somewhere else, is answered null at once. One that never enters the buffer,
+    because the document on screen is not the mod's or the buffer is full, is
+    answered at its deadline. An answer completes a request only on the channel
+    that was asked.
+  - When the page's process ends, the library loads the mod's page again, at
+    most twice in the life of an overlay; the next end raises `Failed` with
+    `RendererCrashed`. A further report while the reload has not started counts
+    as the same end. A reload that does not start within 10 seconds fails the
+    overlay the same way, and so does an end before the overlay is ready. With
+    no page set, or after the mod's page had been given up, nothing is loaded
+    and a warning says so.
+  - With `EventDispatch.Manual`, one `PumpEvents` call delivers the answers that
+    were waiting when it began; an answer that a callback causes during that call
+    comes with a later one.
   - While any in-game overlay has input, the game's controls are held back,
     the cursor is free and clicks beside a panel do not reach the game's
-    interface. A close key hides a panel, or makes a `Detached` overlay give
+    interface, from the moment a panel takes input, also before it has appeared.
+    A close key hides a panel, or makes a `Detached` overlay give
     the input back; one that types a character needs Ctrl or Alt. With
     `CloseKeys` empty or null, Escape is added and the log says so (a window
     overlay honours an empty list).
@@ -171,18 +218,102 @@ double) stops compiling on every minor that adds a member to the interface.
     registered with `{ latest: true }` gets none until the overlay is shown.
     `Dispose` raises no event.
 - A template for a mod, `examples/spt50/InGamePlugin.cs`: a panel the game
-  draws itself, opened on a hotkey, with a window as the fallback, and outlines
+  draws itself, opened on a hotkey, with a window as the fallback when the panel
+  fails or has no page channels, and outlines
   for a HUD and a `Detached` overlay. A mod that uses in-game overlays declares
   `[BepInDependency("com.anvil.weboverlay", ">=1.16.0")]`; one with a soft
   dependency checks for 1.16.0 before it touches the new types, see
   [docs/SOFT-DEPENDENCY.md](docs/SOFT-DEPENDENCY.md).
+- The SPT 5.0 demo shows three in-game overlays beside its window overlays, in
+  `WebOverlay.Demo50/DemoInGame.cs`: F6 a panel of 720 x 460 that takes keyboard
+  and mouse while shown (the same key or Escape closes it) and talks to the game
+  over a channel and a request; F5 a transparent HUD over the whole picture,
+  which never takes input; F3 a display-only page on an object of the demo's
+  own, 0.8 m wide, placed 1.2 m along the camera's view at the key press and
+  left there, removed by the same key. F3 needs a main camera, so it does not
+  work in the main menu. The keys are in the config section `Demo`. The SPT 4.1
+  demo behaves as before.
 - The test plugin of the 5.0 build holds a second plugin that runs the in-game
   engine on command and writes what it sees to the log. It is in no release.
 
+### Fixed
+
+Changes to the window overlays against 1.15.0, in both builds. "The probe" is the
+repository's test program, which runs the built library outside the game; the
+names and row labels below are its modes and rows.
+
+- Sends, scripts and requests issued right after `Navigate` or `LoadHtml` of
+  another page. 1.15.0 dropped everything still waiting when the new page's
+  navigation started, what the mod had sent after the call included. The drop now
+  takes only what was sent or retained before the call, and the rest goes to the
+  page the call named. A request of the mod's that is dropped is answered null at
+  once instead of at its deadline. After `Navigate` to the same new page twice in
+  a row, 1.15.0 handed a retained value of the old page to the new one; it is
+  dropped now. Run with the probe mode `retarget`, T2 to T5, T8 to T10 with two
+  retargets in a row, and T11 for the repeated `Navigate`.
+- A request across a reload of the same page. 1.15.0 bound a request that had
+  not yet been handed to a page to the document it was made in, so one made
+  right after `LoadHtml` with the same markup, or `Navigate` to the same URL,
+  ran to its deadline. It now goes to the new document (`retarget` T6 and T7).
+- After a navigation that the filter refuses once the browser has accepted it,
+  what waited since the call now goes to the page that stays, retained values set
+  since then included; 1.15.0 left it waiting (`retarget` T12 and T13). A
+  top-level `about:srcdoc` is the exception, since the browser replaces the page
+  there.
+- An answer completes a request only when it names the channel that was asked;
+  otherwise the request stays open for the right answer or its deadline. 1.15.0
+  took any answer with the request's number (`answer-channel` A2 and A3).
+- A failed overlay answers what is open: waiting scripts and requests get null
+  before `Failed`, and a later request gets null at once. In 1.15.0 a script that
+  was still buffered stayed open until `Dispose`, and a request waited for its
+  deadline. A mod that asks again from that null answer now gets the
+  next one at once, so it must not retry in a tight loop (`failed-settle` F2 to
+  F4; only a failed creation was run, not a renderer crash or a failure with a
+  reload pending).
+- A request handler that has not started when the handle is disposed is no longer
+  called; the reply is null and reaches the page only while the window is still
+  open (`dispose-quiet` D1 to D3; D3 calls the window's delegate directly, and
+  that the page receives the null was not observed). Once the game is shutting
+  down, nothing that was queued is delivered (`shutdown-queued` Q2 to Q5).
+- Channel names that are also names of object members, such as `constructor`,
+  `toString` and `__proto__`. In 1.15.0 `overlay.on` and `overlay.off` threw for
+  them and a request without a responder did not get a clean null; they now work
+  like any other name (`channel-names` N1 to N8).
+- Addresses in log lines. 1.15.0 printed them as they were, some cut at 200
+  characters. A line now shows a web address (`http`, `https`, `ws`, `wss`,
+  `ftp`), and any other with `//` after its scheme, as scheme, host, port and
+  path, without user name, password or fragment, with a query as `?...`. A file,
+  written as a `file:` address, a drive path or a share path, is shown as `file:`
+  and the last part of its path, without the folders or a computer name, or as
+  `file:` alone; the other spellings of a share and encoded separators are read
+  the same way. A `data:` address is `a data: address`; an `about:` address is
+  printed as it is; an address without `//` is named by its scheme
+  (`a javascript: address`) only for a fixed list of schemes, such as
+  `javascript` and `mailto`. What cannot be read with confidence is
+  `an unreadable address`, and that includes some correct but unusual addresses,
+  such as `localhost:8080/page.html` without a scheme, or an address with user
+  information and an `@` in its path. Tabs and line breaks are dropped, and a
+  printed address is cut at 200 characters. What is known to be printed all the
+  same is listed in `docs/API.md`. Only
+  log text changes (`log-addresses` L1 and L3 to L5, and `frame-blank` FB9; the
+  lines for a dropped message, a replaced page, a blocked download and a
+  certificate that is not covered have no row of their own). The forms listed
+  here were also run in `log-format` LF1 to LF5, which calls the formatter
+  directly, without a navigation. The in-game engine prints addresses the same
+  way; its log lines were not run.
+- A `blob:` address is printed as `blob:` and its inner address in the forms
+  above, and as `a blob: address` when the inner one starts with `blob:` again
+  (`log-format` LF4, which calls the formatter directly).
+- The null answer to a page's question on a reserved `__wo.` channel and the
+  answer to a page's drag request (`beginMove`, `beginResize`) now go only to
+  the document that asked, like the mod's own reply. In 1.15.0 both went to
+  whatever document was showing. Not run.
+
 ### Measured
 
-On one machine with SPT 5.0.0 and Direct3D 11, at 1920x1080 unless said
-otherwise, in the main menu and in a Factory raid, with one run each unless
+Unless a group says otherwise, on one machine with SPT 5.0.0 and
+Direct3D 11, at 1920x1080, in the main menu, in a Factory raid and, in one group, in the
+hideout, with one run each unless
 said otherwise. The groups below say which build of this version each figure
 belongs to.
 
@@ -274,8 +405,7 @@ permission orders:
   `VisibilityChanged`, `Ready`, `PageLoaded` and the queued channel messages in
   that order.
 
-With the last two builds before this version's code was final (the final code
-differs from the last one only in the text of one documentation comment):
+With two later builds:
 
 - A panel with no size and no place was 1536x918 at 192,81 on a 1920x1080
   picture and, after a change to 1280x720, 1024x612 at 128,54.
@@ -312,9 +442,7 @@ differs from the last one only in the text of one documentation comment):
   5.6 ms, 95th percentile 5.8 ms, slowest 8.8 ms), with no overlay 181.2
   (5.52 ms, 6.27 ms, slowest 19.8 ms).
 
-With the build before the last one (this version's code differs from it in
-the text of one documentation comment and in one added warning, which no run
-reached):
+With a build after those two:
 
 - The self test passed 23 of 23 checks on a panel, and on a HUD in exclusive
   fullscreen.
@@ -324,7 +452,7 @@ reached):
   fullscreen: the shop's page stayed and a click on a third category showed it.
 - The library logged no warning and no error in that session.
 
-With this version's code, in borderless fullscreen, in two game starts with
+With the build after that, in borderless fullscreen, in two game starts with
 fourteen other plugins loaded, of which only the one that drives the tests was
 used:
 
@@ -332,13 +460,108 @@ used:
   The library ran SPT's shop setup when the frames began, the game's shop
   opened and showed its content with the HUD drawn over it, and the self test
   passed 23 of 23 checks on that HUD.
-- The template `examples/spt50/InGamePlugin.cs`, built as it is: F7 opened the
+- The template `examples/spt50/InGamePlugin.cs`, built as it was then (its
+  `ChannelsFailed` fallback and material restore came later): F7 opened the
   panel, a click on its button brought the mod's answer into the page, F7
   closed the panel and the next F7 showed it with the page as it was, Escape
   closed it, and a quit with the panel shown ended the game. The template's
   window fallback, its failure handler and its outlines for a HUD and a
   `Detached` overlay were not run.
 - The library logged no warning and no error in these two starts.
+
+With the build before the last changes to the library and the demo, in the main
+menu and the hideout, in two game starts
+with 22 plugins loaded, of which fourteen are not the library's or SPT's and
+only the one that drives the tests was used among those (the screen mode,
+borderless fullscreen as the test plugin logged it at both starts, was not
+changed):
+
+- The self test passed 38 of 38 checks on a panel, 33 of 33 on a HUD and 33 of
+  33 on a `Detached` overlay.
+- In the run on the panel, a request made right after a reload was answered
+  after 15 ms. A request the replaced document had received got null 16 ms after
+  the reload. A request buffered for a page that was skipped got null after 0
+  ms. Requests on `toString`, `constructor` and `__proto__` without a responder
+  got null after 16 ms.
+- `PanelCovers` for a panel of 600 x 400 at 100,100 was true at the centre and
+  3 px inside each edge, false 3 px outside each edge, and false at the centre
+  after `Hide`.
+- With `EventDispatch.Manual`, after 1,024 posts in one frame a callback that
+  asks again on null ran 0 times before `PumpEvents` and once after one call.
+- An overlay disposed in the frame of its `Show` answered the callback
+  `Disposed` once after 2 frames and had created no browser; other overlays had
+  been created in that process before.
+- Three forced ends of a panel's page process: the page was loaded again twice,
+  with `PageLoaded` 50 ms later each time, and the third end raised `Failed`
+  with `RendererCrashed`. One warning was logged per end.
+- The demo: F6 showed the panel in the main menu, its buttons reached the mod
+  and the answer reached the page; F5 showed the HUD with the menu usable under
+  it; F3 in the main menu logged that there is no camera. The game's shop opened
+  with the demo HUD drawn over it, and F6 showed the panel over the shop.
+- In the second start, in the hideout, F3 put the page on its object, seen from
+  the overview; in first person F3 removed it and the next F3 placed a new one.
+  The window demo panel (F10) was shown in front of it.
+
+With the code as committed except for the address formatter, in the main menu,
+in one game start in borderless fullscreen with the same plugins loaded, each
+once:
+
+- The self test passed 38 of 38 checks on a panel, 33 of 33 on a HUD and 33 of
+  33 on a `Detached` overlay.
+- The demo's in-game panel (F6) showed the value the mod posts, a click on its
+  button brought the mod's answer into the page, and F6 closed it.
+- The demo's window panel (F10) appeared, a click on its button reached the
+  mod, and F10 closed it.
+- The library, its test plugins and its demo logged no warning and no error.
+
+With the code as committed, on 2026-12-25, in one game start in the SPT 5.0 game,
+main menu, borderless fullscreen:
+
+- The self test passed 38 of 38 checks on a panel, 33 of 33 on a HUD and 33 of
+  33 on a `Detached` overlay.
+- The demo's in-game panel was opened with its key, both its buttons were clicked
+  and its key closed it; the window panel was opened, its button clicked, and
+  closed.
+- The test plugin's `Format check`, which calls the formatter of the loaded
+  library, ran once on .NET 10. No text differed from what was expected and no
+  output held a marker (the inputs carry `MARK` where nothing should be
+  printed): `format check: SUMMARY rows=5 addresses=119 differ=0 marker=0 threw=0 odd=31 bad=0 runtime=10.0.16`.
+- No line of level Warning, Error or Fatal that names the library, and no line of
+  level Error or Fatal from any source.
+
+The SPT 4.1 build in the SPT 4.1 game, one short session on 2026-12-25, main
+menu only, no raid:
+
+- The `Format check` ran once on the game's Mono, again with no text that
+  differed and no marker:
+  `format check: SUMMARY rows=5 addresses=119 differ=0 marker=0 threw=0 odd=31 bad=0 runtime=Mono 4.0.30319.42000`.
+- The test plugin's panel and HUD were shown and reported their pages loaded.
+  The demo's window panel was opened, its button clicked, and closed; its HUD
+  was shown and hidden; its glass panel was shown and its two buttons worked.
+- Another installed mod that uses the library opened its own window panel, not
+  as a planned step, and the panel drew its content.
+- No line of level Warning, Error or Fatal that names the library. A quit with
+  the glass panel and that other panel shown ended the game.
+
+With the probe, which runs the built library outside the game, on the
+development machine with WebView2 runtime 159.0.4402.78, one mode at a time:
+
+- Five full passes on 2026-12-25, none with a FAIL or a SKIP. In the fifth, with
+  this version's code: 44 modes, each with exit code 0, 453 PASS lines, no FAIL
+  and no SKIP. Eight of the modes, with 50 rows, are new: `retarget`,
+  `answer-channel`, `failed-settle`, `dispose-quiet`, `shutdown-queued`,
+  `channel-names`, `log-addresses` and `log-format`.
+- The first seven new modes against the library built from the code before these
+  changes, whose window engine is that of 1.15.0 apart from the version number:
+  36 of the 43 rows failed there; the other 7 are setup, precondition and guard
+  rows. `log-format` was not run against that library, which has no formatter.
+- `log-format` (7 rows, LF0 to LF6) calls the formatter of the 4.1 library
+  directly. It ran with the final formatter, once alone and once in the fifth
+  full pass, and passed both times.
+- A script called the formatter of the final 5.0 library directly, on .NET
+  10.0.15, with 105 inputs, once. Four outputs held a marker, each a user name
+  or a password of digits in a place the browser reads as a host or a path (see
+  `docs/API.md`); no other output held one.
 
 ### Not tested
 
@@ -353,11 +576,38 @@ taken, whether a browser process stays behind after the game quits,
 with negative values, a default-size panel when the picture grows, a `Detached`
 overlay across a change of resolution beyond the one above, a camera request on
 a machine with a camera, the ambient light sensor, a purchase, a download or
-any page of the game's shop beyond its category lists while an in-game overlay
-lives, opening the shop while already in exclusive fullscreen, at which moment
-the browser drops the permission settings when a view closes, and whether it
-drops the download setting then. Exclusive fullscreen was run on one machine,
-with Direct3D 11, in three sessions.
+any page of the game's shop beyond its category lists and offers while an
+in-game overlay lives, opening the shop while already in exclusive fullscreen,
+at which moment the browser drops the permission settings when a view closes,
+and whether it drops the download setting then. Exclusive fullscreen was run on
+one machine, with Direct3D 11, in three sessions.
+
+Not run in the game with the code as committed: a raid, on either SPT line (the
+last raid ran an earlier build of 1.16.0); in the SPT 5.0 game the hideout,
+exclusive fullscreen and, of what the earlier groups list, anything beyond the
+self test, the two demo panels and the format check; in the SPT 4.1 game
+anything beyond the short main menu session above, so among others the demo's
+cube, the forced click-through key, the cursor HUD, the test plugin's disposal
+and stall entries, exclusive fullscreen and the fault cases. The changes to the
+window engine were otherwise run by the probe outside the game, and in the SPT
+5.0 game by the 5.0 build. Not run in the game with any build:
+the demo's in-game overlays in a raid or in exclusive fullscreen. Not run in the game at all: a real
+click or wheel over a panel that covers a `Detached` overlay's object,
+`PanelCovers` with a picture size that differs from the window's, a reload after
+a renderer end that does not start, a failed subscription to the browser-process
+event, the browser refusing the page scripts, a user script or the page script
+for a new origin, refused download or permission orders, the drag refusal to a
+document that is not the mod's, a fragment-only `Navigate` onto a document of
+another origin, the template's material restore and its `ChannelsFailed`
+fallback (compiled only), a `Dispose` while a panel is being revealed, the log
+form of addresses in in-game warnings, whether an overlay disposed at once on a
+fresh process starts no setup, the demo's `ChannelsFailed` and `Failed`
+handlers, and the demo's object across a scene change.
+
+Not run anywhere: an answer to a drag request or on a reserved channel that is
+held back on the direct path because the document that asked is no longer
+showing. On the game's Mono the address formatter was run on the inputs of the
+format check only.
 
 ## [1.15.0]
 

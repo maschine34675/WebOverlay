@@ -122,10 +122,10 @@ public class InGamePlugin : BasePlugin
                 wanted = visible;
         };
 
-        // The handler holds "panel", not the field, which may have moved on.
-        panel.Failed += () =>
+        // The handlers hold "panel", not the field, which may have moved on.
+        // Both may call this; only the first finds the panel still in use.
+        Action fallBack = () =>
         {
-            Log.LogWarning("in-game panel failed (" + panel.Failure + "): " + panel.FailureMessage);
             panel.Dispose();
             windowOnly = true;
             if (!ReferenceEquals(overlay, panel))
@@ -133,6 +133,17 @@ public class InGamePlugin : BasePlugin
             overlay = null;
             if (wanted)
                 OpenWindow();
+        };
+        panel.Failed += () =>
+        {
+            Log.LogWarning("in-game panel failed (" + panel.Failure + "): " + panel.FailureMessage);
+            fallBack();
+        };
+        // Without channels there is no window.overlay, which this page needs.
+        panel.ChannelsFailed += () =>
+        {
+            Log.LogWarning("in-game panel has no page channels");
+            fallBack();
         };
 
         Use(panel);
@@ -210,6 +221,8 @@ internal sealed class InGameShapes
     private IInGameOverlay hud;
     private IInGameOverlay page;
     private Material material;
+    private Renderer dressed;
+    private Material original;
 
     // A HUD is Transparent: it covers the whole picture and never takes input.
     // Show and hide it yourself; HudPlugin.cs says where a HUD should not be.
@@ -256,9 +269,19 @@ internal sealed class InGameShapes
 
     private void Dress(Renderer target)
     {
-        Material next = page?.CreateMaterial();
+        // The object may be gone by the time the overlay is ready. Asked first,
+        // so that no material is made for nothing.
+        if (page == null || target == null)
+            return;
+        Material next = page.CreateMaterial();
         if (next == null)
             return;
+        // The object's own material, noted once: ClosePage gives it back.
+        if (dressed == null)
+        {
+            dressed = target;
+            original = target.sharedMaterial;
+        }
         target.sharedMaterial = next;
         // The material is yours: destroy the one it replaces.
         if (material != null)
@@ -272,6 +295,8 @@ internal sealed class InGameShapes
     // Hitting the object is the mod's own job: cast the ray against your
     // object's own collider (a scene-wide cast can hit something else first),
     // then call these. If input is lost while a button is down, send Up.
+    // A panel drawn over your object gets the same click: start no press (and
+    // send no wheel) while InGameOverlays.PanelCovers(Input.mousePosition).
     public void Move(float x, float y) => page?.PointerMove(x, y);
 
     public void Down(float x, float y) => page?.PointerDown(x, y, 0);
@@ -297,6 +322,12 @@ internal sealed class InGameShapes
     {
         page?.Dispose();
         page = null;
+        // Give the object its own material back, unless something else has
+        // dressed it since.
+        if (dressed != null && material != null && dressed.sharedMaterial == material)
+            dressed.sharedMaterial = original;
+        dressed = null;
+        original = null;
         if (material != null)
             UnityEngine.Object.Destroy(material);
         material = null;

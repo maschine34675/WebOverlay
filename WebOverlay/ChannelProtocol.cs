@@ -132,7 +132,7 @@ namespace WebOverlay
         /// </summary>
         public const string Shim = @"(function () {
   if (!window.chrome || !window.chrome.webview || window.overlay) return;
-  var handlers = {}, responders = {}, pending = {}, next = 1;
+  var handlers = Object.create(null), responders = Object.create(null), pending = {}, next = 1;
   var env = /*!WO_ENV!*/;
   function send(o) { window.chrome.webview.postMessage(JSON.stringify(o)); }
   // A move or resize handed to the library. The page never sees the

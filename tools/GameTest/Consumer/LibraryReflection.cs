@@ -18,6 +18,96 @@ namespace WebOverlay.GameTest
         private const BindingFlags Instance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
         private const BindingFlags Static = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
 
+        /// <summary>
+        /// Runs the inputs of the probe mode log-format through the library's address
+        /// formatter and says, per row, how many came out as the probe expects. A text
+        /// that differs is not a failure by itself: the runtime decides what it reads
+        /// as an address, and the formatter then says "an unreadable address" or cuts
+        /// the text itself. A marker in a text, or an exception, is one.
+        /// </summary>
+        internal static List<string> FormatCheck()
+        {
+            var lines = new List<string>();
+            MethodInfo of = null;
+            try
+            {
+                of = typeof(WebOverlays).Assembly.GetType("WebOverlay.LogAddress", false)
+                    ?.GetMethod("Of", Static, null, new[] { typeof(string) }, null);
+            }
+            catch (Exception ex)
+            {
+                lines.Add("format check: looking for the formatter threw " + ex.GetType().Name);
+            }
+            if (of == null)
+            {
+                lines.Add("format check: this library has no WebOverlay.LogAddress.Of(string)");
+                return lines;
+            }
+
+            int addresses = 0, differ = 0, marker = 0, threw = 0;
+            LogFormatCases.Row[] rows = LogFormatCases.Exact();
+            foreach (LogFormatCases.Row row in rows)
+            {
+                string name = row.Label.Split(' ')[0];
+                int rowDiffer = 0;
+                for (int i = 0; i + 1 < row.Pairs.Length; i += 2)
+                {
+                    addresses++;
+                    string got = formatted(of, row.Pairs[i], ref threw);
+                    if (got == row.Pairs[i + 1])
+                        continue;
+                    rowDiffer++;
+                    bool marked = got != null && got.Contains(LogFormatCases.Marker);
+                    if (marked)
+                        marker++;
+                    lines.Add("format check: " + name + " differs" + (marked ? " AND SHOWS A MARKER" : "") + ": '"
+                        + shortened(row.Pairs[i]) + "' gave '" + (got ?? "null") + "', the probe expects '"
+                        + (row.Pairs[i + 1] ?? "null") + "'");
+                }
+                differ += rowDiffer;
+                lines.Add("format check: " + name + ": " + (row.Pairs.Length / 2) + " addresses, " + rowDiffer + " differ");
+            }
+
+            string[] odd = LogFormatCases.Odd();
+            int bad = 0;
+            foreach (string address in odd)
+            {
+                int before = threw;
+                string got = formatted(of, address, ref threw);
+                if (threw == before && got != null && got.Length <= 203 && !got.Contains(LogFormatCases.Marker))
+                    continue;
+                bad++;
+                lines.Add("format check: LF6 bad: '" + shortened(address) + "' gave '" + (got ?? "null") + "'");
+            }
+            lines.Add("format check: LF6: " + odd.Length + " addresses, " + bad + " bad");
+            lines.Add("format check: SUMMARY rows=" + rows.Length + " addresses=" + addresses + " differ=" + differ
+                + " marker=" + marker + " threw=" + threw + " odd=" + odd.Length + " bad=" + bad
+                + " runtime=" + (Type.GetType("Mono.Runtime") != null ? "Mono " : "") + Environment.Version);
+            return lines;
+        }
+
+        private static string formatted(MethodInfo of, string address, ref int threw)
+        {
+            try
+            {
+                return (string)of.Invoke(null, new object[] { address });
+            }
+            catch (Exception ex)
+            {
+                threw++;
+                return "threw " + (ex.InnerException ?? ex).GetType().Name;
+            }
+        }
+
+        // One log line per text: tabs and line breaks are written out.
+        private static string shortened(string text)
+        {
+            if (text == null)
+                return "null";
+            text = text.Replace("\t", "\\t").Replace("\r", "\\r").Replace("\n", "\\n");
+            return text.Length > 80 ? text.Substring(0, 80) + "..." : text;
+        }
+
         /// <summary>The loaded library's assembly version and, if readable, its product version.</summary>
         internal static string LibraryVersion()
         {

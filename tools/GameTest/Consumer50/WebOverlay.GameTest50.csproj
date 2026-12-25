@@ -34,6 +34,8 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <Compile Include="..\Consumer\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <!-- The inputs of the probe mode log-format, for the format check. -->
+    <Compile Include="..\..\Probe\LogFormatCases.cs" Link="Shared\LogFormatCases.cs" />
   </ItemGroup>
 
   <!-- No deploy step: the build copies nothing into a game folder. Place the DLL in BepInEx/plugins/ by hand. -->

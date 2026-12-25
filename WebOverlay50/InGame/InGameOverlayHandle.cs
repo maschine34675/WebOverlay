@@ -95,7 +95,14 @@ namespace WebOverlay
             if (!InGameHost.CanCreate)
                 return false;
             InGameHost.Register(view);
-            InGameHost.Post(view.Create);
+            // A handle disposed before the next drain must not start a browser,
+            // nor the preparation that goes with a start. The close that
+            // Dispose queues still runs and settles what was recorded.
+            InGameHost.Post(() =>
+            {
+                if (Volatile.Read(ref disposed) == 0)
+                    view.Create();
+            });
             return true;
         }
 
@@ -546,7 +553,11 @@ namespace WebOverlay
 
         private void drainAnswers()
         {
-            while (manualAnswers.TryDequeue(out Action action))
+            // Only what waited when the drain began. A callback that asks again
+            // while the command queue is full is refused and answered into this
+            // queue at once; draining until empty would then never return when
+            // the caller is the main thread, which alone empties that queue.
+            for (int left = manualAnswers.Count; left > 0 && manualAnswers.TryDequeue(out Action action); left--)
                 run(action);
         }
 

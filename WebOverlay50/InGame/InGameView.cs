@@ -48,6 +48,10 @@ namespace WebOverlay
         {
             public Action<string> Answer;
             public long Deadline;
+            // Only an answer on this channel completes it.
+            public string Channel;
+            // The document it was handed to; 0 while the browser does not have it.
+            public int SentTo;
         }
 
         private sealed class ScriptRun
@@ -83,7 +87,6 @@ namespace WebOverlay
         private const int LoadStartTimeoutMs = 10000;
         private const int LateStartMs = 20000;
         private const int KeyboardWaitMs = 2000;
-        private const int SameEndMs = 1000;
         // What the hello of a document with a data: or about: address says.
         private const string InlineIdentity = "inline";
         private const string Recreate =
@@ -137,7 +140,9 @@ namespace WebOverlay
         // docs/INTERNALS.md), and when exactly was not measured.
         private const int HurryAfterCloseMs = 3000;
         private const int HurryEveryMs = 250;
+        // Whether the last order to refuse downloads was accepted for sending.
         private bool downloadsDenied;
+        // When the orders were last sent; 0 while none are wanted yet.
         private long ordersSentAt;
 
         // Target and load state (design section 7).
@@ -145,7 +150,6 @@ namespace WebOverlay
         private string targetOrigin;
         private string targetHtml;
         private bool targetHandedOver;
-        private bool forgetOnStart;
         private bool loadPending;
         private int loadNotBefore;
         private bool awaitingStart;
@@ -178,13 +182,16 @@ namespace WebOverlay
         private readonly Queue<long> returns = new Queue<long>();
         private string rendererEnd;
         private int recoveries;
-        private long countedEndAt = -1;
+        // The load that follows an ended page process has not started yet.
+        private bool recovering;
 
         // Origins, in the form window.origin spells them.
         private readonly HashSet<string> allowedOrigins = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> listedOrigins = new HashSet<string>(StringComparer.Ordinal);
         private string lastOriginUrl;
         private string lastOrigin;
+        // Allowed origins for which the registration of the page script failed.
+        private readonly HashSet<string> coreStale = new HashSet<string>(StringComparer.Ordinal);
 
         // Messaging.
         private readonly List<Pending> outbox = new List<Pending>();
@@ -497,6 +504,7 @@ namespace WebOverlay
                 return;
             bool retargeting = targetHandedOver
                 && !(targetHtml == null && string.Equals(targetUrl, url, StringComparison.Ordinal));
+            string previousOrigin = targetOrigin;
             targetUrl = url;
             targetOrigin = origin;
             targetHtml = null;
@@ -508,10 +516,21 @@ namespace WebOverlay
             if (changesFragmentOnly(url))
             {
                 // The document stays, so no load events come to wait for.
+                // When it was not the target until now, this call makes it the
+                // target: what was kept for the old one is not for it, and
+                // without a new load nothing else lifts the shut-out.
+                if (previousOrigin != origin)
+                {
+                    forgetPageState();
+                    documentElsewhere = false;
+                }
                 browser.LoadUrl(url);
                 return;
             }
-            forgetOnStart |= retargeting;
+            // Forgotten at the call and not when the load starts, so that what
+            // the mod sends after this call stays for the new target.
+            if (retargeting)
+                forgetPageState();
             loadTarget();
         }
 
@@ -535,7 +554,10 @@ namespace WebOverlay
             returns.Clear();
             if (state != State.Ready)
                 return;
-            forgetOnStart |= retargeting;
+            // Forgotten at the call and not when the load starts, so that what
+            // the mod sends after this call stays for the new target.
+            if (retargeting)
+                forgetPageState();
             loadTarget();
         }
 
@@ -581,11 +603,13 @@ namespace WebOverlay
             requests[id] = new PendingRequest
             {
                 Answer = answer,
+                Channel = channel,
                 Deadline = InGameHost.NowMs + timeoutMilliseconds,
             };
             // The id travels with the send, so that the deadline can take a
-            // question that still waits back out of the outbox.
-            sendToPage(ChannelProtocol.Request(channel, payload, id), null, id, generation);
+            // question that still waits back out of the outbox. It is bound to
+            // no document: like a plain send it follows the target.
+            sendToPage(ChannelProtocol.Request(channel, payload, id), null, id, 0);
         }
 
         /// <summary>
@@ -594,7 +618,9 @@ namespace WebOverlay
         /// gives it (a script that threw answers the text "null", as there),
         /// or null when there is none to give (the page's policy forbids
         /// eval, in which case the script still runs; the document was
-        /// replaced; 10 s passed; failed; disposed).
+        /// replaced; 10 s after the script was handed to the page; failed;
+        /// disposed). Until it is handed over it waits for the page like any
+        /// send.
         /// </summary>
         internal void ExecuteScript(string script, Action<string> result)
         {
@@ -992,56 +1018,66 @@ namespace WebOverlay
             string[] bundle = InGameScripts.Bundle(Transparency, options.InjectTheme, OverlayHost.DiagnosePage,
                 secret, originArray(), options.UserScripts, warn);
             bool sent = browser.SendDevToolsMessage(InGameScripts.PageEnable(++devToolsId));
-            if (sent && !denyDownloads())
-                warn("the game's browser took no order to refuse downloads, so a download that a page of this"
-                    + " overlay starts may be written to the user's Downloads folder, and this overlay does not"
-                    + " refuse the permission requests of its pages.");
-            for (int i = 0; sent && i < bundle.Length; i++)
-                sent = browser.SendDevToolsMessage(InGameScripts.AddScriptOnNewDocument(++devToolsId, bundle[i]));
+            // Ordered even when the send before failed: refusing does not
+            // depend on the page scripts, and the orders are repeated.
+            if (!denyDownloads())
+                warn("the game's browser did not take every order to refuse downloads and permission requests,"
+                    + " so a download that a page of this overlay starts may be written to the user's Downloads"
+                    + " folder for now. The orders are sent again every few seconds.");
+            // Channels depend on the core script alone, which comes first.
+            sent = sent && browser.SendDevToolsMessage(
+                InGameScripts.AddScriptOnNewDocument(++devToolsId, bundle[0]));
             if (!sent)
             {
-                reportChannels(false, "the game's browser took no page scripts, so window.overlay and the user"
-                    + " scripts are missing in every page of this overlay"
-                    + (downloadsDenied ? ". " : ", and neither a download that a page starts nor a permission"
-                        + " request is refused by this overlay. ") + Recreate);
+                reportChannels(false, "the game's browser took no page scripts, so the user scripts are missing and"
+                    + " pages of this overlay have neither window.overlay nor the raw bridge"
+                    + " (window.chrome.webview); only ExecuteScript and the picture work. " + Recreate);
                 if (!gone)
                     beginAttaching();
                 return;
+            }
+            for (int i = 1; i < bundle.Length; i++)
+            {
+                if (!browser.SendDevToolsMessage(InGameScripts.AddScriptOnNewDocument(++devToolsId, bundle[i])))
+                    warnOnce("user script", "the game's browser did not take a user script, so it does not run in"
+                        + " the pages of this overlay. " + Recreate);
             }
             bundleRegistered = true;
             registerFrame = InGameHost.Frame;
             state = State.Registering;
         }
 
+        // False when any of the orders was not accepted for sending.
         private bool denyDownloads()
         {
             ordersSentAt = InGameHost.NowMs;
             downloadsDenied = browser != null
                 && browser.SendDevToolsMessage(InGameScripts.DenyDownloads(++devToolsId));
-            if (downloadsDenied)
-                denyPermissions();
-            return downloadsDenied;
+            bool permissionsDenied = denyPermissions();
+            return downloadsDenied && permissionsDenied;
         }
 
         // One message per permission: the channel carries no answers, so a
         // name this browser does not know must not take the others with it.
-        private void denyPermissions()
+        private bool denyPermissions()
         {
+            if (browser == null)
+                return false;
+            bool all = true;
             foreach (string permission in InGameScripts.DeniedPermissions)
-            {
-                if (!browser.SendDevToolsMessage(InGameScripts.DenyPermission(++devToolsId, permission)))
-                    return;
-            }
+                all &= browser.SendDevToolsMessage(InGameScripts.DenyPermission(++devToolsId, permission));
+            return all;
         }
 
-        // Stops after a send that failed: the browser wrapper has warned once.
+        // Goes on after a send that failed: a later one may get through.
         private void keepDownloadsDenied()
         {
-            if (!downloadsDenied || browser == null)
+            if (ordersSentAt == 0 || browser == null)
                 return;
             int every = InGameHost.BrowserClosedWithin(HurryAfterCloseMs) ? HurryEveryMs : DenyDownloadsEveryMs;
-            if (InGameHost.NowMs - ordersSentAt >= every)
-                denyDownloads();
+            if (InGameHost.NowMs - ordersSentAt >= every && !denyDownloads())
+                warnOnce("orders", "an order to refuse downloads or permission requests could not be sent again,"
+                    + " so the refusal may not be in force. It is tried again every few seconds.");
         }
 
         private void beginProof()
@@ -1061,7 +1097,9 @@ namespace WebOverlay
             if (!proofHello && !givenUp)
                 return;
             reportChannels(proofHello, "the page script did not report in, so channels and requests from the"
-                + " page do not work in this overlay. Dispose it and create a new one, and report this with the log.");
+                + " page do not work in this overlay: pages have neither window.overlay nor the raw bridge"
+                + " (window.chrome.webview), only ExecuteScript and the picture work. Dispose it and create a new"
+                + " one, and report this with the log.");
             if (!gone)
                 beginAttaching();
         }
@@ -1384,6 +1422,15 @@ namespace WebOverlay
                 awaitingStart = false;
                 // A Started that still comes soon belongs to this load.
                 startOverdueUntil = now + LateStartMs;
+                // After an ended page process this is not only a target that
+                // does not load: the view may not load anything any more.
+                if (recovering)
+                {
+                    fail(OverlayFailure.RendererCrashed, "the overlay is dead, because its page process ended and"
+                        + " the browser reported no start of the reload within " + LoadStartTimeoutMs / 1000
+                        + " seconds; dispose it and create a new one.");
+                    return;
+                }
                 failTarget("the browser reported no start of it within " + LoadStartTimeoutMs / 1000 + " seconds. An"
                     + " address that answers with a download ends like this, because downloads are refused. If it is"
                     + " a page and this repeats, dispose the overlay, create it again and report it with the log");
@@ -1449,44 +1496,45 @@ namespace WebOverlay
                 return;
             }
             // One end can be reported twice, for the view and for the browser's
-            // process. A second report shortly after a counted one loads again
-            // but uses up no recovery.
-            long now = InGameHost.NowMs;
-            bool sameEnd = countedEndAt >= 0 && now - countedEndAt < SameEndMs;
+            // process. While the load that answers the first report has not
+            // started, a further one is the same end: it uses up no recovery
+            // and loads nothing. Should that load never start, watchNavigation
+            // fails the overlay.
+            if (recovering)
+                return;
             closeDocument();
             if (gone)
                 return;
             // Nothing is loaded again for a view that shows no page of the mod.
             bool again = !gaveUp && (targetUrl != null || targetHtml != null);
-            if (!sameEnd)
+            if (!again)
             {
-                if (again && recoveries >= MaxRecoveries)
-                {
-                    fail(OverlayFailure.RendererCrashed, "the overlay is dead, because " + inner(how)
-                        + " and this keeps happening; dispose it and create a new one.");
-                    return;
-                }
-                countedEndAt = now;
-                if (again)
-                {
-                    recoveries++;
-                    warn("loading the page again (attempt " + recoveries + "), because " + inner(how) + ".");
-                }
-                else
-                {
-                    warn(inner(how) + "; no page is loaded again, because "
-                        + (gaveUp ? "the mod's page had been given up before" : "the mod has set none")
-                        + ". Call Navigate or LoadHtml to load one.");
-                }
+                warn(inner(how) + "; no page is loaded again, because "
+                    + (gaveUp ? "the mod's page had been given up before" : "the mod has set none")
+                    + ". Call Navigate or LoadHtml to load one.");
+                return;
             }
-            if (again)
-                loadTarget();
+            if (recoveries >= MaxRecoveries)
+            {
+                fail(OverlayFailure.RendererCrashed, "the overlay is dead, because " + inner(how)
+                    + " and this keeps happening; dispose it and create a new one.");
+                return;
+            }
+            recoveries++;
+            warn("loading the page again (attempt " + recoveries + "), because " + inner(how) + ".");
+            loadTarget();
+            // After the call, which clears it for every other caller. A start
+            // reported from inside the call leaves nothing to wait for.
+            recovering = awaitingStart;
         }
 
         // ---- Load state (design section 7) ----
 
         private void loadTarget()
         {
+            // A load for another reason, the mod's own call among them, takes
+            // the place of the one a recovery waits for.
+            recovering = false;
             if (targetUrl == null && targetHtml == null)
                 return;
             gaveUp = false;
@@ -1543,17 +1591,14 @@ namespace WebOverlay
             bool own = awaitingStart || InGameHost.NowMs < startOverdueUntil;
             awaitingStart = false;
             startOverdueUntil = 0;
+            if (own)
+                recovering = false;
             generation++;
             resetDocument();
             startedByView = own;
             documentIsMarkup = own && markupHandedOver;
             settleScripts();
-            // Only now is the previous target really being left.
-            if (forgetOnStart)
-            {
-                forgetOnStart = false;
-                forgetPageState();
-            }
+            settleSentRequests();
         }
 
         private void documentFinished()
@@ -1593,9 +1638,9 @@ namespace WebOverlay
             if (address == reportedFailure)
                 return;
             reportedFailure = address;
-            warn("the page did not load (" + address + "): " + why + ". Call Navigate or LoadHtml again when it"
-                + " can be loaded" + (outbox.Count > 0 ? "; " + outbox.Count + " send(s) stay buffered for it" : "")
-                + ".");
+            warn("the page did not load (" + (targetUrl == null ? address : LogAddress.Of(targetUrl)) + "): " + why
+                + ". Call Navigate or LoadHtml again when it can be loaded"
+                + (outbox.Count > 0 ? "; " + outbox.Count + " send(s) stay buffered for it" : "") + ".");
         }
 
         private void tryBecomeReady()
@@ -1722,6 +1767,7 @@ namespace WebOverlay
             pageLoaded = false;
             finishedAt = -1;
             settleScripts();
+            settleSentRequests();
         }
 
         // Design section 7 and M9: a navigation cannot be stopped in this
@@ -1810,7 +1856,9 @@ namespace WebOverlay
 
         private void allowOrigin(string origin)
         {
-            if (!allowedOrigins.Add(origin) || !bundleRegistered || browser == null)
+            bool added = allowedOrigins.Add(origin);
+            // A known origin is registered again only after its registration failed.
+            if ((!added && !coreStale.Contains(origin)) || !bundleRegistered || browser == null)
                 return;
             // The registered page script carries the list it was built with,
             // so a longer list needs another copy of it.
@@ -1819,9 +1867,12 @@ namespace WebOverlay
             if (!browser.SendDevToolsMessage(InGameScripts.AddScriptOnNewDocument(++devToolsId, core)))
             {
                 warn("the page script could not be registered for " + origin + ", so pages there have no"
-                    + " window.overlay. " + Recreate);
+                    + " window.overlay. Navigate to it again to retry. " + Recreate);
+                coreStale.Add(origin);
                 return;
             }
+            // The copy carries every allowed origin, so none is missing now.
+            coreStale.Clear();
             loadNotBefore = InGameHost.Frame + RegisterFrames;
             // The new copy is registered behind the user scripts, and the
             // earlier registrations cannot be taken back.
@@ -1928,6 +1979,8 @@ namespace WebOverlay
                 return;
             }
             browser.PostMessage(message);
+            if (requestId != 0 && requests.TryGetValue(requestId, out PendingRequest sent))
+                sent.SentTo = generation;
         }
 
         private void runScript(string script, Action<string> result)
@@ -1973,7 +2026,7 @@ namespace WebOverlay
                     return;
                 if (InGameScripts.TryReadResult(raw, out string json, out bool evalRefused))
                 {
-                    run.Result(json);
+                    settle(run, json);
                     return;
                 }
                 if (evalRefused && browser != null && run.Generation == generation)
@@ -1983,7 +2036,7 @@ namespace WebOverlay
                     warnOnce("eval", "the page's content security policy forbids eval, so ExecuteScript runs"
                         + " the script but answers null. Allow 'unsafe-eval' in the page to get results.");
                 }
-                run.Result(null);
+                settle(run, null);
             }
             catch (Exception ex)
             {
@@ -2008,7 +2061,10 @@ namespace WebOverlay
             }
             else if (kind == ChannelProtocol.KindAnswer)
             {
-                if (requests.TryGetValue(id, out PendingRequest waiting))
+                // On another channel it stays open for the right answer or the
+                // deadline.
+                if (requests.TryGetValue(id, out PendingRequest waiting)
+                    && string.Equals(waiting.Channel, channel, StringComparison.Ordinal))
                 {
                     requests.Remove(id);
                     waiting.Answer?.Invoke(payload);
@@ -2069,8 +2125,11 @@ namespace WebOverlay
         {
             warnOnce("drag", "the page asked to move or resize the overlay, which the in-game engine does not"
                 + " do; place it with SetBounds.");
-            if (requestId != 0)
-                deliverReply(ChannelProtocol.DragChannel, DragRefused, requestId, generation);
+            // Straight to the document that asked, also when it is not the
+            // mod's target: the page's gesture call has no timer of its own,
+            // and this answer carries nothing of the mod's.
+            if (requestId != 0 && !gone && browser != null)
+                browser.PostMessage(ChannelProtocol.Answer(ChannelProtocol.DragChannel, DragRefused, requestId));
         }
 
         // "x,y,w,h;x,y,w,h", as the page shim sends it; empty means no shape.
@@ -2161,7 +2220,16 @@ namespace WebOverlay
             Pending[] dropped = outbox.ToArray();
             outbox.Clear();
             foreach (Pending item in dropped)
+            {
+                // A question of the mod that is dropped here reaches no page,
+                // so it is answered now and not at its deadline.
+                if (item.RequestId != 0 && requests.TryGetValue(item.RequestId, out PendingRequest unsent))
+                {
+                    requests.Remove(item.RequestId);
+                    unsent.Answer?.Invoke(null);
+                }
                 item.Result?.Invoke(null);
+            }
         }
 
         private void forgetPageState()
@@ -2175,7 +2243,38 @@ namespace WebOverlay
             ScriptRun[] open = scripts.ToArray();
             scripts.Clear();
             foreach (ScriptRun run in open)
-                run.Result(null);
+                settle(run, null);
+        }
+
+        // Questions that a replaced document was asked: the next one does not
+        // know their ids. Those still in the outbox stay.
+        private void settleSentRequests()
+        {
+            var sent = new List<int>();
+            foreach (KeyValuePair<int, PendingRequest> entry in requests)
+            {
+                if (entry.Value.SentTo != 0)
+                    sent.Add(entry.Key);
+            }
+            var open = new List<PendingRequest>(sent.Count);
+            foreach (int id in sent)
+            {
+                open.Add(requests[id]);
+                requests.Remove(id);
+            }
+            foreach (PendingRequest request in open)
+                request.Answer?.Invoke(null);
+        }
+
+        // The browser holds on to the callback of a script, and through it to
+        // the run, until it answers. A settled run therefore lets go of the
+        // mod's callback and of the script text.
+        private static void settle(ScriptRun run, string json)
+        {
+            Action<string> reply = run.Result;
+            run.Result = null;
+            run.Script = null;
+            reply?.Invoke(json);
         }
 
         private void sweepDeadlines()
@@ -2213,7 +2312,7 @@ namespace WebOverlay
             foreach (ScriptRun run in scripts.ToArray())
             {
                 if (run.Deadline <= now && scripts.Remove(run))
-                    run.Result(null);
+                    settle(run, null);
             }
         }
 
@@ -2388,14 +2487,14 @@ namespace WebOverlay
             inputRefused = false;
             keyGuardFrame = InGameHost.Frame;
             prepareCloseKeys();
+            // For a panel as well: one shown after a pause takes the pointer
+            // only when it appears a few frames later, and until then nothing
+            // else keeps clicks from the game's interface.
+            InGameScreen.HoldBlocker(this, true);
             if (role == Role.Panel)
             {
                 screen.SetPointer(true);
                 screen.BringToFront();
-            }
-            else
-            {
-                InGameScreen.HoldBlocker(this, true);
             }
             raise(InputChanged, true, "InputChanged");
         }
@@ -2410,8 +2509,7 @@ namespace WebOverlay
             guard(() => applyKeyboard(false), "taking the keyboard back");
             if (role == Role.Panel)
                 guard(() => screen?.SetPointer(false), "taking the pointer back");
-            else
-                guard(() => InGameScreen.HoldBlocker(this, false), "taking the pointer back");
+            guard(() => InGameScreen.HoldBlocker(this, false), "taking the pointer back");
             if (notify)
                 raise(InputChanged, false, "InputChanged");
         }
@@ -2636,12 +2734,7 @@ namespace WebOverlay
             return text;
         }
 
-        // An address in a log line: inline pages have very long ones.
-        private static string brief(string url)
-        {
-            if (string.IsNullOrEmpty(url))
-                return "no address";
-            return url.Length <= 120 ? url : url.Substring(0, 120) + "...";
-        }
+        // An address in a log line, without what may be private in it.
+        private static string brief(string url) => string.IsNullOrEmpty(url) ? "no address" : LogAddress.Of(url);
     }
 }

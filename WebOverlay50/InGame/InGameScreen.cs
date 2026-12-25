@@ -240,7 +240,8 @@ namespace WebOverlay
         /// and the item is a pointer target. While at least one item has the
         /// pointer, the canvas's one invisible blocker sits directly below
         /// the lowest such item and keeps clicks beside the panels from the
-        /// game's own interface. No effect on a HUD.
+        /// game's own interface (see also <see cref="HoldBlocker"/>). No
+        /// effect on a HUD.
         /// </summary>
         internal void SetPointer(bool on)
         {
@@ -399,9 +400,11 @@ namespace WebOverlay
         }
 
         /// <summary>
-        /// Holds the canvas's blocker for an overlay that has no item (a
-        /// detached overlay with input), at the very bottom of the canvas.
-        /// Counted by owner.
+        /// Holds the canvas's blocker for an overlay with input, whether or
+        /// not it has an item with the pointer: a detached overlay has no item,
+        /// and a panel that is not revealed yet does not take the pointer. At
+        /// the very bottom of the canvas while no item has the pointer. Counted
+        /// by owner.
         /// </summary>
         internal static void HoldBlocker(object owner, bool on)
         {
@@ -424,6 +427,30 @@ namespace WebOverlay
             {
                 warnOnce("hold-blocker", "block clicks on the game's interface", ex);
             }
+        }
+
+        /// <summary>
+        /// Whether an item with the pointer covers that point, given in the
+        /// pixels of Input.mousePosition. The items are placed in pixels of the
+        /// game picture from its top left; Unity is asked with the item's own
+        /// rectangle, as for a click, so no conversion is made here.
+        /// </summary>
+        internal static bool PanelCovers(Vector2 screenPoint)
+        {
+            try
+            {
+                foreach (InGameScreen item in live)
+                {
+                    if (!item.isGone && item.hasPointer
+                        && RectTransformUtility.RectangleContainsScreenPoint(item.container, screenPoint, null))
+                        return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                warnOnce("covers", "tell whether a panel covers a point", ex);
+            }
+            return false;
         }
 
         /// <summary>Destroys the library's canvas with everything on it, at shutdown.</summary>
@@ -758,7 +785,8 @@ namespace WebOverlay
 
         // Sibling order is drawing and click order: items by order number,
         // HUDs first, then by sequence; the blocker directly below the lowest
-        // item with the pointer, or at the bottom when only an owner holds it.
+        // item with the pointer, or at the bottom while owners hold it and no
+        // item has the pointer.
         private static void applyOrder()
         {
             try

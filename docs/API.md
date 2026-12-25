@@ -223,7 +223,7 @@ only, 1.16.0) are listed in
 | `ClickThroughWhileGameHoldsMouse` | false | For an `Interactive` HUD: let the mouse through to the game while the game holds it (cursor locked, the player looking around) and take clicks while the cursor is free. The HUD's counterpart of `ClickThroughWhenUnfocused`, which does nothing for a HUD (see [Click-through at run time](#click-through-at-run-time)). 1.13.0. |
 | `RecoverStuckCursor` | true | For an `Interactive` HUD whose page uses CSS image cursors: when the browser keeps naming a cursor image it has already freed, send it one mouse move just outside the page and one back, so that the pointer shows the page's cursor again. The page sees the pointer leave and come back: one `mouseleave` and one `mouseenter` (on the root element and on the element under the pointer), about a millisecond apart, and one `mousemove` at the same position, roughly 100 to 200 ms after a button release (where it was measured; it can also come while the pointer rests). `false` switches it off. See [The mouse cursor](#the-mouse-cursor). 1.14.0. |
 | `VirtualHosts` | null | Folders served as `https://<host>/`, so the page can load real files (see [RECIPES.md](RECIPES.md#pages-with-real-files)). |
-| `AllowDownloads` | false | Let pages start downloads. Blocked by default, each blocked download one warning naming the URL: a page over a game has no business writing files to the player's disk (see [Downloads](#downloads)). On a pre-2021 runtime downloads stay browser-managed either way, and the log says so. 1.10.0. |
+| `AllowDownloads` | false | Let pages start downloads. Blocked by default, each blocked download one warning naming the URL (shortened since 1.16.0, see [Addresses in log lines](#addresses-in-log-lines)): a page over a game has no business writing files to the player's disk (see [Downloads](#downloads)). On a pre-2021 runtime downloads stay browser-managed either way, and the log says so. 1.10.0. |
 | `StartHidden` | false | Build the window and load the page, but never show the window until `Show()`. `Ready` and `PageLoaded` arrive while it is hidden; `VisibilityChanged` says nothing until a real transition (see [Starting hidden](#starting-hidden)). 1.13.0. |
 | `UserScripts` | null | Scripts of the mod that run in every document before the page's own scripts: an array of `UserScript` (`Source`, `TopFrameOnly`, `Origins`), registered in order right after the page shim (see [User scripts](#user-scripts)). 1.13.0. |
 | `AcceptCertificates` | null | Servers whose self-signed certificate this overlay accepts: an array of `AcceptedCertificate` (`Authority` as `host:port`, `Sha256` pin), each covered by `AllowedOrigins`; an entry that cannot be applied fails the overlay with `AcceptCertificatesInvalid` (see [Accepting a self-signed certificate](#accepting-a-self-signed-certificate), which also says what the browser remembers). 1.13.0. |
@@ -240,8 +240,8 @@ only, 1.16.0) are listed in
 | `Post(channel, payload, options)` | The same, `Retain`ed for pages that load later or only worth sending while `LatestOnly` (see below). |
 | `TryPost(...)` | The three `Post` overloads with an answer: true when the command entered the library's queue, false when it did not and will not (see below). 1.11.0. |
 | `PumpEvents()` | Deliver this overlay's waiting events, for `Dispatch = Manual`. |
-| `Request(channel, payload, answer)` | Ask the page a question; answered exactly once, `null` on timeout. |
-| `OnRequest(channel, handler)` | Answer questions the page asks with `overlay.request(...)`; null removes the handler. Take `(payload, reply)` instead of returning a value when the answer is not ready yet. |
+| `Request(channel, payload, answer)` | Ask the page a question; answered exactly once, `null` when there is no answer (see [Named channels and request/reply](#named-channels-and-requestreply)). |
+| `OnRequest(channel, handler)` | Answer questions the page asks with `overlay.request(...)`; null removes the handler. Take `(payload, reply)` instead of returning a value when the answer is not ready yet. Since 1.16.0 a handler that has not started when you dispose the handle is not called. |
 | `Transparency` | Which transparency this overlay got: `Composition`, `ChromaKey` or `None`. |
 | `ExecuteScript(script, result)` | Same, and hands back what the script evaluated to, as JSON. |
 | `OpenDevTools()` | Opens the browser developer tools (with `DevTools = true`). |
@@ -257,7 +257,7 @@ only, 1.16.0) are listed in
 | `VisibilityChanged` | The overlay became visible or invisible; only on real changes. Overlay thread. |
 | `PageLoaded` | Your page is live; fires again on every navigation. Overlay thread. |
 | `Ready`, `Failed` | Latched creation outcome - see above for threading. |
-| `ChannelsFailed` | The channel shim could not be installed: everything built on `window.overlay` is dead, while the window, raw `Post`/`MessageReceived` and scripts keep working. Latched like `Failed`. 1.10.0. |
+| `ChannelsFailed` | The channel shim could not be installed: everything built on `window.overlay` is dead, while the window, raw `Post`/`MessageReceived` and scripts keep working (an [in-game overlay](#differences-to-a-window-overlay) has no raw bridge then either). Latched like `Failed`. 1.10.0. |
 | `ChannelsAvailable` | Whether `window.overlay` will exist in this overlay's pages: null until known, then true or false for the overlay's lifetime. 1.10.0. |
 | `Dispose()` | Destroys the overlay window. |
 
@@ -273,6 +273,14 @@ died after bounded reload attempts - creating it again may work), `AcceptCertifi
 `OverlayOptions.AcceptCertificates` could not be applied as written - a mistake
 of the mod, 1.13.0; see [Accepting a self-signed certificate](#accepting-a-self-signed-certificate)).
 
+**After `Failed`.** A failed overlay answers the scripts and requests that are
+still open with `null`, and answers later ones with `null` at once (1.16.0; up
+to 1.15.0 a buffered script stayed open until the overlay was closed, and an
+open request waited for its deadline). So do not ask again from inside a `null`
+answer without a pause: on a failed overlay the next answer is `null` straight
+away, and the two would chase each other. After `Failed`, `Dispose()` the
+handle and create a new overlay if you want to try again.
+
 Every event above is delivered from the game's main thread instead when the
 overlay was created with `DispatchOnMainThread = true`, and waits for your own
 `PumpEvents()` call with `Dispatch = EventDispatch.Manual`. That includes the
@@ -281,9 +289,15 @@ late subscription is queued rather than run inside the `+=`, so do not read
 your fallback flag on the frame you subscribed.
 
 `ExecuteScript(script, result)` answers the callback exactly once - with the
-JSON the script evaluated to, or `null` when it could not run at all (no page,
-a page that is no longer your target, an overlay that closed, a rejected
-call, a renderer that crashed under it). That holds even if you dispose the
+JSON the script evaluated to, or `null` when it could not run at all (a page
+that is no longer your target, an overlay that failed or closed, a rejected
+call, a renderer that crashed under it, a script dropped before it reached a
+page). A script with a result waits for your page like any send, also while
+there is no page yet. In a window that wait, and the run after it, have no
+time limit of their own: the callback is answered once the script has run, was
+dropped, or the overlay failed or closed. An
+[in-game overlay](#differences-to-a-window-overlay) additionally answers
+`null` 10 seconds after the script was handed to the page. That holds even if you dispose the
 handle while the script is still running: closing the overlay answers whoever
 is waiting, rather than leaving them waiting forever - with
 `EventDispatch.Manual` too, where the answers owed at that moment go out on the
@@ -328,7 +342,8 @@ of your own component, and the library reacts at `Application.quitting` as on
 4.1. From the quit signal on, `WebOverlays.IsAvailable` is false and `Create`
 returns null, `Show`, `Hide` and `Toggle` do nothing, `IsVisible` keeps the
 value it had until `Dispose`, and no event, visibility answer or script result
-arrives. A null from `Create` or a missing answer at that point means the game
+arrives. Since 1.16.0 that includes what was already queued when the game began
+to shut down and is pumped or drained only afterwards. A null from `Create` or a missing answer at that point means the game
 is quitting: a watchdog on a request must not open a fallback then. While the
 library is stopping it also leaves your overlay windows to the operating system
 instead of destroying them: `Dispose()` still frees everything, only the window
@@ -464,7 +479,8 @@ stays hidden and alive (on SPT 5.0,
 replaced the request while it waited for the browser view; `Failed` and
 `Disposed` what they say, with `Disposed` winning over everything the request
 may have done; `QueueRefused` that the library's command queue refused it
-(see the flood note below) and nothing will happen - retry later. Two things
+(see the flood note below) and nothing will happen - retry in a later frame,
+not from inside the callback. Two things
 to know: every consumer's *first* request waits for the browser view and is
 answered before `Ready` - whether it ran before the creation or while the
 creation was waiting for the view - and `Applied` then means the native
@@ -1358,6 +1374,20 @@ the page changed, so its state is not the new page's state. (Setting state up
 *before* naming the first page is fine - that page is the one it was meant
 for.)
 
+**Sends around a `Navigate` or `LoadHtml`** (1.16.0). What you send after a
+call that names another page belongs to that page: messages, `Retain` values,
+scripts and requests. What was accepted before the call and has not reached a
+page yet is dropped, and a dropped script or request is answered `null` at once
+when it is dropped, without waiting for a deadline. A window drops it when the
+browser starts the new navigation, an in-game overlay at the call. Up to 1.15.0
+a window also dropped what was sent between the call and the start of that
+navigation. A request that has not yet been handed to a page when the same page
+is loaded again (a `Navigate` to the same URL, `LoadHtml` with the same markup)
+is put to the new document and answered by it; up to 1.15.0 it was answered `null` at its
+deadline. When the address filter refuses a `Navigate` of yours, the page that
+stays receives what waited since the call (see
+[When the page navigates by itself](#when-the-page-navigates-by-itself)).
+
 **Latest-only** drops a payload that has not been sent yet when a newer one on
 the same channel arrives, which is what per-frame telemetry wants. It applies
 while the library still holds the message; once it has gone to the browser
@@ -1368,13 +1398,31 @@ where a backlog actually forms:
 overlay.on('frame', draw, { latest: true });   // newest payload, once per frame
 ```
 
-A request is answered **exactly once**: with the other side's reply, with
-`null` when nothing answers that channel, with `null` when the deadline
-(five seconds by default, `Request(..., timeoutMilliseconds)` to change it)
-passes - and with an immediate `null` in the one pathological case of the
-overlay command queue refusing it under a message flood, rather than a caller
-waiting five seconds for a timeout on a question nobody was ever asked.
-`ExecuteScript(script, result)` answers `null` in that same case. So neither side can hang the other, whatever the page does.
+A request is answered **exactly once**: with the other side's reply or with
+`null`. Your `Request` is answered `null`
+
+- when its deadline passes (five seconds by default,
+  `Request(..., timeoutMilliseconds)` to change it),
+- when the page has no responder for the channel,
+- when the overlay has failed or was closed,
+- when `Navigate` or `LoadHtml` to another page drops it before it reached a
+  page,
+- in an in-game overlay, also when the document the question was handed to is
+  replaced (in a window such a question ends at its deadline),
+- and at once when the overlay command queue refuses it under a message flood,
+  rather than after a timeout on a question nobody was ever asked.
+
+An answer that arrives on another channel than the one you asked on does not
+count; the request stays open. A request that is dropped without entering the
+outbox (the document showing is not your target, or the outbox is full) is
+answered `null` at its deadline, not at once.
+`ExecuteScript(script, result)` answers `null` in the flood case too. So
+neither side can hang the other with a request, whatever the page does.
+
+**Channel names.** Any string works, also names such as `toString`,
+`constructor`, `__proto__` and `hasOwnProperty` (names that begin with `__wo.`
+belong to the library, see below). Up to 1.15.0 the page's half did not handle
+those four.
 
 **The flood note.** The library's command queue is one queue for every
 overlay of every mod, drained by one thread. Each overlay has a share of it
@@ -1390,7 +1438,7 @@ dropped with nothing said to the caller, the log line being the only trace;
 finished report, a configuration - can be kept for a retry. True is
 admission, not delivery: a queued message can still be lost to the outbox
 limit before the page loads (plain sends - a `Retain`ed one is kept), to a
-document that is not your target, to a retarget, to a renderer crash without
+document that is not your target, to a retarget that comes after it, to a renderer crash without
 `Retain`, or to a failure racing it; the page acknowledges through `Request`
 or `ExecuteScript(script, result)` when it must. During shutdown `TryPost`
 answers true, like every other call's silent acceptance. Before 1.11.0 the
@@ -1409,6 +1457,10 @@ overlay.OnRequest("rescan", (payload, reply) => StartCoroutine(Rescan(reply)));
 from your driver's `Update`, or call `reply` from a worker.
 Under the default dispatch this handler runs on the library's thread, so take
 `MainThread` if starting the work touches Unity.)
+
+A handler that has not started when you dispose the handle is not called; the
+page is answered `null`, which reaches it only while the window is still open
+(1.16.0; up to 1.15.0 the handler was still called).
 
 The page can raise its own deadline with `overlay.request(channel, payload,
 timeoutMs)` when it expects to wait. A reply that arrives after the page gave
@@ -1488,7 +1540,11 @@ and resize corners (see
 promise that settles once when the gesture ends - `'moved'`, `'unchanged'` or
 `'refused'` - and is the page's only sign that it ended, since the page sees
 no `pointerup` for a press the library took over. On an older library they
-are missing, so guard them: `if (overlay.beginMove) ...`.
+are missing, so guard them: `if (overlay.beginMove) ...`. One limit of a
+window overlay: a drag request from a document that is not your target gets no
+answer, so that promise stays open as long as the document does. And since
+1.16.0 the answer goes only to the document that asked: when another document is
+showing by then, it is not delivered.
 
 **Order.** Messages a mod posts arrive at the page in the order it posted
 them - across channels, not merely within one, because every send goes through
@@ -1553,7 +1609,9 @@ neither loads anything, and both take the origin of the document that
 navigated the frame, so they open nothing the page could not already do by
 writing into an empty frame. Everything else a frame goes to must be in the
 allow-list, as for the top level: a frame to an origin nobody allowed or to a
-`data:` URI is refused with a warning naming it, and keeps its empty
+`data:` URI is refused with a warning naming it (a `data:` address only as
+"blocked navigation to a data: address.", see
+[Addresses in log lines](#addresses-in-log-lines)), and keeps its empty
 document. The top level keeps its own rule: `about:blank` only for the mod's
 `LoadHtml` page, `about:srcdoc` never. Measured with the probe mode
 `frame-blank` on a page of a virtual host and on a `LoadHtml` page (rows
@@ -1607,9 +1665,14 @@ host, a `LoadHtml` page and a page of a local server (rows 300-326):
   is true, what waited is sent to it right away, and your answer to a
   question the page asked before it navigated still reaches it. No
   `PageLoaded` fires, because the page never left.
+- **A `Navigate` of yours that the filter refuses** leaves the page showing as
+  your target, and since 1.16.0 that page receives what waited since the call,
+  `Retain` values set since then included. Up to 1.15.0 it stayed waiting for
+  another load. `about:srcdoc` is the exception (below).
 - **Your own `Navigate` to a URL that redirects that way** is a page that
   did not load, like any failed load: the warning "the page did not load
-  (...)" names the URL you asked for, `IsPageLoaded` stays false and sends
+  (...)" names the URL you asked for (shortened, see
+  [Addresses in log lines](#addresses-in-log-lines)), `IsPageLoaded` stays false and sends
   wait for a page that loads. The old page stays visible, but it is no
   longer your target, and its `Retain` values were dropped when your
   navigation started, as for every retarget.
@@ -1636,6 +1699,43 @@ host, a `LoadHtml` page and a page of a local server (rows 300-326):
   a warning that the page did not load. A page sent to `about:srcdoc` left
   `IsPageLoaded` true although it was gone, and scripts and sends were
   dropped as "not the mod's target document".
+
+### Addresses in log lines
+
+Logs get passed around, so since 1.16.0 the library prints an address
+shortened:
+
+- A web address (`http`, `https`, `ws`, `wss`, `ftp`), and any other with `//`
+  after its scheme: scheme, host, port and path in your spelling, a query as
+  `?...`, no fragment, no user name and no password.
+- A file in any spelling (a `file:` address, a drive path, a share path):
+  `file:` and the last part of its path, without the folders or a computer name,
+  or `file:` alone. The other spellings of a share and encoded separators are
+  read the same way.
+- A `data:` address: `a data: address`. An `about:` address: as it is.
+- An address without `//`: its scheme only (`a javascript: address`), and only
+  for `javascript`, `mailto`, `tel`, `sms`, `urn`, `view-source`, `filesystem`
+  and the web schemes.
+- A `blob:` address: `blob:` and the inner address by these rules, or
+  `a blob: address` when the inner one starts with `blob:` again.
+- What cannot be read with confidence: `an unreadable address`. That includes
+  some correct but unusual addresses, such as `localhost:8080/page.html` without
+  a scheme, or an address with user information and an `@` in its path.
+
+Tabs and line breaks are dropped, and a result over 200 characters is cut and
+ends in `...`. Only the printed text changes: what the library compares and
+allows is the address as you wrote it. Up to 1.15.0 the address was printed as
+it was, some lines cut to a length.
+
+This shortens what a log shows; do not rely on it to keep a secret out. Known
+and left: the path of a web address and the last part of a file path are printed
+whatever they hold; an `about:` address is printed whole; and a user name or
+password that the browser itself would read as a host or a path is printed as
+the browser reads it. The scheme of an address with `//` is printed as written.
+In a `file:` address only encoded separators are decoded: an encoded `#` or `?`
+is printed with what follows it in the last part, and behind a device prefix
+whose `?` or `.` is itself encoded a computer name can be printed. A page
+addressed as `file:///.../index.html#/route` is shown as `file:` alone.
 
 ## What pages share
 
@@ -1708,7 +1808,7 @@ mouse.
 
 Downloads are refused unless `AllowDownloads` is set; the browser's own bar never
 appears. Every blocked download that reaches the library is a warning of its own
-naming the URL, and the library collapses nothing and remembers nothing: a
+naming the URL (shortened, see [Addresses in log lines](#addresses-in-log-lines)), and the library collapses nothing and remembers nothing: a
 second overlay, or the mod loading the page again, logs the same URL again
 (rows 255-257). Three scripted clicks on the same `data:` link in one loaded
 page produced one line; other URLs and other triggers were not measured, so do
@@ -1723,10 +1823,10 @@ file dialog of `<input type="file">`: that one is in
 Arrived in 1.16.0, in the build for SPT 5.0 only. An in-game overlay shows a
 page that is rendered by the browser the game ships (the one behind the game's
 own shop) and drawn by the game itself: over the game's picture, or on an
-object of your own. There is no window. It is an addition:
-`WebOverlays.Create` and window overlays are unchanged, the build for SPT 4.1
-has none of the types below, and no browser of the game is started and nothing
-is drawn with it unless a mod calls `InGameOverlays.Create`.
+object of your own. There is no window. It is an addition: it does not change
+how a window overlay works, the build for SPT 4.1 has none of the types below,
+and no browser of the game is started and nothing is drawn with it unless a mod
+calls `InGameOverlays.Create`.
 
 What you get back is an `IInGameOverlay`, which is an `IWebOverlay`:
 `Navigate`, `LoadHtml`, `Show`, `Hide`, `Toggle`, channels and requests,
@@ -1754,9 +1854,10 @@ makes no statement about it.
 
 A mod can use both kinds. The in-game engine does not use the WebView2 runtime
 that window overlays need (read from the code). Window overlays next to in-game
-overlays were run once: a click-through HUD and a framed panel were on screen
-together with in-game ones, and after they were closed an in-game panel took a
-real click. By the way they are drawn, a window overlay lies over every in-game
+overlays were run: in one session a click-through HUD and a framed panel were on
+screen together with in-game ones, and after they were closed an in-game panel
+took a real click; in a later one a window panel was shown in front of an
+in-game screen on a quad. By the way they are drawn, a window overlay lies over every in-game
 overlay, whatever its `Order`. What input, close keys and the cursor do while
 both kinds are up was not run.
 
@@ -1779,6 +1880,10 @@ machine (Direct3D 11, one display of 1920x1080 at 60 Hz), in three sessions:
 - The game's shop, open when the mode was switched on by the test plugin,
   stayed and took a click on a category, with a HUD drawn over it.
 
+The self-test has grown since that run: in a later session, not in exclusive
+fullscreen, it passed 38 of 38 checks on a panel, 33 of 33 on a HUD and 33 of
+33 on a detached overlay.
+
 ### Creating one
 
 `InGameOverlays` (static):
@@ -1786,6 +1891,7 @@ machine (Direct3D 11, one display of 1920x1080 at 60 Hz), in three sessions:
 | Member | Meaning |
 |---|---|
 | `IsAvailable` | Whether an in-game overlay can be created right now: false before the library has started, while the game quits, when the game's browser is not there, and after the library has given up on that browser until the game is restarted. Asking does not start the browser, and true does not show that the browser will start. |
+| `PanelCovers(Vector2 screenPoint)` | Whether an in-game panel that takes the pointer, of any mod, covers that point of the screen; see [IInGameOverlay](#iingameoverlay). Main thread only. |
 | `Create(title, options = null, inGame = null)` | A new `IInGameOverlay`, or null. Any thread. Returns at once; the browser starts over the next frames, and `Ready`, `PageLoaded` or `Failed` say how it went. A plugin's `Load` is not too early: in one run a HUD created there was ready at the thirteenth frame, and the game's shop worked afterwards. |
 
 `options` is the same `OverlayOptions` a window takes; `inGame` is an
@@ -1804,10 +1910,11 @@ first. The project is set up as for any 5.0 mod, see
 The samples show only the calls. A 5.0 plugin gets no Unity messages itself,
 so call them from a driver component of your own, as
 [`examples/spt50/InGamePlugin.cs`](../examples/spt50/InGamePlugin.cs) does;
-that file is a whole plugin with a window as the fallback. Built as it is, its
-panel was run in the game once: the hotkey opened and closed it, the button
-got its answer and Escape closed it. Its window fallback and its outlines for
-the other two shapes were only compiled.
+that file is a whole plugin with a window as the fallback. Its panel was run in
+the game once: the hotkey opened and closed it, the button got its answer and
+Escape closed it. That run was made before the file got its `ChannelsFailed`
+fallback and the handling that gives an object its own material back; those, its
+window fallback and its outlines for the other two shapes were only compiled.
 
 **A panel on a hotkey.** It takes keyboard and mouse while it is shown.
 
@@ -1886,7 +1993,9 @@ here too, what it says about the window does not.
 
 **A detached overlay on an object of your own.** The library draws nothing.
 You put the picture on the object, tell the page where the pointer is, and say
-when the overlay has input.
+when the overlay has input. A panel drawn over your object gets the same click,
+so the sample starts no press and sends no wheel while
+`InGameOverlays.PanelCovers` returns true for the mouse position.
 
 ```csharp
 private IInGameOverlay page;
@@ -2000,13 +2109,16 @@ private void UpdatePage()
     if (inside)
     {
         page.PointerMove(lastX, lastY);
-        if (Input.GetMouseButtonDown(0))
+        // A panel drawn over the quad gets the same click: start no press and
+        // send no wheel there.
+        bool covered = InGameOverlays.PanelCovers(new Vector2(mouse.x, mouse.y));
+        if (!covered && Input.GetMouseButtonDown(0))
         {
             pressed = true;
             page.PointerDown(lastX, lastY, 0);
         }
         float wheel = Input.mouseScrollDelta.y;
-        if (wheel != 0f)
+        if (!covered && wheel != 0f)
             page.Scroll(lastX, lastY, 0f, -wheel * 100f);
     }
     // A press that began on the page is released there, also when the mouse
@@ -2121,6 +2233,19 @@ screen the library feeds mouse and keyboard itself. They do not ask whether the
 overlay has input: a pointer call reaches the page of any overlay that is
 `Ready` (read from the code).
 
+**A panel over your object.** A mod that feeds the pointer of a detached overlay
+itself should start no press and send no wheel while
+`InGameOverlays.PanelCovers(Input.mousePosition)` returns true: a panel drawn
+there gets the same click. The point is in the pixels `Input.mousePosition`
+gives, origin bottom left. Only panels that take the pointer count: not HUDs,
+not hidden or parked panels, not panels without input, and not a panel that was
+just shown and has not appeared yet. Call it on the game's main thread; on any
+other thread, and before the in-game engine has started, it returns false. The
+test plugin's self-test asked it in the game at a panel of 600 x 400 (true at
+the centre and just inside each edge, false just outside each edge and after
+`Hide`). It was not run with real pointer input, nor with a picture size that
+differs from the window's.
+
 ### Threading and events
 
 - `Texture` and `CreateMaterial()` are for the game's main thread. Off it they
@@ -2139,6 +2264,10 @@ overlay has input: a pointer call reaches the page of any overlay that is
   already said the page was loaded; one `PumpEvents()` call then delivered
   `VisibilityChanged`, `Ready`, `PageLoaded` and the queued channel messages,
   in that order, inside the call.
+- `PumpEvents()` delivers the answers that waited when it began; an answer that
+  arrives while it runs comes with the next call. After `QueueRefused`, retry
+  in a later frame, not from inside the callback: a refusal can be answered at
+  once.
 - `OnRequest` handlers and the answers of `Request`, `ExecuteScript` and
   `Show(completed)` arrive on the game's main thread too, also under the
   default dispatch (with `Manual` they wait for `PumpEvents()`). A handler
@@ -2161,7 +2290,8 @@ without area parks it.
   (commands that end something already begun still go through), the cursor is
   free, and clicks beside a panel do not reach the game's interface: an
   invisible layer over the whole picture takes them. Measured in the menu, in a
-  raid and on the raid end screen.
+  raid and on the raid end screen. The layer is there from the moment an overlay
+  takes input, also for a panel that has not appeared yet.
 - **Unity's `Input` is not held back.** Your plugin, and every other plugin that
   polls keys, still sees what is typed into the page. That is why a mod's
   hotkey works while its panel is open, and why a hotkey that is a letter
@@ -2216,7 +2346,7 @@ without area parks it.
 `FreeCursorWhileShown`, `ClickThroughWhenUnfocused`,
 `ClickThroughWhileGameHoldsMouse` and `RecoverStuckCursor`. `DevTools` is
 ignored with one Info line; `AllowDownloads` and `Interactive` are ignored with
-a warning each (the engine refuses downloads in any case, see below, and a HUD
+a warning each (the engine asks the browser to refuse downloads in any case, see below, and a HUD
 never takes input, so use a panel for a page the player clicks).
 
 **Options that make the overlay fail:** `VirtualHosts` (`Failed` with
@@ -2249,7 +2379,8 @@ HUD: there is no see-through panel.
   the shape has area again; such an overlay takes no pointer). Another shape
   is ignored with one Info line.
 - The page's `overlay.beginMove()` and `beginResize()` answer `'refused'`, with
-  one warning (seen in the game). Place a panel with `SetBounds`.
+  one warning (seen in the game). The answer goes to the document that asked,
+  also when it is not your target. Place a panel with `SetBounds`.
 - `SetBounds` places and sizes a panel, sizes the page of a detached overlay
   and does nothing to a HUD. For a panel x and y are pixels of the game picture
   and a panel that fits is kept wholly on it (see
@@ -2260,6 +2391,18 @@ HUD: there is no see-through panel.
   `VisibilityChanged(false)` for a visible overlay under the default dispatch.
   Requests, script results and visibility answers that are still owed are
   given.
+- A handle disposed in the frame it was created starts no browser; the callback
+  of a `Show(completed)` made on it answers `Disposed` (seen in the game, after
+  other overlays had already been created in that process).
+
+**When the page channels fail.** `ChannelsFailed` is raised when the game's
+browser does not take the library's page script, or when that script does not
+report in. Pages then have neither `window.overlay` nor the raw bridge
+(`window.chrome.webview`); `ExecuteScript` and the picture still work. That
+differs from a window, where raw `Post` and `MessageReceived` keep working. A
+user script that the browser does not take only logs a warning. If your page
+needs channels, fall back on `ChannelsFailed` as you do on `Failed`, as the
+template does. None of this was provoked in the game.
 
 **There is no** DevTools and no popup: a page that asks for a new window gets
 none, with one warning.
@@ -2286,8 +2429,14 @@ game's own shop pages while an in-game overlay lives (the shop opened and its
 category lists worked with the orders in force; no download was tried there),
 and whether the browser drops it when another view closes
 (the library repeats it, see the next paragraph). The library logs nothing when
-a download is refused. If the browser does not take the order at all, a warning
-says that downloads and permission requests are not refused by that overlay.
+a download is refused. If an order to refuse downloads or permissions is not
+taken for sending when the overlay starts, it warns "the game's browser did not
+take every order to refuse downloads and permission requests, so a download that
+a page of this overlay starts may be written to the user's Downloads folder for
+now. The orders are sent again every few seconds." When a later repeat fails, it
+warns once for that overlay: "an order to refuse downloads or permission
+requests could not be sent again, so the refusal may not be in force. It is
+tried again every few seconds." Neither warning was provoked.
 
 **Permissions, passwords, autofill.** A window overlay denies permission
 requests and switches password saving and autofill off. The in-game engine
@@ -2304,7 +2453,8 @@ were not looked at.
 - The browser gives no answer to these orders, so a permission name it does not
   know fails without the library being able to tell.
 - The browser drops such settings made through one view when that view closes,
-  also for the others. The engine sends its orders again every 2 seconds, and
+  also for the others. The engine sends its orders again every 2 seconds, also
+  after a send that failed, and
   every 250 ms for 3 seconds after it has disposed one of its views. A view the
   game itself closes is not noticed; there the 2 second repeat applies.
 
@@ -2364,7 +2514,8 @@ navigation that is not allowed and the page stays. It also holds frames to the
 allow-list; an in-game overlay does not, so a frame goes wherever the page
 sends it. For the page itself, the library shuts the new document out once the
 browser reports it (takes nothing from it, sends nothing to it), logs a warning
-that names the address, and loads your page again.
+that names the address (shortened, see
+[Addresses in log lines](#addresses-in-log-lines)), and loads your page again.
 
 - The foreign document is on screen for the frames in between: about 50 ms in
   the test, and 0.3 s for a second navigation to the same address, for which
@@ -2391,8 +2542,11 @@ that names the address, and loads your page again.
 - `ExecuteScript(script, result)`: a script that throws answers the text
   `"null"`. The answer is null (no text) when the page's
   Content-Security-Policy forbids `eval` (the script then runs once, with one
-  warning), when the document was replaced, after 10 seconds, when the call
-  failed or when the overlay was disposed.
+  warning), when the document was replaced, 10 seconds after the script was
+  handed to the page, when the call failed, when the script was dropped before
+  it reached your page, or when the overlay failed or was disposed. Until it is
+  handed over it waits for your page like any send, and the 10 seconds have not
+  begun.
 - Where `eval` is allowed, a script run for its result runs inside an `eval`,
   so its top-level `let`, `const` and `class` do not become globals of the page
   (`var` and function declarations do). Where the policy refuses `eval`, the
@@ -2406,6 +2560,9 @@ that names the address, and loads your page again.
   scripts need it. Seen: with such a late origin the user script found
   `window.overlay` undefined, a script run later found it, and the warning was
   logged; with the origin listed the user script found it, with no warning.
+  If the registration of the page script for such a later origin fails, pages
+  there have no `window.overlay` and a warning says so; the next `Navigate` to
+  that origin tries again (not provoked).
 - A frame of the page gets no `window.overlay`; in a window it gets its own,
   although what it sends does not arrive there either.
 - A hidden overlay's page reports `document.visibilityState` as `hidden` and
@@ -2419,10 +2576,13 @@ that names the address, and loads your page again.
   raid, so a HUD's animation steps at about half the game's rate or less in
   those two cases; how far its picture lags behind the game was not measured.
 - Retained values and buffered sends are kept across a reload of the same
-  target and dropped when you load another one, as in a window.
+  target. When you load another one, what you sent before that call is dropped
+  at the call and what you send after it is for the new page.
 - `Navigate` to the loaded address with only the part after `#` changed moves
   inside the document, without `PageLoaded`; the very same address again
-  reloads it.
+  reloads it. One case is different: when such a move is made on a document of
+  another origin than your previous target, that document becomes your target
+  and what was kept for the old one is forgotten (not run).
 - A load the browser never starts is reported after 10 seconds as a failed
   load, with a warning. A `Navigate` to an address that answers with a download
   ends like this, because downloads are refused: seen after 10.2 seconds, with
@@ -2433,11 +2593,16 @@ that names the address, and loads your page again.
 above did not go through), `ViewFailed` (this overlay could not be built, or a refused
 first address), `VirtualHostFailed`, `AcceptCertificatesInvalid`,
 `RendererCrashed` or `Unknown` (the overlay's per-frame work kept failing). A
-page process that ends is answered by loading the page again, twice at most,
-then `RendererCrashed`; one that ends before the overlay is `Ready` is not
-retried, the overlay fails with `RendererCrashed` at once. A forced crash of a panel's page process was run: the
-library warned and loaded the page again; `RendererCrashed` was not reached in
-the game. An overlay with no page to load again (none was set, or the page had
+page process that ends is answered by loading the page again, up to two times; a
+further end fails the overlay with `RendererCrashed`. While such a reload has
+not started, a second report of the same end is not counted and loads nothing.
+A reload whose start the browser does not report within 10 s fails the overlay
+with `RendererCrashed` too. A process that ends before the overlay is `Ready` is
+not retried, the overlay fails with `RendererCrashed` at once. In one session in
+the game, three ends of a panel's page process were provoked: after each of the
+first two the library warned, loaded the page again and `PageLoaded` followed;
+the third failed the overlay. The case of a reload that never starts was not
+provoked. An overlay with no page to load again (none was set, or the page had
 been given up) gets a warning that says so, and no attempt is counted; seen
 with an overlay that was never given a page, where a `Navigate` afterwards
 loaded its page. The library gives up on
@@ -2473,16 +2638,25 @@ against 181.2 fps (mean 5.52 ms, 95th percentile 6.27 ms, slowest 19.8 ms).
 ### What was not tested
 
 The measurements in this chapter were made on one machine (SPT 5.0.0,
-Direct3D 11, one monitor of 1920x1080, display scaling 100 %) with no other
-in-game overlay mod, most of them once, in borderless fullscreen unless they
-say otherwise. Some come from a probe that ran before the library's code was
-written; the others from nine sessions in the game with the library and its
-test plugin, with builds of different stages of the engine; the last session
+Direct3D 11, one monitor of 1920x1080, display scaling 100 %) with no overlay or
+interface of another mod opened or used, most of them once, in borderless
+fullscreen unless they say otherwise. Some come from a probe that ran before the library's code was
+written; the others from twelve sessions in the game with the library and its
+test plugin, with builds of different stages of the engine. The ninth session
 also ran the template `examples/spt50/InGamePlugin.cs` in place of the test
-plugin. Exclusive fullscreen was run in three of them. Fourteen other plugins
-were loaded in the last session and three in the two before it; of these only
-the one that drives the tests was used. What carries no figure and no "seen"
-or "measured" may be stated from the code alone.
+plugin. The tenth ran the self-test, the provoked page process ends and the
+library demo's in-game overlays in the main menu and the hideout; it entered no
+raid. The eleventh, a short run in the main menu, ran the self-test and opened
+the demo's F6 in-game panel and F10 window panel. It ran the code as committed
+except for the address formatter. The twelfth, also a short run in the main
+menu, ran the code as committed: the self-test passed 38 of 38 checks on a
+panel, 33 of 33 on a HUD and 33 of 33 on a detached overlay, the demo's F6 and
+F10 panels were opened and clicked, and the test plugin's format check of the
+address formatter ran.
+Exclusive fullscreen was run in three sessions. Fourteen other plugins
+were loaded in each of the last four sessions and three in the two before them;
+of these only the one that drives the tests was used. What carries no figure and
+no "seen" or "measured" may be stated from the code alone.
 
 Not tested: recording or streaming of the game's picture, more than one
 monitor, display scaling other than 100 %, HDR, a picture larger than
@@ -2493,12 +2667,26 @@ picture, `SetBounds` with negative values, a default-size panel when the
 picture grows, a detached overlay across a resolution change beyond the one to
 2560x1440 in exclusive fullscreen, a camera request on a machine with a camera,
 the ambient light sensor, a purchase, a download or any page of the game's shop
-beyond its category lists while an in-game overlay lives, opening the shop
+beyond its category lists and offers while an in-game overlay lives, opening the shop
 while already in exclusive fullscreen (it was opened in borderless and stayed
 usable after the switch), other mods that draw their own interface, multiplayer
 setups, AltGr with close keys, a failed input lock, `TextureChanged` ever being
 raised, the exact moment at which the browser drops its settings when a view
 closes, whether it drops the download order then, and whether a browser process
 stays behind after the game quits (in the quits with in-game overlays alive the
-game itself was gone within 5 s). The full record is in
+game itself was gone within 5 s).
+
+Also not run in the game: a real click or wheel over a panel that covers a
+detached overlay's object; a reload after a page process end that never starts;
+a failed subscription to the browser's process event; the browser refusing page
+scripts, a user script or the page script for a new origin; a refused download
+or permission order; the drag refusal reaching a document that is not your
+target; a fragment-only `Navigate` onto a document of another origin; the
+template's material restore and `ChannelsFailed` fallback (compiled only);
+`Dispose` in the frames before a panel appears; shortened addresses in the
+in-game engine's warnings; `PanelCovers` with a picture size that differs from
+the window's; the demo's in-game overlays in exclusive fullscreen or in a raid,
+their `Failed` and `ChannelsFailed` handlers and its screen across a scene
+change; and whether a handle disposed at once starts no preparation on a fresh
+process. The full record is in
 [INTERNALS.md](INTERNALS.md).

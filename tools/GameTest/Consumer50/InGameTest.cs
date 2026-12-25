@@ -18,7 +18,8 @@ namespace WebOverlay.GameTest
     /// outside the game through the config section "InGame" and reports to the
     /// BepInEx log alone: EVENT (what an overlay raised), STATE, CHECK with
     /// PASS or FAIL, PAGE (what a page sent on its log channel) and CMD (start
-    /// and end of a command). Uses only the public interface of the library.
+    /// and end of a command). Uses the public interface of the library, except
+    /// for a few checks that read its private parts by reflection.
     /// Nothing here is part of a release.
     /// </summary>
     [BepInPlugin("com.anvil.weboverlay.gametest.ingame", "WebOverlay in-game test", "1.0.0")]
@@ -33,6 +34,9 @@ namespace WebOverlay.GameTest
         private const string VariantName = "variant";
         private const string BadScriptName = "badscript";
         private const string RemoteName = "remote";
+        private const string FloodName = "flood";
+        private const string EarlyName = "early";
+        private const string BlockerName = "WebOverlayBlocker";
 
         private const int HtmlLargeFiller = 300000;
         private const int HtmlTooLargeLength = 1500000;
@@ -181,7 +185,7 @@ namespace WebOverlay.GameTest
                 + " sendkey <key> [overlay], variant <opacity|theme|vhost|cert|manual|default|nokeys|empty|"
                 + "userscript|userscript-listed>, variant-dispose,"
                 + " pump [on|off], devtools <overlay> <json>, screen, screenmode <w> <h> <exclusive|borderless|windowed>,"
-                + " serve, serve-stop.");
+                + " serve, serve-stop, manualflood, earlydispose.");
 
             // A value left in the .cfg never opens or runs anything at start.
             panelSwitch.Value = false;
@@ -742,7 +746,9 @@ namespace WebOverlay.GameTest
 
             for (int button = 0; button < held.Length; button++)
             {
-                if (inside && Input.GetMouseButtonDown(button))
+                // A press at a point a panel covers is that panel's alone.
+                if (inside && Input.GetMouseButtonDown(button)
+                    && !InGameOverlays.PanelCovers(new Vector2(mouse.x, mouse.y)))
                 {
                     held[button] = true;
                     detached.Overlay.PointerDown(u, v, button);
@@ -758,7 +764,8 @@ namespace WebOverlay.GameTest
             Vector2 wheel = Input.mouseScrollDelta;
             // Unity counts a wheel turned away from the player as positive, the
             // library a page scrolled down.
-            if (inside && (wheel.x != 0f || wheel.y != 0f))
+            if (inside && (wheel.x != 0f || wheel.y != 0f)
+                && !InGameOverlays.PanelCovers(new Vector2(mouse.x, mouse.y)))
                 detached.Overlay.Scroll(u, v, wheel.x * PixelsPerNotch, -wheel.y * PixelsPerNotch);
         }
 
@@ -850,6 +857,14 @@ namespace WebOverlay.GameTest
                 case "selftest":
                     subject = required(verb, name);
                     return subject == null ? null : startChecks(verb, subject, steps(subject));
+
+                // manualflood and earlydispose need an overlay of their own.
+                case "manualflood":
+                    manualFlood();
+                    return null;
+
+                case "earlydispose":
+                    return earlyDispose();
 
                 case "html-large":
                     subject = loadedPanel(verb);
@@ -1701,6 +1716,12 @@ namespace WebOverlay.GameTest
             list.Add(rawFromPageStep(subject));
             list.Add(forgedStep(subject, "forged-envelope", "st.go-forge-envelope"));
             list.Add(forgedStep(subject, "forged-text", "st.go-forge-text"));
+            list.Add(reloadRequestStep(subject));
+            addReplacedRequestSteps(list, subject);
+            addChannelNameSteps(list, subject);
+            addRetargetSteps(list, subject);
+            if (subject.Name == PanelName)
+                addPanelSteps(list, subject);
             return list;
         }
 
@@ -1789,6 +1810,729 @@ namespace WebOverlay.GameTest
                             + "-5, page reports count|last=" + (report ?? "<null>"));
                 },
                 Waiting = () => asked ? "the report was never answered" : "no PageLoaded since the reload",
+            };
+        }
+
+        // ---- the selftest: requests across documents ---------------------------
+
+        // How many captured messages of the channel satisfy the test.
+        private static int countReceived(Subject subject, string channel, Func<string, bool> wanted)
+        {
+            int count = 0;
+            lock (subject.Messages)
+            {
+                foreach (KeyValuePair<string, string> message in subject.Messages)
+                {
+                    if (message.Key == channel && message.Value != null && wanted(message.Value))
+                        count++;
+                }
+            }
+            return count;
+        }
+
+        // Load the same target again and ask at once: the question waits in the
+        // library and belongs to the new document.
+        private Step reloadRequestStep(Subject subject)
+        {
+            string sent = token();
+            string answer = null;
+            int answers = 0;
+            int loads = 0;
+            long asked = 0;
+            long elapsed = 0;
+            return new Step
+            {
+                Name = "request-right-after-reload",
+                TimeoutMs = 45000,
+                Start = () =>
+                {
+                    loads = Volatile.Read(ref subject.PageLoads);
+                    reload(subject);
+                    asked = Environment.TickCount64;
+                    subject.Overlay.Request("st.ask", sent, value =>
+                    {
+                        answer = value;
+                        answers++;
+                        elapsed = Environment.TickCount64 - asked;
+                    }, 15000);
+                },
+                Poll = () => answers == 0 || Volatile.Read(ref subject.PageLoads) <= loads ? null
+                    : judge(answers == 1 && answer == "answer:" + sent && elapsed < 14000, "answer="
+                        + (answer ?? "<null>") + " after " + elapsed + " ms, answers=" + answers
+                        + ", deadline 15000 ms"),
+                Waiting = () => answers == 0 ? "the request was never answered" : "no PageLoaded since the reload",
+            };
+        }
+
+        // A question the page has and never answers, then a reload: null at
+        // once. The second step asks about the request made right after it.
+        private void addReplacedRequestSteps(List<Step> list, Subject subject)
+        {
+            string held = token();
+            string next = token();
+            string heldAnswer = null;
+            string nextAnswer = null;
+            int heldAnswers = 0;
+            int nextAnswers = 0;
+            int loads = 0;
+            long heldAt = 0;
+            long reloadedAt = 0;
+            list.Add(new Step
+            {
+                Name = "sent-request-answered-on-reload",
+                TimeoutMs = 40000,
+                Start = () => subject.Overlay.Request("st.hold", held, value =>
+                {
+                    heldAnswer = value;
+                    heldAnswers++;
+                    heldAt = Environment.TickCount64;
+                }, 20000),
+                Poll = () =>
+                {
+                    if (reloadedAt == 0)
+                    {
+                        if (heldAnswers > 0)
+                            return fail("answered before the reload with " + (heldAnswer ?? "<null>"));
+                        if (received(subject, "st.held", v => v == held) == null)
+                            return null;
+                        loads = Volatile.Read(ref subject.PageLoads);
+                        reloadedAt = Environment.TickCount64;
+                        reload(subject);
+                        subject.Overlay.Request("st.ask", next, value =>
+                        {
+                            nextAnswer = value;
+                            nextAnswers++;
+                        }, 15000);
+                        return null;
+                    }
+                    // Half a second more, in which a second answer would show.
+                    if (heldAnswers == 0 || Environment.TickCount64 - heldAt < 500)
+                        return null;
+                    long after = heldAt - reloadedAt;
+                    return judge(heldAnswers == 1 && heldAnswer == null && after < 10000, "answer="
+                        + (heldAnswer ?? "<null>") + " " + after + " ms after the reload, answers=" + heldAnswers
+                        + ", deadline 20000 ms");
+                },
+                Waiting = () => reloadedAt == 0 ? "the page never got the question"
+                    : "the question was not answered after the reload",
+            });
+            list.Add(new Step
+            {
+                Name = "request-after-replaced-document",
+                TimeoutMs = 45000,
+                Poll = () =>
+                {
+                    if (reloadedAt == 0)
+                        return fail("cannot run: no reload was made, the page never got the held question");
+                    if (nextAnswers == 0 || Volatile.Read(ref subject.PageLoads) <= loads)
+                        return null;
+                    return judge(nextAnswers == 1 && nextAnswer == "answer:" + next && heldAnswers <= 1,
+                        "answer=" + (nextAnswer ?? "<null>") + " answers=" + nextAnswers
+                        + " answers of the held question=" + heldAnswers);
+                },
+                Waiting = () => nextAnswers == 0 ? "the request was never answered" : "no PageLoaded since the reload",
+            });
+        }
+
+        // ---- the selftest: channel names that every object has -----------------
+
+        private void addChannelNameSteps(List<Step> list, Subject subject)
+        {
+            string[] names = { "constructor", "toString", "__proto__" };
+
+            string subscribe = token();
+            bool posted = false;
+            list.Add(new Step
+            {
+                Name = "prototype-names-subscribed",
+                Start = () => subject.Overlay.Post("st.names-on", subscribe),
+                Poll = () =>
+                {
+                    string ready = received(subject, "st.names-ready",
+                        v => v.StartsWith(subscribe + "|", StringComparison.Ordinal));
+                    if (ready == null)
+                        return null;
+                    if (ready != subscribe + "|ok")
+                        return fail("on or off threw in the page: " + ready);
+                    if (!posted)
+                    {
+                        posted = true;
+                        foreach (string name in names)
+                            subject.Overlay.Post(name, subscribe);
+                        return null;
+                    }
+                    foreach (string name in names)
+                    {
+                        if (received(subject, "st.names-got", v => v == name + "|" + subscribe) == null)
+                            return null;
+                    }
+                    string notOff = received(subject, "st.names-got",
+                        v => v.StartsWith("off-failed|", StringComparison.Ordinal));
+                    return judge(notOff == null, notOff == null
+                        ? "on and off did not throw and every post arrived" : "off left a handler: " + notOff);
+                },
+                Waiting = () => posted ? "not every post arrived" : "the page never reported its subscriptions",
+            });
+
+            string errors = token();
+            list.Add(new Step
+            {
+                Name = "prototype-name-post-without-subscriber",
+                Start = () =>
+                {
+                    subject.Overlay.Post("st.errors-mark", errors);
+                    subject.Overlay.Post("hasOwnProperty", errors);
+                    subject.Overlay.Post("st.errors-report", errors);
+                },
+                Poll = () =>
+                {
+                    string report = received(subject, "st.errors",
+                        v => v.StartsWith(errors + "|", StringComparison.Ordinal));
+                    return report == null ? null : judge(report == errors + "|0|",
+                        "tag|window errors|first ones=" + clip(report));
+                },
+                Waiting = () => "the page never reported its errors",
+            });
+
+            string asked = token();
+            string[] requested = { "toString", "constructor", "__proto__" };
+            var answers = new string[requested.Length];
+            var counts = new int[requested.Length];
+            var times = new long[requested.Length];
+            long askedAt = 0;
+            list.Add(new Step
+            {
+                Name = "prototype-name-request-without-responder",
+                Start = () =>
+                {
+                    askedAt = Environment.TickCount64;
+                    for (int i = 0; i < requested.Length; i++)
+                    {
+                        int index = i;
+                        subject.Overlay.Request(requested[index], asked, value =>
+                        {
+                            answers[index] = value;
+                            counts[index]++;
+                            times[index] = Environment.TickCount64 - askedAt;
+                        }, 8000);
+                    }
+                },
+                Poll = () =>
+                {
+                    bool ok = true;
+                    var detail = new StringBuilder("expected null before 4000 ms:");
+                    for (int i = 0; i < requested.Length; i++)
+                    {
+                        if (counts[i] == 0)
+                            return null;
+                        ok &= counts[i] == 1 && answers[i] == null && times[i] < 4000;
+                        detail.Append(' ').Append(requested[i]).Append('=').Append(clip(answers[i])).Append(" after ")
+                            .Append(times[i]).Append(" ms;");
+                    }
+                    return judge(ok, detail.ToString());
+                },
+                Waiting = () => "not every request was answered",
+            });
+
+            string own = token();
+            string ownAnswer = null;
+            bool ownAnswered = false;
+            list.Add(new Step
+            {
+                Name = "prototype-name-responder",
+                Start = () =>
+                {
+                    subject.Overlay.Post("st.names-respond", own);
+                    subject.Overlay.Request("toString", own, value =>
+                    {
+                        ownAnswer = value;
+                        ownAnswered = true;
+                    }, 8000);
+                },
+                Poll = () => !ownAnswered ? null
+                    : judge(ownAnswer == "own:" + own, "answer=" + (ownAnswer ?? "<null>")),
+                Waiting = () => "the request was never answered",
+            });
+        }
+
+        // ---- the selftest: another target --------------------------------------
+
+        // Markup of its own that says which messages reached it, each with its tag.
+        private static string movedPage(string tag) =>
+            "<!doctype html><meta charset='utf-8'><title>in-game test " + tag + "</title>"
+            + "<body style=\"background:#171816;color:#e4e1d2\">second target " + tag + "<script>"
+            + "var o=window.overlay,t='" + tag + "';"
+            + "if(o){o.on('st.moved-state',function(v){o.send('st.moved',t+'|state|'+v);});"
+            + "o.on('st.moved-plain',function(v){o.send('st.moved',t+'|plain|'+v);});"
+            + "o.onRequest('st.moved-echo',function(v){return t+':'+v;});}"
+            + "</script>\n";
+
+        // Leaves the test page and returns to it; the last step does the return
+        // whatever the two before it found.
+        private void addRetargetSteps(List<Step> list, Subject subject)
+        {
+            string html = subject.Html;
+            string url = subject.Url;
+
+            string tag = token();
+            string script = null;
+            string answer = null;
+            int scriptAnswers = 0;
+            int answers = 0;
+            int loads = 0;
+            long settled = 0;
+            list.Add(new Step
+            {
+                Name = "retarget-keeps-what-follows",
+                TimeoutMs = 45000,
+                Start = () =>
+                {
+                    loads = Volatile.Read(ref subject.PageLoads);
+                    load(subject, movedPage(tag));
+                    subject.Overlay.Post("st.moved-state", tag, PostOptions.Retain);
+                    subject.Overlay.Post("st.moved-plain", tag);
+                    subject.Overlay.ExecuteScript("40+2", value =>
+                    {
+                        script = value;
+                        scriptAnswers++;
+                    });
+                    subject.Overlay.Request("st.moved-echo", tag, value =>
+                    {
+                        answer = value;
+                        answers++;
+                    }, 15000);
+                },
+                Poll = () =>
+                {
+                    if (scriptAnswers == 0 || answers == 0 || Volatile.Read(ref subject.PageLoads) <= loads)
+                        return null;
+                    // A second more, in which a second delivery would show.
+                    if (settled == 0)
+                        settled = Environment.TickCount64;
+                    if (Environment.TickCount64 - settled < 1000)
+                        return null;
+                    int states = countReceived(subject, "st.moved", v => v == tag + "|state|" + tag);
+                    int plains = countReceived(subject, "st.moved", v => v == tag + "|plain|" + tag);
+                    return judge(states == 1 && plains == 1 && script == "42" && scriptAnswers == 1
+                        && answer == tag + ":" + tag && answers == 1, "the new page got the retained value " + states
+                        + " times and the plain post " + plains + " times, script=" + (script ?? "<C# null>")
+                        + " answer=" + (answer ?? "<null>"));
+                },
+                Waiting = () => "script answers=" + scriptAnswers + " request answers=" + answers
+                    + " PageLoaded events=" + (Volatile.Read(ref subject.PageLoads) - loads),
+            });
+
+            string skipped = token();
+            string last = token();
+            string dropped = null;
+            int droppedAnswers = 0;
+            int lastLoads = 0;
+            long askedAt = 0;
+            long elapsed = 0;
+            long arrived = 0;
+            list.Add(new Step
+            {
+                Name = "retarget-answers-unsent-request",
+                TimeoutMs = 45000,
+                Start = () =>
+                {
+                    lastLoads = Volatile.Read(ref subject.PageLoads);
+                    load(subject, movedPage(skipped));
+                    subject.Overlay.Post("st.moved-state", skipped, PostOptions.Retain);
+                    askedAt = Environment.TickCount64;
+                    subject.Overlay.Request("st.moved-echo", skipped, value =>
+                    {
+                        dropped = value;
+                        droppedAnswers++;
+                        elapsed = Environment.TickCount64 - askedAt;
+                    }, 15000);
+                    load(subject, movedPage(last));
+                    subject.Overlay.Post("st.moved-state", last, PostOptions.Retain);
+                },
+                Poll = () =>
+                {
+                    if (droppedAnswers == 0 || Volatile.Read(ref subject.PageLoads) <= lastLoads
+                        || received(subject, "st.moved", v => v == last + "|state|" + last) == null)
+                        return null;
+                    if (arrived == 0)
+                        arrived = Environment.TickCount64;
+                    if (Environment.TickCount64 - arrived < 1000)
+                        return null;
+                    int own = countReceived(subject, "st.moved", v => v == last + "|state|" + last);
+                    int strays = countReceived(subject, "st.moved",
+                        v => v.Contains(skipped) || (v.StartsWith(last + "|", StringComparison.Ordinal)
+                            && v != last + "|state|" + last));
+                    return judge(droppedAnswers == 1 && dropped == null && elapsed < 5000 && own == 1 && strays == 0,
+                        "the request for the skipped page got " + (dropped ?? "<null>") + " after " + elapsed
+                        + " ms, answers=" + droppedAnswers + "; the last page got its value " + own
+                        + " times, messages that should not be there=" + strays);
+                },
+                Waiting = () => "request answers=" + droppedAnswers + " PageLoaded events="
+                    + (Volatile.Read(ref subject.PageLoads) - lastLoads) + ", the last page's value "
+                    + (received(subject, "st.moved", v => v.StartsWith(last + "|", StringComparison.Ordinal)) == null
+                        ? "never arrived" : "arrived"),
+            });
+
+            string back = token();
+            string backAnswer = null;
+            bool backAnswered = false;
+            int backLoads = 0;
+            list.Add(new Step
+            {
+                Name = "test-page-restored",
+                TimeoutMs = 45000,
+                Start = () =>
+                {
+                    backLoads = Volatile.Read(ref subject.PageLoads);
+                    if (url != null)
+                        navigate(subject, url);
+                    else
+                        load(subject, html);
+                    // What the other target made the library forget.
+                    subject.Overlay.Post("host", "hello from the plugin, overlay " + subject.Name, PostOptions.Retain);
+                    if (subject.Name == HudName)
+                        tellHudFeed(subject);
+                    subject.Overlay.Request("st.ask", back, value =>
+                    {
+                        backAnswer = value;
+                        backAnswered = true;
+                    }, 20000);
+                },
+                Poll = () => !backAnswered || Volatile.Read(ref subject.PageLoads) <= backLoads ? null
+                    : judge(backAnswer == "answer:" + back, "the test page answered " + (backAnswer ?? "<null>")),
+                Waiting = () => backAnswered ? "no PageLoaded for the test page" : "the test page never answered",
+            });
+        }
+
+        // ---- the selftest: the panel's blocker and the covered points ----------
+
+        private static object member(object owner, string name)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            System.Reflection.FieldInfo field = owner?.GetType().GetField(name, flags);
+            if (field == null)
+                throw new MissingFieldException("no field '" + name + "' on "
+                    + (owner == null ? "a null object" : owner.GetType().Name));
+            return field.GetValue(owner);
+        }
+
+        // The panel's left, top, width and height. The public interface does not
+        // tell them; null when the library's private parts cannot be read.
+        private int[] panelPlace(Subject subject)
+        {
+            try
+            {
+                object screen = member(member(subject.Overlay, "view"), "screen");
+                return new[]
+                {
+                    (int)member(screen, "left"), (int)member(screen, "top"),
+                    (int)member(screen, "panelWidth"), (int)member(screen, "panelHeight"),
+                };
+            }
+            catch (Exception ex)
+            {
+                Log.LogInfo("STATE selftest the panel's place is unreadable (" + ex.GetType().Name + ": " + ex.Message
+                    + "); it is put back centred at 900 x 600.");
+                return null;
+            }
+        }
+
+        private void addPanelSteps(List<Step> list, Subject subject)
+        {
+            const int left = 100, top = 100, width = 600, height = 400, margin = 3;
+            IInGameOverlay overlay = subject.Overlay;
+            bool wasVisible = false;
+            bool hadInput = false;
+            int[] place = null;
+
+            int hiddenFrame = 0;
+            int shownFrame = -1;
+            int takenFrame = -1;
+            bool inHandler = false;
+            Action<bool> taken = has =>
+            {
+                if (!has || takenFrame >= 0)
+                    return;
+                takenFrame = Time.frameCount;
+                inHandler = GameObject.Find(BlockerName) != null;
+            };
+            list.Add(new Step
+            {
+                Name = "panel-blocker-on-show",
+                TimeoutMs = 20000,
+                Start = () =>
+                {
+                    wasVisible = overlay.IsVisible;
+                    hadInput = overlay.HasInput;
+                    place = panelPlace(subject);
+                    overlay.Hide();
+                    hiddenFrame = Time.frameCount;
+                },
+                Poll = () =>
+                {
+                    if (shownFrame < 0)
+                    {
+                        // More than 20 frames, so that the panel stopped rendering.
+                        if (Time.frameCount - hiddenFrame <= 30 || overlay.IsVisible || overlay.HasInput)
+                            return null;
+                        if (GameObject.Find(BlockerName) != null)
+                            return fail("cannot run: the blocker is there with the panel hidden, so another overlay"
+                                + " holds input or has the pointer");
+                        overlay.InputChanged += taken;
+                        shownFrame = Time.frameCount;
+                        overlay.Show();
+                        // For a panel created without taking input when shown.
+                        overlay.SetInput(true);
+                        return null;
+                    }
+                    if (takenFrame < 0 || Time.frameCount <= takenFrame)
+                        return null;
+                    overlay.InputChanged -= taken;
+                    bool next = GameObject.Find(BlockerName) != null;
+                    return judge(inHandler && next, "blocker found in the InputChanged(true) handler=" + inHandler
+                        + " (frame " + takenFrame + ", Show called in " + shownFrame + "), on the next frame=" + next);
+                },
+                Waiting = () => shownFrame < 0 ? "the panel did not hide" : "InputChanged(true) was not raised",
+            });
+
+            list.Add(new Step
+            {
+                Name = "panel-blocker-after-hide",
+                Start = () =>
+                {
+                    overlay.InputChanged -= taken;
+                    overlay.Hide();
+                    hiddenFrame = Time.frameCount;
+                },
+                Poll = () =>
+                {
+                    if (Time.frameCount - hiddenFrame < 2 || overlay.IsVisible || overlay.HasInput)
+                        return null;
+                    if (takenFrame < 0)
+                        return fail("cannot run: the panel did not take input before");
+                    bool there = GameObject.Find(BlockerName) != null;
+                    return judge(!there, "blocker found after Hide=" + there);
+                },
+                Waiting = () => "the panel did not hide",
+            });
+
+            int ready = -1;
+            bool covered = false;
+            list.Add(new Step
+            {
+                Name = "panel-covers-point",
+                TimeoutMs = 20000,
+                Start = () =>
+                {
+                    overlay.SetBounds(left, top, width, height);
+                    overlay.Show();
+                    overlay.SetInput(true);
+                },
+                Poll = () =>
+                {
+                    if (Screen.width < left + width + margin || Screen.height < top + height + margin)
+                        return fail("cannot run: the picture of " + Screen.width + "x" + Screen.height
+                            + " is too small for the test rectangle");
+                    if (!overlay.IsVisible || !overlay.HasInput)
+                        return null;
+                    if (ready < 0)
+                        ready = Time.frameCount;
+                    // It appears, and takes the pointer, a few frames later.
+                    if (Time.frameCount - ready < 10)
+                        return null;
+                    // Input.mousePosition counts from the bottom, SetBounds from the top.
+                    Func<int, int, bool> at = (x, y) => InGameOverlays.PanelCovers(new Vector2(x, Screen.height - y));
+                    int middleX = left + width / 2, middleY = top + height / 2;
+                    covered = at(middleX, middleY);
+                    bool inside = at(left + margin, middleY) && at(left + width - margin, middleY)
+                        && at(middleX, top + margin) && at(middleX, top + height - margin);
+                    bool outLeft = at(left - margin, middleY), outRight = at(left + width + margin, middleY);
+                    bool outTop = at(middleX, top - margin), outBottom = at(middleX, top + height + margin);
+                    return judge(covered && inside && !outLeft && !outRight && !outTop && !outBottom,
+                        "rectangle " + left + "," + top + " " + width + "x" + height + " picture " + Screen.width + "x"
+                        + Screen.height + ": centre=" + covered + " all four just inside=" + inside
+                        + " just outside left=" + outLeft + " right=" + outRight + " top=" + outTop + " bottom="
+                        + outBottom);
+                },
+                Waiting = () => "the panel is not shown with input",
+            });
+
+            list.Add(new Step
+            {
+                Name = "panel-covers-after-hide",
+                Start = () =>
+                {
+                    overlay.Hide();
+                    hiddenFrame = Time.frameCount;
+                },
+                Poll = () =>
+                {
+                    if (Time.frameCount - hiddenFrame < 2 || overlay.IsVisible)
+                        return null;
+                    if (!covered)
+                        return fail("cannot run: the centre was not covered while the panel was shown");
+                    bool still = InGameOverlays.PanelCovers(new Vector2(left + width / 2,
+                        Screen.height - (top + height / 2)));
+                    return judge(!still, "PanelCovers at the centre of the hidden panel=" + still);
+                },
+                Waiting = () => "the panel did not hide",
+            });
+
+            int restored = 0;
+            list.Add(new Step
+            {
+                Name = "panel-restored",
+                Start = () =>
+                {
+                    overlay.InputChanged -= taken;
+                    if (place != null)
+                        overlay.SetBounds(place[0], place[1], place[2], place[3]);
+                    else
+                        overlay.SetBounds((Screen.width - 900) / 2, (Screen.height - 600) / 2, 900, 600);
+                    if (wasVisible)
+                    {
+                        overlay.Show();
+                        overlay.SetInput(hadInput);
+                    }
+                    else
+                    {
+                        overlay.Hide();
+                    }
+                    restored = Time.frameCount;
+                },
+                Poll = () => Time.frameCount - restored < 5 || overlay.IsVisible != wasVisible
+                    || overlay.HasInput != hadInput ? null
+                    : pass("visible=" + wasVisible + " hasInput=" + hadInput + " as before"),
+                Waiting = () => "expected visible=" + wasVisible + " hasInput=" + hadInput + ", it is visible="
+                    + overlay.IsVisible + " hasInput=" + overlay.HasInput,
+            });
+        }
+
+        // ---- commands with an overlay of their own -----------------------------
+
+        private void summary(string command, int passed, int failed, string overlay) =>
+            Log.LogInfo("CHECK " + command + " SUMMARY passed=" + passed + " failed=" + failed + " overlay=" + overlay);
+
+        // A Manual overlay with a full command queue, and a callback that asks
+        // again when it is refused. One PumpEvents must run it once. The cap
+        // ends the loop where the library does not.
+        private void manualFlood()
+        {
+            const int posts = 1024, cap = 100;
+            Subject flood = null;
+            bool stop = false;
+            int ran = 0;
+            bool ok = false;
+            string detail;
+            try
+            {
+                disposeNamed(FloodName);
+                flood = create(FloodName, "InGame test manual flood", InGameSurface.Screen, false, 420, 280, null,
+                    options =>
+                    {
+                        options.Dispatch = EventDispatch.Manual;
+                        options.StartHidden = true;
+                    });
+                if (flood == null)
+                {
+                    detail = "cannot run: Create returned null";
+                }
+                else
+                {
+                    IInGameOverlay overlay = flood.Overlay;
+                    for (int i = 0; i < posts; i++)
+                        overlay.Post("st.flood", "x");
+                    Action<string> again = null;
+                    again = value =>
+                    {
+                        ran++;
+                        if (value == null && !stop && ran < cap)
+                            overlay.Request("st.flood-ask", "x", again);
+                    };
+                    overlay.Request("st.flood-ask", "x", again);
+                    int before = ran;
+                    overlay.PumpEvents();
+                    ok = before == 0 && ran == 1;
+                    detail = "callbacks before PumpEvents=" + before + ", after one PumpEvents=" + ran
+                        + ", expected 0 and 1 (the cap is " + cap + "; 0 after it means the request was not refused)";
+                }
+            }
+            catch (Exception ex)
+            {
+                detail = "the check threw " + ex.GetType().Name + ": " + ex.Message;
+            }
+            finally
+            {
+                stop = true;
+                if (flood != null)
+                    dispose(flood);
+            }
+            check("manualflood-one-answer-per-pump", ok, "overlay=" + FloodName + " " + detail);
+            summary("manualflood", ok ? 1 : 0, ok ? 0 : 1, FloodName);
+        }
+
+        // Create, Show and Dispose in one frame: the answer is Disposed, and no
+        // browser is started for the overlay.
+        private Func<bool> earlyDispose()
+        {
+            disposeNamed(EarlyName);
+            Subject early = create(EarlyName, "InGame test early dispose", InGameSurface.Screen, false, 420, 280, null);
+            if (early == null)
+            {
+                check("earlydispose-answered", false, "cannot run: Create returned null");
+                check("earlydispose-no-browser", false, "cannot run: Create returned null");
+                summary("earlydispose", 0, 2, EarlyName);
+                return null;
+            }
+            object view = null;
+            string unreadable = null;
+            try
+            {
+                view = member(early.Overlay, "view");
+            }
+            catch (Exception ex)
+            {
+                unreadable = ex.GetType().Name + ": " + ex.Message;
+            }
+            int answers = 0;
+            VisibilityOutcome outcome = default;
+            early.Overlay.Show(value =>
+            {
+                outcome = value;
+                answers++;
+            });
+            dispose(early);
+            int start = Time.frameCount;
+            return () =>
+            {
+                if (Time.frameCount < start + 2)
+                    return false;
+                bool answeredRight = answers == 1 && outcome == VisibilityOutcome.Disposed;
+                check("earlydispose-answered", answeredRight, "overlay=" + EarlyName + " answers=" + answers
+                    + (answers == 0 ? "" : " outcome=" + outcome) + " after " + (Time.frameCount - start) + " frames");
+
+                bool none = false;
+                string detail;
+                try
+                {
+                    if (view == null)
+                        throw new InvalidOperationException(unreadable ?? "the handle's view is null");
+                    // Set only where Create goes on; the browser field alone is
+                    // also null after a browser was closed again.
+                    long sequence = (long)member(view, "createdSequence");
+                    object browser = member(view, "browser");
+                    none = sequence == 0 && browser == null;
+                    detail = "createdSequence=" + sequence + " browser=" + (browser == null ? "null" : "there");
+                }
+                catch (Exception ex)
+                {
+                    detail = "cannot run: " + ex.GetType().Name + ": " + ex.Message;
+                }
+                check("earlydispose-no-browser", none, "overlay=" + EarlyName + " " + detail);
+                int passed = (answeredRight ? 1 : 0) + (none ? 1 : 0);
+                summary("earlydispose", passed, 2 - passed, EarlyName);
+                return true;
             };
         }
 

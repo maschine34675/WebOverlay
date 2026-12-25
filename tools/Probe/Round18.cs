@@ -336,7 +336,7 @@ function done(f, extra) { var o = { t: 'done', s: f ? state(f) : null, inner: in
             v["foreign"].Warnings.Any(w => w.StartsWith("blocked navigation to https://not-allowed.invalid")) && v["foreign"].D("s", "href") == "about:blank",
             "warnings=" + v["foreign"].WarningText + " href=" + v["foreign"].D("s", "href"));
         check("FB9 [data] a frame to a data: URI is still refused and named in a warning",
-            v["data"].Warnings.Any(w => w.StartsWith("blocked navigation to data:")) && v["data"].D("s", "href") == "about:blank",
+            v["data"].Warnings.Any(w => w.StartsWith("blocked navigation to a data: address")) && v["data"].D("s", "href") == "about:blank",
             "warnings=" + v["data"].WarningText + " href=" + v["data"].D("s", "href"));
         // ---- the top level keeps the old rule ----
         Func<FbRun, int> beats = r => int.TryParse(r.D("beats"), out int n) ? n : -1;
