@@ -2283,17 +2283,18 @@ One session each, unless said otherwise.
 
 #### The in-game engine, in the running game
 
-Twelve sessions on 2026-12-24 and 2026-12-25 on one
+Thirteen sessions on 2026-12-24 and 2026-12-25 on one
 machine: SPT 5.0.0, display scaling 100 %, one monitor, with the library's own
 test plugin ([tools/GameTest](../tools/GameTest/README.md)). Other mods were
 loaded in some sessions; none of their overlays or interfaces was opened or
-used. The first five ran in borderless fullscreen at
+used. In the raid of the thirteenth session one of them drew its minimap in a
+corner of the picture; it was not operated. The first five ran in borderless fullscreen at
 1920 x 1080; the sixth, seventh and eighth also in exclusive fullscreen; the
-ninth in borderless again; in the tenth, eleventh and twelfth the test plugin logged
+ninth in borderless again; in the tenth, eleventh, twelfth and thirteenth the test plugin logged
 borderless fullscreen at start (`fullscreen mode FullScreenWindow`) and the
 mode was not changed.
 Besides SPT's own plugins and the library's, fourteen other plugins were loaded
-in the ninth, tenth, eleventh and twelfth sessions and three in the seventh and eighth, read from
+in the ninth, tenth, eleventh, twelfth and thirteenth sessions and three in the seventh and eighth, read from
 their logs; of these only the test bridge, which
 drives the sessions, was used. Each line below is one run unless said
 otherwise.
@@ -2338,7 +2339,9 @@ Which build ran when:
 - The twelfth ran the library, the test plugin and the demo built from the code
   as it was committed afterwards. The one session of the 4.1 build in the SPT
   4.1 game is not in this list or in the table below; its files and their hashes
-  are in its own record, after that of the twelfth session.
+  are in its own record, after that of the thirteenth session.
+- The thirteenth ran the library, the test plugin and the demo built from
+  dd06935, the commit of that code.
 - A library hash depends on the commit it was built from, so a build from a
   later commit that changes documents only has another hash for the same code.
 
@@ -2357,6 +2360,7 @@ profile:
 | tenth | `fe89652360258e673337` | `4954601afd841bb58630` | 69818d7 plus the changes made after it, uncommitted; the demo was `2a21559d639c0d43daa2` in the first start and `a36e162fd1e51da74371` in the second |
 | eleventh | `0043cea6b665ac2d5765` | `b408d2f7bd7b76d7a4d2` | 69818d7 plus the changes made after it up to the third round, uncommitted; the demo was `9099162a9b72ef435631` |
 | twelfth | `03a1c8c80f23a7b6011f` | `77f8ee1db1b1aeb5c542` | the committed code (69818d7 plus the changes made after it), uncommitted at that time; the demo was `5624fc7da379b9c9f141` |
+| thirteenth | `efec5c140f7f2d3110b4` | `77211f79a3c9c032105e` | dd06935; the demo was `e342ebf7eea5461b839d` |
 
 **First session** (main menu and one Factory raid):
 
@@ -2822,6 +2826,58 @@ start, main menu only; no raid). The test plugin logged the runtime line
 - Not done: a raid, the HUD and the screen in the world of the demo, exclusive
   fullscreen, a provoked renderer end.
 
+**Thirteenth session** (2026-12-25 from 13:36 to 13:40, SPT 5.0.0, one game
+start, main menu and one Factory raid with the AI amount set to none). The test
+plugin logged the same runtime line as in the twelfth session:
+
+- The library, the test plugin and the demo built from dd06935. The same 22
+  plugins loaded as in the twelfth session. The library was 337,408 bytes, the
+  test plugin 220,672 bytes.
+- In the raid, the self test, once per overlay kind:
+  `CHECK selftest SUMMARY passed=38 failed=0 overlay=panel`,
+  `CHECK selftest SUMMARY passed=33 failed=0 overlay=hud` and
+  `CHECK selftest SUMMARY passed=33 failed=0 overlay=detached`.
+- The demo's in-game panel in the raid: its key opened it
+  (`The in-game panel took keyboard and mouse.`), a click on `Ask the game`
+  brought `the game says 188 fps` into the page, a click on `Send to game`
+  logged `The in-game panel said on 'button': pressed`, and the key closed it
+  (`The in-game panel gave back keyboard and mouse.`).
+- The demo's HUD in the raid: its key showed the label at the top and the
+  frames-per-second field at the lower left, which read 186, 184, 194, 190, 188
+  and 186 on six screenshots.
+- The demo's screen in the raid: its key logged
+  `The in-game screen stands 1.2 m in front of the camera; the same key removes it.`
+  while the camera faced a piece of furniture at close range, and the
+  screenshot taken after it showed no screen; whether the furniture hid it was
+  not checked. The view was turned around, the key removed the screen
+  (`The in-game screen is removed.`) and placed a new one, which a screenshot
+  showed upright in front of the camera with its bar and `194 fps`. After a
+  turn of 35 degrees it stood at the left of the picture, seen at an angle, in
+  the place where it had been put.
+- With the HUD and the screen shown, the panel's key opened the panel over the
+  raid picture, with the answer of the earlier click still on its page. Escape
+  closed it (the same line about keyboard and mouse), and the screenshot taken
+  after it showed the raid picture without the game's own menu. The key of the
+  screen then removed it.
+- Another installed mod drew its minimap in the upper right corner of the
+  picture during the raid; it is on all eight screenshots, beside the library's
+  overlays. It was not operated, and no step set out to test the two together.
+- The raid was left with the game's own disconnect and its end screens. In the
+  main menu the panel was opened and closed once more with its key.
+- No line of level Warning, Error or Fatal that names the library. The log has
+  621 lines of level Warning from other sources, among them two from the
+  game's browser about a transparent view whose page sets a background, logged
+  during the HUD self test as in the twelfth session, and one line of level
+  Error, from the game, about a quest that was not found, logged while the
+  raid was left.
+- An ordinary quit was asked through the test bridge in the main menu with no
+  overlay alive (`disposing 0 overlays at OnDestroy`); the game process was
+  gone within the five seconds the wait asked for.
+- Not done: the hideout, exclusive fullscreen, the window panel of the demo,
+  the format check, a provoked renderer end, a click on the screen in the
+  world. The HUD's key was pressed a second time at the end and no screenshot
+  was taken after it, so its hiding in the raid was not seen.
+
 **The one session of the SPT 4.1 build in the SPT 4.1 game.** This one is not a
 session of the in-game engine. It is the first and only run of the 1.16.0 build
 for SPT 4.1 in the SPT 4.1 game (2026-12-25 from 13:15 to 13:18, SPT 4.1.7, one game start, main menu only; no raid, about three
@@ -2924,8 +2980,8 @@ Frame times in the Factory raid, windows of 5 s:
   in the warnings of this engine.
 - The template's material restore and its `ChannelsFailed` fallback (compiled
   only).
-- The demo's in-game overlays in exclusive fullscreen and in a raid, its
-  `ChannelsFailed` and `Failed` handlers, and its screen across a scene change.
+- The demo's in-game overlays in exclusive fullscreen, its `ChannelsFailed` and
+  `Failed` handlers, and its screen across a scene change.
 - Whether the browser drops the download setting when another view's channel
   closes, and the exact moment at which it drops permission overrides (that it
   does was measured, and the repeat covered it in one run).

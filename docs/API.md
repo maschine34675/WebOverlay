@@ -2641,7 +2641,7 @@ The measurements in this chapter were made on one machine (SPT 5.0.0,
 Direct3D 11, one monitor of 1920x1080, display scaling 100 %) with no overlay or
 interface of another mod opened or used, most of them once, in borderless
 fullscreen unless they say otherwise. Some come from a probe that ran before the library's code was
-written; the others from twelve sessions in the game with the library and its
+written; the others from thirteen sessions in the game with the library and its
 test plugin, with builds of different stages of the engine. The ninth session
 also ran the template `examples/spt50/InGamePlugin.cs` in place of the test
 plugin. The tenth ran the self-test, the provoked page process ends and the
@@ -2652,9 +2652,13 @@ except for the address formatter. The twelfth, also a short run in the main
 menu, ran the code as committed: the self-test passed 38 of 38 checks on a
 panel, 33 of 33 on a HUD and 33 of 33 on a detached overlay, the demo's F6 and
 F10 panels were opened and clicked, and the test plugin's format check of the
-address formatter ran.
+address formatter ran. The thirteenth ran the library built from the commit of
+that code in one Factory raid with the AI amount set to none: the self-test
+passed 38 of 38, 33 of 33 and 33 of 33 checks there, and the demo's F6 panel,
+F5 HUD and F3 screen were shown in the raid. Another installed mod drew its
+minimap in a corner of the picture during that raid; it was not operated.
 Exclusive fullscreen was run in three sessions. Fourteen other plugins
-were loaded in each of the last four sessions and three in the two before them;
+were loaded in each of the last five sessions and three in the two before them;
 of these only the one that drives the tests was used. What carries no figure and
 no "seen" or "measured" may be stated from the code alone.
 
@@ -2685,7 +2689,7 @@ target; a fragment-only `Navigate` onto a document of another origin; the
 template's material restore and `ChannelsFailed` fallback (compiled only);
 `Dispose` in the frames before a panel appears; shortened addresses in the
 in-game engine's warnings; `PanelCovers` with a picture size that differs from
-the window's; the demo's in-game overlays in exclusive fullscreen or in a raid,
+the window's; the demo's in-game overlays in exclusive fullscreen,
 their `Failed` and `ChannelsFailed` handlers and its screen across a scene
 change; and whether a handle disposed at once starts no preparation on a fresh
 process. The full record is in

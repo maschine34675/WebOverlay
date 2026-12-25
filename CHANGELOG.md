@@ -35,9 +35,10 @@ double) stops compiling on every minor that adds a member to the interface.
 - The new part was run on one machine with SPT 5.0.0, in borderless and in
   exclusive fullscreen, mostly at 1920x1080, with display scaling at 100 % and
   one monitor, in the main menu, a raid and the hideout, with the library's own
-  test plugins, its in-game template and, outside the raid, its demo. Other
+  test plugins, its in-game template and its demo. Other
   mods were loaded in some sessions; none of their overlays or interfaces was
-  opened or used.
+  opened or used. In one raid another mod's minimap was on screen beside the
+  library's overlays; it was not operated.
   Not tested: recordings, other display scaling, more than one monitor, other
   mods that draw their own interface and multiplayer setups of any kind.
 
@@ -529,6 +530,29 @@ main menu, borderless fullscreen:
 - No line of level Warning, Error or Fatal that names the library, and no line of
   level Error or Fatal from any source.
 
+With the code as committed, built from its commit, on 2026-12-25, in one more
+game start in the SPT 5.0 game, in a Factory raid with the AI amount set to
+none, borderless fullscreen:
+
+- The self test, run in the raid, passed 38 of 38 checks on a panel, 33 of 33 on
+  a HUD and 33 of 33 on a `Detached` overlay.
+- The demo's in-game panel in the raid: its key opened it, `Ask the game`
+  brought the mod's answer into the page, `Send to game` reached the mod, and
+  the key closed it.
+- The demo's HUD was shown in the raid with its key.
+- The demo's page on an object in the world was placed twice in the raid with
+  its key. The first, placed while the camera faced a piece of furniture at
+  close range, was not in the screenshot taken after it; whether the furniture
+  hid it was not checked. The second was seen and stood in its place after the
+  view turned.
+- With the HUD and that page shown, the panel was opened again and Escape
+  closed it; the game's own menu did not open.
+- Another installed mod drew its minimap in a corner of the picture during that
+  raid. It was not operated, and no step set out to test the two together.
+- No line of level Warning, Error or Fatal that names the library. The game
+  logged one Error line of its own, about a quest, while the raid was left.
+- A quit in the main menu after the raid ended the game.
+
 The SPT 4.1 build in the SPT 4.1 game, one short session on 2026-12-25, main
 menu only, no raid:
 
@@ -582,16 +606,17 @@ at which moment the browser drops the permission settings when a view closes,
 and whether it drops the download setting then. Exclusive fullscreen was run on
 one machine, with Direct3D 11, in three sessions.
 
-Not run in the game with the code as committed: a raid, on either SPT line (the
-last raid ran an earlier build of 1.16.0); in the SPT 5.0 game the hideout,
-exclusive fullscreen and, of what the earlier groups list, anything beyond the
-self test, the two demo panels and the format check; in the SPT 4.1 game
+Not run in the game with the code as committed: a raid in the SPT 4.1 game; in
+the SPT 5.0 game the hideout, exclusive fullscreen and, of what the earlier
+groups list, anything beyond the self test in the main menu and in one raid,
+the two demo panels in the main menu, the demo's in-game overlays in that raid
+and the format check; in the SPT 4.1 game
 anything beyond the short main menu session above, so among others the demo's
 cube, the forced click-through key, the cursor HUD, the test plugin's disposal
 and stall entries, exclusive fullscreen and the fault cases. The changes to the
 window engine were otherwise run by the probe outside the game, and in the SPT
 5.0 game by the 5.0 build. Not run in the game with any build:
-the demo's in-game overlays in a raid or in exclusive fullscreen. Not run in the game at all: a real
+the demo's in-game overlays in exclusive fullscreen. Not run in the game at all: a real
 click or wheel over a panel that covers a `Detached` overlay's object,
 `PanelCovers` with a picture size that differs from the window's, a reload after
 a renderer end that does not start, a failed subscription to the browser-process

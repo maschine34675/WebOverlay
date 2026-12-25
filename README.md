@@ -388,8 +388,8 @@ an object in the world, placed in front of the camera and left there until F3 is
 pressed again. F3 needs a camera, so it does not work in the main menu. Read
 [`WebOverlay.Demo50/DemoInGame.cs`](https://github.com/maschine34675/WebOverlay/blob/main/WebOverlay.Demo50/DemoInGame.cs)
 beside the in-game template below. The panel and the HUD were run in the main
-menu and over the game's shop, the object page in the hideout; none of the three
-was run in a raid or in exclusive fullscreen.
+menu and over the game's shop, the object page in the hideout, and all three in
+one raid; none of the three was run in exclusive fullscreen.
 
 ## Templates
 
