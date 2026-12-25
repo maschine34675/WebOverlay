@@ -1999,12 +1999,16 @@ One session each, unless said otherwise.
 
 #### The in-game engine, in the running game
 
-Eight sessions on 2026-12-24 and in the first minutes of 2026-12-25 on one
+Nine sessions on 2026-12-24 and in the first hours of 2026-12-25 on one
 machine: SPT 5.0.0, display scaling 100 %, one monitor, with the library's own
 test plugin ([tools/GameTest](../tools/GameTest/README.md)) and no other
 in-game overlay mod. The first five ran in borderless fullscreen at
-1920 x 1080; the sixth, seventh and eighth also in exclusive fullscreen. Each
-line below is one run unless said otherwise.
+1920 x 1080; the sixth, seventh and eighth also in exclusive fullscreen; the
+ninth in borderless again. Besides SPT's own plugins and the library's,
+fourteen other plugins were loaded in the ninth session and three in the
+seventh and eighth, read from their logs; of these only the test bridge, which
+drives the sessions, was used. Each line below is one run unless said
+otherwise.
 
 Which build ran when:
 
@@ -2027,13 +2031,18 @@ Which build ran when:
 - The eighth, a short one, ran the library and the test plugin as committed in
   661949d. Against the build of the seventh session's second part the
   library's code differs only in the text of one XML documentation comment
-  (`InGameApi.cs`). The code of 1.16.0 differs from 661949d only in the text of
-  one more XML documentation comment (`InGameOverlays.cs`).
+  (`InGameApi.cs`).
+- The ninth ran the library and the test plugin as committed in d683867.
+  Against 661949d the library's code differs in the text of one more XML
+  documentation comment (`InGameOverlays.cs`) and in one added warning, for
+  the case that no shop assembly of SPT is loaded (`InGameHost.cs`), a branch
+  no run reached. The test plugin differs in the entry `Create HUD in Load`.
+  The code of 1.16.0 is that of d683867: what followed changed documents only.
 - A library hash depends on the commit it was built from, so a build from a
   later commit that changes documents only has another hash for the same code.
 
 The sessions with build hashes (SHA-256 of the files in the game folder, first
-20 hex digits). Sessions six to eight ran EFT 1.3.5.1 (build 48982), Unity
+20 hex digits). Sessions six to nine ran EFT 1.3.5.1 (build 48982), Unity
 6000.5.7f1, Direct3D 11, one 1920 x 1080 display at 60 Hz, with a test
 profile:
 
@@ -2043,6 +2052,7 @@ profile:
 | seventh, first part | `b772ee4dbd0c6a28e7a4` | `9ead59d94165cdee05fe` | 619f686 plus the first set of changes, uncommitted |
 | seventh, second part | `8597750451c769ae9318` | `5ad84c990c302cda9f6f` | 619f686 plus both sets of changes, uncommitted |
 | eighth | `1d6bdc9e900579ed01a7` | `e90aafdbdc706fb39715` | 661949d |
+| ninth | `260b962daa6bfc805836` | `be4bd033f38c07c0154e` | d683867; the second start ran the template built as a plugin (`bfdb00b97df3010f4151`) in place of the test plugin |
 
 **First session** (main menu and one Factory raid):
 
@@ -2350,6 +2360,33 @@ that the orders, the repeat or that rule address are marked):
   and a download in the shop.
 - The library logged no warning and no error in the session.
 
+**Ninth session** (main menu, borderless 1920 x 1080, two game starts):
+
+- `Create` from a plugin's `Load`, first start: the test plugin created its HUD
+  inside `Load`, 1.7 s before BepInEx loaded the plugin of SPT's shop
+  assembly. The library ran the shop setup 5.7 s after the call, when the
+  frames began, and logged its Info line. The HUD was `Ready` at frame 13 and
+  its page loaded at frame 15, with an inner size of 1920 x 1080 and 60 page
+  frames a second. The game's shop then opened from the main menu and showed
+  its content with the HUD drawn over it, the shop's exit button led back, and
+  the self test passed 23 of 23 on that HUD.
+- The template `examples/spt50/InGamePlugin.cs`, second start: the file as it
+  is, built as a plugin of its own with the two packages of the README's
+  quickstart, without the test plugin. A real press of F7 in the main menu
+  opened the panel, 720 x 460 in the centre of the picture, and the library
+  logged the shop setup's Info line at that moment. A real click on the page's
+  button brought the mod's answer into the page. F7 closed the panel and the
+  next F7 showed it with the page as it was. A second click brought a new
+  answer, Escape closed the panel and F7 showed it again.
+- Both starts ended with a quit while the overlay was alive, the HUD in the
+  first and the shown panel in the second: the test bridge had no answer for
+  5 s, and the host's status then showed no game process.
+- Not run from the template: its window fallback, its `Failed` handler, and
+  the outlines for a HUD and a detached overlay (`InGameShapes`), which
+  nothing in the template calls.
+- The library logged no warning in either start, and neither log holds an
+  error line.
+
 **The error paths of the shop setup, in a console harness** against the library
 DLL, each case its own process, with a stand-in for SPT's type (the build of the
 fourth session; this code was the same in the fifth). No shop assembly, or the
@@ -2383,8 +2420,9 @@ Frame times in the Factory raid, windows of 5 s:
   whether the browser's assembly loads.
 - Another mod that starts the game's browser before the library ran the shop
   setup; the warning for it was not seen in the game.
-- `InGameOverlays.Create` from a plugin's `Load` and during a raid load. The
-  call only queues; the view is built on a later frame.
+- `InGameOverlays.Create` during a raid load. The call only queues; the view
+  is built on a later frame. From a plugin's `Load` it was run once, in the
+  ninth session.
 - A panel larger than the picture, and `SetBounds` with negative values: the
   rule is read from the code only. What was run is a panel pushed past the
   right edge and the default panel after the picture shrank.

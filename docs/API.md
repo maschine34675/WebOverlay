@@ -47,16 +47,16 @@ library's own events are ordinary .NET events and are subscribed the same way
 in both builds. The one threading rule that matters more on 5.0 is in
 [The library's thread on SPT 5.0](#the-librarys-thread-on-spt-50).
 
-**Which measurements apply.** Figures and probe rows in this file come from
-the 4.1 build (the probe at the desk and the game test) unless they say SPT
-5.0. On SPT 5.0 only the library's own test plugin and demo were run, on one
-machine, in `FullScreenWindow` at 1920x1080 and 100% display scaling.
+**Which measurements apply.** Figures and probe rows in this file come from the
+4.1 build (the probe at the desk and the game test) unless they say SPT 5.0. On
+SPT 5.0 only the library's own test plugin, demo and in-game template were run,
+on one machine, in `FullScreenWindow` at 1920x1080 and 100% display scaling.
 Other scaling, more than one monitor, image cursors, the mouse passing through
-an interactive overlay while the game holds it, the fault tests and
-multiplayer setups of any kind were not measured there. In exclusive
-fullscreen there was one run: the window test plugin declined with its own
-message and no window HUD appeared. That is said of window overlays; in-game
-overlays were run in exclusive fullscreen, see
+an interactive overlay while the game holds it, the fault tests and multiplayer
+setups of any kind were not measured there. In exclusive fullscreen there was
+one run: the window test plugin declined with its own message and no window HUD
+appeared. That is said of window overlays; in-game overlays were run in
+exclusive fullscreen, see
 [In-game overlays on SPT 5.0](#in-game-overlays-on-spt-50).
 
 ## Lifecycle and threading
@@ -1786,7 +1786,7 @@ machine (Direct3D 11, one display of 1920x1080 at 60 Hz), in three sessions:
 | Member | Meaning |
 |---|---|
 | `IsAvailable` | Whether an in-game overlay can be created right now: false before the library has started, while the game quits, when the game's browser is not there, and after the library has given up on that browser until the game is restarted. Asking does not start the browser, and true does not show that the browser will start. |
-| `Create(title, options = null, inGame = null)` | A new `IInGameOverlay`, or null. Any thread. Returns at once; the browser starts over the next frames, and `Ready`, `PageLoaded` or `Failed` say how it went. |
+| `Create(title, options = null, inGame = null)` | A new `IInGameOverlay`, or null. Any thread. Returns at once; the browser starts over the next frames, and `Ready`, `PageLoaded` or `Failed` say how it went. A plugin's `Load` is not too early: in one run a HUD created there was ready at the thirteenth frame, and the game's shop worked afterwards. |
 
 `options` is the same `OverlayOptions` a window takes; `inGame` is an
 `InGameOptions`. `Create` returns null when `IsAvailable` is false, with one
@@ -1804,7 +1804,10 @@ first. The project is set up as for any 5.0 mod, see
 The samples show only the calls. A 5.0 plugin gets no Unity messages itself,
 so call them from a driver component of your own, as
 [`examples/spt50/InGamePlugin.cs`](../examples/spt50/InGamePlugin.cs) does;
-that file is a whole plugin with a window as the fallback.
+that file is a whole plugin with a window as the fallback. Built as it is, its
+panel was run in the game once: the hotkey opened and closed it, the button
+got its answer and Escape closed it. Its window fallback and its outlines for
+the other two shapes were only compiled.
 
 **A panel on a hotkey.** It takes keyboard and mouse while it is shown.
 
@@ -2473,27 +2476,29 @@ The measurements in this chapter were made on one machine (SPT 5.0.0,
 Direct3D 11, one monitor of 1920x1080, display scaling 100 %) with no other
 in-game overlay mod, most of them once, in borderless fullscreen unless they
 say otherwise. Some come from a probe that ran before the library's code was
-written; the others from eight sessions in the game with the library and its
-test plugin, with builds of different stages of the engine. Exclusive
-fullscreen was run in three of them. What carries no figure and no "seen" or
-"measured" may be stated from the code alone.
+written; the others from nine sessions in the game with the library and its
+test plugin, with builds of different stages of the engine; the last session
+also ran the template `examples/spt50/InGamePlugin.cs` in place of the test
+plugin. Exclusive fullscreen was run in three of them. Fourteen other plugins
+were loaded in the last session and three in the two before it; of these only
+the one that drives the tests was used. What carries no figure and no "seen"
+or "measured" may be stated from the code alone.
 
 Not tested: recording or streaming of the game's picture, more than one
 monitor, display scaling other than 100 %, HDR, a picture larger than
 2560x1440, a game process without graphics (a headless client), another mod
-that starts the game's browser before the library does, `Create` from a
-plugin's `Load` or during a raid load, the error paths of the shop step in the
-game, a panel larger than the
-picture, `SetBounds` with negative values, a default-size panel when the picture
-grows, a detached overlay across a resolution change beyond the one to
+that starts the game's browser before the library does, `Create` during a raid
+load, the error paths of the shop step in the game, a panel larger than the
+picture, `SetBounds` with negative values, a default-size panel when the
+picture grows, a detached overlay across a resolution change beyond the one to
 2560x1440 in exclusive fullscreen, a camera request on a machine with a camera,
-the ambient light sensor, a purchase, a download or any page of the game's
-shop beyond its category lists while an in-game overlay lives, opening the
-shop while already in exclusive fullscreen
-(it was opened in borderless and stayed usable after the switch), other mods
-that draw their own interface, multiplayer setups, AltGr with close keys, a
-failed input lock, `TextureChanged` ever being raised, the exact moment at which
-the browser drops its settings when a view closes, whether it drops the
-download order then, and whether a browser process stays behind after the game
-quits (in the quits with in-game overlays alive the game itself was gone within
-5 s). The full record is in [INTERNALS.md](INTERNALS.md).
+the ambient light sensor, a purchase, a download or any page of the game's shop
+beyond its category lists while an in-game overlay lives, opening the shop
+while already in exclusive fullscreen (it was opened in borderless and stayed
+usable after the switch), other mods that draw their own interface, multiplayer
+setups, AltGr with close keys, a failed input lock, `TextureChanged` ever being
+raised, the exact moment at which the browser drops its settings when a view
+closes, whether it drops the download order then, and whether a browser process
+stays behind after the game quits (in the quits with in-game overlays alive the
+game itself was gone within 5 s). The full record is in
+[INTERNALS.md](INTERNALS.md).

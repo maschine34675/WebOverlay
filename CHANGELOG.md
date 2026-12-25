@@ -32,9 +32,10 @@ double) stops compiling on every minor that adds a member to the interface.
   matches your SPT.
 - The new part was run on one machine with SPT 5.0.0, in borderless and in
   exclusive fullscreen, mostly at 1920x1080, with display scaling at 100 % and
-  one monitor, with the library's own test plugins and no other overlay mod. Not
-  tested: recordings, other display scaling, more than one monitor, other mods
-  that draw their own interface and multiplayer setups of any kind.
+  one monitor, with the library's own test plugins and its in-game template,
+  and no other overlay mod. Not tested: recordings, other display scaling, more
+  than one monitor, other mods that draw their own interface and multiplayer
+  setups of any kind.
 
 ### Added
 
@@ -311,8 +312,9 @@ differs from the last one only in the text of one documentation comment):
   5.6 ms, 95th percentile 5.8 ms, slowest 8.8 ms), with no overlay 181.2
   (5.52 ms, 6.27 ms, slowest 19.8 ms).
 
-With this version's code (it differs from the build that was run only in the
-text of one more documentation comment):
+With the build before the last one (this version's code differs from it in
+the text of one documentation comment and in one added warning, which no run
+reached):
 
 - The self test passed 23 of 23 checks on a panel, and on a HUD in exclusive
   fullscreen.
@@ -322,25 +324,40 @@ text of one more documentation comment):
   fullscreen: the shop's page stayed and a click on a third category showed it.
 - The library logged no warning and no error in that session.
 
+With this version's code, in borderless fullscreen, in two game starts with
+fourteen other plugins loaded, of which only the one that drives the tests was
+used:
+
+- A HUD created inside a plugin's `Load` was ready at the thirteenth frame.
+  The library ran SPT's shop setup when the frames began, the game's shop
+  opened and showed its content with the HUD drawn over it, and the self test
+  passed 23 of 23 checks on that HUD.
+- The template `examples/spt50/InGamePlugin.cs`, built as it is: F7 opened the
+  panel, a click on its button brought the mod's answer into the page, F7
+  closed the panel and the next F7 showed it with the page as it was, Escape
+  closed it, and a quit with the panel shown ended the game. The template's
+  window fallback, its failure handler and its outlines for a HUD and a
+  `Detached` overlay were not run.
+- The library logged no warning and no error in these two starts.
+
 ### Not tested
 
 Recordings and streams of the game picture, display scaling other than 100 %,
 more than one monitor, HDR, a picture larger than 2560x1440, other mods that
 draw their own interface, another mod that starts the game's browser before the
 library does, multiplayer setups, a game process without graphics (a headless
-client), `InGameOverlays.Create` from a plugin's `Load` or during a raid load,
-the error paths of the shop setup in the game, AltGr with close keys, an input
-lock that cannot be taken,
-whether a browser process stays behind after the game quits, `TextureChanged`
-being raised, a panel larger than the picture and `SetBounds` with negative
-values, a default-size panel when the picture grows, a `Detached` overlay
-across a change of resolution beyond the one above, a camera request on a
-machine with a camera, the ambient light sensor, a purchase, a download or any
-page of the game's shop beyond its category lists while an in-game overlay
-lives, opening the shop while already in exclusive fullscreen, at which moment the browser drops the permission
-settings when a view closes, and whether it drops the download setting then.
-Exclusive fullscreen was run on one machine, with Direct3D 11, in three
-sessions.
+client), `InGameOverlays.Create` during a raid load, the error paths of the
+shop setup in the game, AltGr with close keys, an input lock that cannot be
+taken, whether a browser process stays behind after the game quits,
+`TextureChanged` being raised, a panel larger than the picture and `SetBounds`
+with negative values, a default-size panel when the picture grows, a `Detached`
+overlay across a change of resolution beyond the one above, a camera request on
+a machine with a camera, the ambient light sensor, a purchase, a download or
+any page of the game's shop beyond its category lists while an in-game overlay
+lives, opening the shop while already in exclusive fullscreen, at which moment
+the browser drops the permission settings when a view closes, and whether it
+drops the download setting then. Exclusive fullscreen was run on one machine,
+with Direct3D 11, in three sessions.
 
 ## [1.15.0]
 

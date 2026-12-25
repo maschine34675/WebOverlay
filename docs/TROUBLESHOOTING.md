@@ -6,7 +6,7 @@ over a game that was not expecting one, and the surprises live in the seams.
 
 The entries hold for SPT 4.1 and SPT 5.0 unless they name one. Measurements
 quoted here are of the 4.1 build unless they say SPT 5.0, where only the
-library's own test plugin and demo were run.
+library's own test plugin, demo and in-game template were run.
 
 The entries whose heading starts with "In-game overlay" are about pages that the
 game draws itself (`InGameOverlays`, SPT 5.0, since 1.16.0); what differs there

@@ -40,7 +40,7 @@ overlay.Post("live value");                    // mod -> page
 
 ## Requirements
 
-- SPT 4.1.x or SPT 5.0.0 (the version tested). There is one zip per SPT line, named `-SPT4.1` or `-SPT5.0`; take the one for yours, the other is not made to load. On SPT 5.0 the library has been run with its own demo and test plugin only, and a mod that uses it has to be built for SPT 5.0 itself.
+- SPT 4.1.x or SPT 5.0.0 (the version tested). There is one zip per SPT line, named `-SPT4.1` or `-SPT5.0`; take the one for yours, the other is not made to load. On SPT 5.0 the library has been run with its own demo, test plugin and in-game template only, and a mod that uses it has to be built for SPT 5.0 itself.
 - Microsoft WebView2 runtime for window overlays - current Windows 10/11 installations already include it. In-game overlays do not use it.
 - Borderless windowed or windowed mode for window overlays. Exclusive fullscreen cannot show a window over the game; in-game overlays (SPT 5.0) need no window.
 
