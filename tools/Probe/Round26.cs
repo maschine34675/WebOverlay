@@ -3456,7 +3456,7 @@ internal static partial class NewApi
         r26Until(mark, 3000);
         R26Event endA = r26EndOf(events, mark, startA);
         check(r26Id() + " " + head + " - KNOWN LIMIT, not a wish: 3 s later IsPageLoaded is still false, the browser"
-            + " having ended A (fails if loaded or A did not end; a change of the decision in design.md would fail it)",
+            + " having ended A (fails if loaded or A did not end; a change of that decision would fail it)",
             !rig.Overlay.IsPageLoaded && rig.PageLoads == pageLoads && endA != null
             && endA.Detail.StartsWith("success=0"), "IsPageLoaded=" + rig.Overlay.IsPageLoaded + " A: "
             + (endA == null ? "no completion" : endA.Detail) + "; " + r26Log());

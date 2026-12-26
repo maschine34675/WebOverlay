@@ -190,5 +190,5 @@ if ($package50) {
         'WebOverlay.Demo\web\cube.html',
         'WebOverlay.Demo\web\three-LICENSE.txt',
         'LICENSE'
-    ) @{ 'README.txt' = (Get-DemoReadme '5.0' "DemoPlugin.cs, with DemoDriver.cs and DemoInGame.cs for what only SPT 5.0 has,`nis the reference source for using the library from a mod;" "The three after that are in-game overlays (1.16.0), drawn by the game itself and`nso also shown in exclusive fullscreen: F6 a panel that takes keyboard and mouse`nwhile it is shown, F5 a HUD, F3 a page on an object in the world in front of`nthe camera. F3 needs the game's main camera, which the main menu does not have.`n") }
+    ) @{ 'README.txt' = (Get-DemoReadme '5.0' "DemoPlugin.cs, with DemoDriver.cs and DemoInGame.cs for what only SPT 5.0 has,`nis the reference source for using the library from a mod;" "Three more are in-game overlays (1.16.0), which the game itself draws, without`na window: F6 a panel that takes keyboard and mouse while it is shown, F5 a HUD,`nF3 a page on an object in the world in front of the camera. F3 needs the game's`nmain camera, which the main menu does not have. The demo's in-game overlays`nwere not run in exclusive fullscreen.`n") }
 }

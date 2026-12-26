@@ -2670,6 +2670,8 @@ Which build ran when:
   of changes, the eleventh the code of the third round. The eleventh session's
   library build differs from the committed code in the address formatter only,
   and nothing in that session printed a file path through the formatter.
+  A round is one batch of the changes made after a review; the numbers only
+  give their order.
 - The twelfth ran the library, the test plugin and the demo built from the code
   as it was committed afterwards. The two sessions of the 4.1 build in the SPT
   4.1 game are not in this list or in the table below; their files and hashes

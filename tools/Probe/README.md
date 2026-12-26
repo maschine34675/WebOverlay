@@ -90,7 +90,9 @@ Modes: `fault-loader`, `fault-bightml`, `fault-dispose-race`,
 `page-refused`, `page-replaced`, `hud-handback`, `script-dialogs`,
 `page-facts`, `shutdown-owner-blocked`, `cursor-churn`, `cursor-churn-real`,
 `channel-names`, `retarget`, `answer-channel`, `failed-settle`,
-`dispose-quiet`, `shutdown-queued`, `log-addresses`, `log-format`.
+`dispose-quiet`, `shutdown-queued`, `log-addresses`, `log-format`,
+`redirect-answer`, `log-options`, `retarget-cold`, `retarget-order`,
+`quick-targets`.
 Running the program with no mode, or with `normal`, takes the normal path:
 create, load, render, message back. A name that is not a mode prints `FAIL
 unknown mode` and exits 2, so a typo cannot end green. `cube` finds the
@@ -296,6 +298,28 @@ kind.
   `LogFormatCases.cs`, with no overlay and no browser. `LF1` to `LF5` compare
   the whole text for each input; `LF6` checks that nothing throws, comes back
   longer than 203 characters or shows the marker `MARK`.
+
+The five modes after those (rows 472-547 of the fault table) are for the
+changes to the window engine that a later review led to. They send no input,
+and their pages are served on the machine itself.
+
+- `redirect-answer` (`Round24.cs`): a page's request from a document that is
+  not the mod's target, such as one on another allowed origin that a redirect
+  led to, is answered to the document that asked.
+- `log-options` (`Round24.cs`): the warnings about rejected option entries
+  and about malformed shape, move and resize requests of a page do not print
+  the rejected text.
+- `retarget-cold` (`Round25.cs`): what was sent for a page that the mod
+  replaced before that page could load goes with that page, whether the
+  browser was up at the time or not.
+- `retarget-order` (`Round25.cs`): the order in which retained values and
+  `LatestOnly` sends reach a new page that was named while the old one was
+  still showing.
+- `quick-targets` (`Round26.cs`): several `Navigate` or `LoadHtml` calls in a
+  row, calls the filter refuses, `Navigate` to a fragment of the page shown,
+  and navigations the page starts itself. It reads and sets private parts of
+  the library by reflection. One run took about eleven minutes on the
+  development machine.
 
 `shutdown-owner-blocked` (rows 327-339, 371-374, 406-410 and 413-420,
 `Round21.cs`) is the game quitting while its window's thread no longer

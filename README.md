@@ -35,9 +35,10 @@ because this README also ships inside the release zip, where nothing else does.
 
 ## Installation
 
-There are two zips on the
-[latest release](https://github.com/maschine34675/WebOverlay/releases/latest),
-one per SPT line. Take the one for yours:
+The
+[latest release](https://github.com/maschine34675/WebOverlay/releases/latest)
+has one library zip per SPT line, and a demo zip for each. Take the one for
+yours:
 
 | Your SPT | Library | Demo |
 |---|---|---|

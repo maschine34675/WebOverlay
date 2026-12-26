@@ -50,7 +50,7 @@ The optional demo plugin, a separate zip for each SPT line, shows the window ove
 
 **On SPT 5.0** the window overlay API is the same; the consuming plugin is a BepInEx 6 plugin, and a handler on the library's thread (the default) must not touch game or Unity objects.
 
-Full API documentation and the technical write-up (why raw COM vtables, why a composed visual instead of a child window) are in the README on GitHub.
+Full API documentation and the technical write-up (why raw COM vtables, why a composed visual instead of a child window) are linked from the README on GitHub.
 
 ## About the name
 

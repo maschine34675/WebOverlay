@@ -102,7 +102,7 @@ namespace WebOverlay
         private readonly InGameOptions inGame;
         private readonly Role role;
         // Every message of the page starts with it; a foreign document or
-        // frame is never given it (design section 6).
+        // frame is never given it.
         private readonly string secret;
 
         private State state = State.New;
@@ -147,7 +147,7 @@ namespace WebOverlay
         // When the orders were last sent; 0 while none are wanted yet.
         private long ordersSentAt;
 
-        // Target and load state (design section 7).
+        // Target and load state.
         private string targetUrl;
         private string targetOrigin;
         private string targetHtml;
@@ -226,7 +226,7 @@ namespace WebOverlay
         private int? placedHeight;
         private long nextPictureCheck;
 
-        // Input (design section 9).
+        // Input.
         private bool inputWish;
         private bool keyboardOn;
         private int keyGuardFrame = -1;
@@ -889,7 +889,7 @@ namespace WebOverlay
             closedForGood = true;
         }
 
-        // ---- Start-up (design section 5) ----
+        // ---- Start-up ----
 
         private bool acceptOptions()
         {
@@ -1164,7 +1164,7 @@ namespace WebOverlay
             startDeadline = InGameHost.NowMs + ScreenTimeoutMs;
         }
 
-        // Design section 5, step 7: the recorded navigation, the parked Show,
+        // The end of the start-up: the recorded navigation, the parked Show,
         // then Ready.
         private void finishStartup()
         {
@@ -1552,7 +1552,7 @@ namespace WebOverlay
             recovering = awaitingStart;
         }
 
-        // ---- Load state (design section 7) ----
+        // ---- Load state ----
 
         private void loadTarget()
         {
@@ -1825,7 +1825,7 @@ namespace WebOverlay
             settleSentRequests();
         }
 
-        // Design section 7 and M9: a navigation cannot be stopped in this
+        // A navigation cannot be stopped in this
         // browser, so the document is shut out and the target loaded again.
         private void returnForAddress(string url) =>
             returnToTarget("the page went to " + brief(url) + ", which is not allowed",
@@ -1863,7 +1863,7 @@ namespace WebOverlay
             loadTarget();
         }
 
-        // ---- Origins (design sections 4 and 7) ----
+        // ---- Origins ----
 
         // Spelled as window.origin spells it, because the page script compares
         // against that. Only http and https have one here.
@@ -2429,7 +2429,7 @@ namespace WebOverlay
             }
         }
 
-        // ---- Visibility (design section 7) ----
+        // ---- Visibility ----
 
         private VisibilityOutcome goneOutcome =>
             state == State.Closed ? VisibilityOutcome.Disposed : VisibilityOutcome.Failed;
@@ -2564,7 +2564,7 @@ namespace WebOverlay
             browser.Resize(width, height);
         }
 
-        // ---- Input (design section 9) ----
+        // ---- Input ----
 
         private void evaluateInput(int[] heldKeys)
         {

@@ -500,7 +500,7 @@ namespace WebOverlay
         /// scrolls down. The browser's overload that takes a point wants a
         /// normalized delta, and in the one run that measured it 0.1 gave a
         /// wheel delta of 30 on a page 360 pixels high; so the wrapper passes
-        /// pixels * 1.2 / page size and names that measurement in a comment.
+        /// pixels * 1.2 / page size.
         /// </summary>
         internal void Scroll(float x, float y, float deltaX, float deltaY)
         {

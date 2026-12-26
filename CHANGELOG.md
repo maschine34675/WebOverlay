@@ -809,8 +809,9 @@ fullscreen at 1920x1080, one run of each step of the in-game test plugin:
 - The library file of this session is older than the last change to the window
   engine.
 
-Three later starts of SPT 5.0.0 on 2026-12-25, one run of each step. With the
-library after the fourth round of changes that followed the regression review,
+Three later starts of SPT 5.0.0 on 2026-12-25, one run of each step. The changes
+that followed the regression review were made in six batches, called rounds
+here; the numbers only give their order. With the library after the fourth round,
 in the main menu: the window test plugin's HUD and panel, `selftest panel` 38
 of 38 and `quick-targets` 20, 58 CHECK lines with PASS and none with FAIL, no
 warning or error line of the library. With the library after the fifth round,

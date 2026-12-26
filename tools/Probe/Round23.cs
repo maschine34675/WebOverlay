@@ -69,7 +69,7 @@ internal static partial class NewApi
             Count == 0 ? "<pending>" : r23Text(Value) + " after " + After + " ms, " + Count + "x";
     }
 
-    // ---- WO-01: what a retarget drops and what it keeps ------------------
+    // ---- What a retarget drops and what it keeps ------------------
 
     private sealed class R23Rig
     {
@@ -293,7 +293,7 @@ internal static partial class NewApi
         finish();
     }
 
-    // ---- WO-07: an answer has to name the channel that was asked ---------
+    // ---- An answer has to name the channel that was asked ---------
 
     internal static void AnswerChannel()
     {
@@ -346,7 +346,7 @@ internal static partial class NewApi
         finish();
     }
 
-    // ---- WO-12: a failed overlay answers what it holds -------------------
+    // ---- A failed overlay answers what it holds -------------------
 
     internal static void FailedSettle()
     {
@@ -406,7 +406,7 @@ internal static partial class NewApi
         finish();
     }
 
-    // ---- WO-06 case 1: no request handler after Dispose ------------------
+    // ---- No request handler after Dispose ------------------
 
     private const string R23AskPage = @"<!doctype html><html><body><script>
       overlay.on('ask', function () { overlay.request('q', 'x', 20000); });
@@ -512,7 +512,7 @@ internal static partial class NewApi
         finish();
     }
 
-    // ---- WO-06 case 2: nothing queued is delivered during shutdown -------
+    // ---- Nothing queued is delivered during shutdown -------
 
     private sealed class R23Quiet
     {
@@ -584,7 +584,7 @@ internal static partial class NewApi
         finish();
     }
 
-    // ---- WO-14: channel names that Object members are called -------------
+    // ---- Channel names that Object members are called -------------
 
     internal static void ChannelNames()
     {
@@ -678,7 +678,7 @@ internal static partial class NewApi
         finish();
     }
 
-    // ---- WO-15: what of an address a log line carries --------------------
+    // ---- What of an address a log line carries --------------------
 
     private static int r23ClosedPort()
     {

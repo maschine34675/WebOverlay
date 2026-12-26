@@ -292,6 +292,7 @@ The overlays are named `panel`, `hud`, `detached`, `second`, `variant`,
 | `selftest [overlay]` | The message, request, script and forged-message checks against a loaded test page (`panel`, `hud` or `detached`), then the checks of requests across a reload, of channel names such as `toString` and `__proto__`, and of a change of target (the overlay leaves the test page and returns to it). On `panel` also the [panel checks](#panel-checks-of-selftest). |
 | `manualflood` | Creates a hidden `flood` overlay with `EventDispatch.Manual`, posts 1,024 times in one frame, asks with a callback that asks again on null (at most 100 times), and checks that one `PumpEvents` ran it once. Disposes the overlay. |
 | `earlydispose` | `Create`, `Show(callback)` and `Dispose` of an `early` overlay in one frame; two frames later checks that the callback answered `Disposed` once and, by reflection into the library's private parts, that no browser was created. |
+| `redirect-answer`, `retarget-cold`, `retarget-order`, `quick-targets` | Each uses an overlay and local servers of its own and runs its rows on the in-game engine: a request from a document that is not the mod's target; what was sent for a page that is replaced before it could load; the order of what is set for a new page; several `Navigate` or `LoadHtml` calls in a row. Each logs one `CHECK` line per row and a summary line. |
 | `html-large`, `html-toolarge` | `LoadHtml` with 300,000 filler characters; with 1,500,000 characters in all, which is expected to be refused. |
 | `csp` | Loads a page that forbids `eval` and checks `ExecuteScript` on it. |
 | `page` | Loads the test page into the panel again. |
@@ -342,6 +343,7 @@ that fails it is put back centred at 900 x 600.
 | `empty` | No page is ever set. |
 | `userscript` | One user script that notes whether `window.overlay` exists when it runs (in `window.igtAtStart`, with the page's origin). |
 | `userscript-listed` | The same with the test server's origin in `AllowedOrigins`; needs `serve` first. |
+| `badorigin` | A user script whose origins are a valid one and then an address with a made-up user name, password and token, which the library rejects. It uses an overlay of its own and checks that the page loads, that the warning is logged and that no log line written meanwhile holds the user name, the password or the token. |
 
 ### Test server
 
